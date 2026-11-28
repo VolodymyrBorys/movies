@@ -1,0 +1,71 @@
+# OpenTelemetry Collector (P6.1): the only OTLP endpoint the app knows about.
+# App (host) ──OTLP/HTTP :4318──▶ collector ──OTLP/gRPC──▶ tempo:4317
+# Where traces go (Tempo now, Elasticsearch in 6B) and how they are sampled (tail sampling,
+# 6.5) is decided here, without touching app code.
+#
+# LAB: simplified — production would also run the collector as an agent per node plus a
+# gateway tier, use TLS + auth on the receivers and towards the backend, and a persistent
+# sending queue (file_storage) so a backend outage doesn't lose buffered spans.
+
+receivers:
+  otlp:
+    protocols:
+      # 0.0.0.0 inside the container; compose publishes the ports on 127.0.0.1 only.
+      grpc:
+        endpoint: 0.0.0.0:4317
+      http:
+        endpoint: 0.0.0.0:4318
+
+processors:
+  # First in the pipeline: under memory pressure it refuses data (the SDK gets a retryable
+  # error and drops when its own queue is full) instead of the collector being OOM-killed.
+  memory_limiter:
+    check_interval: 1s
+    limit_mib: 400
+    spike_limit_mib: 100
+  batch:
+    send_batch_size: 1024
+    timeout: 1s
+
+exporters:
+  otlp_grpc/tempo:
+    endpoint: tempo:4317
+    # LAB: plaintext inside the compose network.
+    tls:
+      insecure: true
+    # Bounded in-memory queue + retries with backoff: a short Tempo restart doesn't lose
+    # spans; a long outage drops them once the queue is full (visible in
+    # otelcol_exporter_send_failed_spans / otelcol_exporter_enqueue_failed_spans).
+    sending_queue:
+      enabled: true
+      queue_size: 1000
+    retry_on_failure:
+      enabled: true
+      initial_interval: 1s
+      max_interval: 30s
+      max_elapsed_time: 5m
+
+extensions:
+  health_check:
+    endpoint: 0.0.0.0:13133
+
+service:
+  extensions: [health_check]
+  pipelines:
+    traces:
+      receivers: [otlp]
+      processors: [memory_limiter, batch]
+      exporters: [otlp_grpc/tempo]
+  telemetry:
+    logs:
+      level: info
+    # Collector's own metrics (accepted / refused / failed spans, queue size), scraped by
+    # Prometheus as job "otel-collector".
+    metrics:
+      level: normal
+      readers:
+        - pull:
+            exporter:
+              prometheus:
+                host: 0.0.0.0
+                port: 8888

@@ -7,7 +7,8 @@ _Started 2026-11-27 · branch `p6-tracing` (from `master` `f37747f`) · Code is 
 | Step | State |
 |---|---|
 | 6.0 spike: SDK bootstrap, does ESM patching work | done: live run 2026-11-28 (owner) — HTTP/express/pg/redis spans in the API, amqplib publish → process in the worker; code committed on `p6-tracing`, results not yet committed |
-| 6.1–6.5, 6B | not started (see `current-phase.md`) |
+| 6.1 Collector + Tempo, OTLP, flush on shutdown | done 2026-11-28: traces of both processes in Tempo (owner); collector-down failure mode not exercised |
+| 6.2–6.5, 6B | not started (see `current-phase.md`) |
 
 ## 6.0 — SDK bootstrap (spike)
 
@@ -50,6 +51,45 @@ curl -si -X POST localhost:3000/v1/movies/<id>/review
 # ~15 s, Ctrl+C both; expected: GET /v1/movies, POST …/review, express spans, pg.query:INSERT,
 # amqplib send/process spans in the worker (separate traces until 6.2)
 ```
+
+## 6.1 — OTel Collector + Tempo, OTLP export, flush on shutdown
+
+```
+API / worker (host) ──OTLP http/protobuf 127.0.0.1:4318──▶ otel-collector ──OTLP gRPC──▶ tempo:4317
+                                                              │ :8888 own metrics        │ :3200 query
+                                                              ▼                          ▼
+                                                          Prometheus               Grafana (Explore → Tempo)
+```
+
+| File | Role |
+|---|---|
+| `observability/compose.yml` | `otel-collector` (`otel/opentelemetry-collector-contrib:0.166.0`, published `127.0.0.1:4318` only; gRPC 4317 compose-internal) and `tempo` (`grafana/tempo:3.1.1`, `127.0.0.1:3200`, volume `tempo-data`); tags = newest stable on Docker Hub 2026-11-28 |
+| `observability/otel-collector/config.yaml` | `otlp` receiver → `memory_limiter` → `batch` → `otlp_grpc/tempo` (plaintext in the compose network, bounded in-memory queue 1000, retry 1 s → 30 s, max 5 m); `health_check`; own metrics on `:8888` (`service.telemetry.metrics.readers`) |
+| `observability/tempo/tempo.yaml` | Tempo 3 monolithic (`-target=all`, no Kafka), local storage, retention 48 h (`overrides.defaults.compaction.block_retention`); based on upstream v3.1.1 `example/docker-compose/single-binary` |
+| `observability/grafana/provisioning/datasources/tempo.yml` | datasource `Tempo` (uid `tempo`); traces → logs, service graph not wired |
+| `observability/prometheus/prometheus.yml` | job `otel-collector` |
+| `src/instrumentation.ts` | resource detectors env + process (without `process.command_args`, `process.owner`) + host; `OTEL_METRICS_EXPORTER` / `OTEL_LOGS_EXPORTER` default to `none`; `instrumentation-pino` `disableLogSending` while logs are off (correlation mixin stays) |
+| `src/infrastructure/tracing.ts` | `shutdownTracing(timeoutMs = 3000)` via `@opentelemetry/api` (`ProxyTracerProvider.getDelegate().shutdown()`), outcome `ok`/`disabled`/`timeout`/`error`, never throws; `flushTracing(log)` logs `timeout`/`error` and returns the outcome. Called last in the `finally` of the server/worker shutdown (server: capped at what is left of the 15 s force-exit budget) and before `process.exit` on the worker's startup-failure path; on `timeout` the caller does `process.exit()` (exit code already set) |
+| `package.json` | `npm run dev:otel` / `worker:otel` (OTLP env + `--import`); `import-in-the-middle` now a direct dependency (owner `npm install`). `exporter-trace-otlp-proto` stays transitive: NodeSDK builds the exporter from env (owner, 2026-11-28) |
+
+### Findings
+
+- **NodeSDK 0.300 defaults the metrics and logs exporters to OTLP too** (`OTEL_METRICS_EXPORTER` / `OTEL_LOGS_EXPORTER` unset → `otlp`). With a collector on :4318, `instrumentation-pino` would ship every log line over OTLP — logs are 6B and need their own data-safety review. Both default to `none` in `instrumentation.ts` (env can override). During 6.0 the SDK most likely tried to export metrics to `localhost:4318` with nothing listening.
+- **Tempo 3 search needs a time range**: `/api/search` without `start`/`end` ran with `range_seconds=0` and inspected 0 traces (empty result); with a range the same queries find the traces.
+- **Single-file bind mounts + editors**: an edited `prometheus.yml` (written as a new file / inode) is invisible to the running container (`/-/reload` → `no such file or directory`); `up -d --force-recreate prometheus` fixes it. Same for every config mounted as a single file.
+- Tempo 3 logs `level=error … "no jobs found"` from the backend worker every ~15 s on an empty store: benign.
+- **A timed-out flush would keep the process alive** (review finding, verified in the SDK): the export continues after the 3 s race, and its timers are not unref'd (`BatchSpanProcessorBase` export timeout 30 s, `retrying-transport` backoff), while the force-exit timer is already cleared → exit delayed by up to ~30 s. Hence the explicit `process.exit()` on `timeout`.
+- **`OTEL_LOGS_EXPORTER=none` alone doesn't stop `instrumentation-pino` from teeing every line** into `pino.multistream` + `OTelPinoStream` (parsed per line, sent to a no-op provider) → `disableLogSending` while logs are off (probe: no multistream with logs off, multistream with `OTEL_LOGS_EXPORTER=console`; `trace_id` in the line either way).
+- Remaining resource attributes: `host.name`, `host.id`, `process.executable.path`, `process.command` (absolute paths with the home directory) — accepted for the lab. The explicit `resourceDetectors` list makes NodeSDK ignore `OTEL_NODE_RESOURCE_DETECTORS`.
+- SDK-side export failures are silent unless `OTEL_LOG_LEVEL` is set (OTel diag logger); `shutdown()` resolves even when the final export fails, so `flushTracing` only reports timeouts/thrown errors. Lost spans are visible only in collector metrics (and not at all when the collector is down).
+- Noise confirmed in Tempo: 4 of the first 5 unfiltered search results were worker poll traces (`pg.query:WITH/COMMIT`, `pg-pool.connect`) → 6.4.
+- `process.command` (`argv[1]`) stays: the script path in normal runs (with `node -e` it is the first argument).
+
+### Verification
+
+- Assistant (2026-11-28): `npx tsc -p .` 0; unit 425/425 (excl. `src/routes`, `metrics-server.test.ts`), incl. 7 `tracing.test.ts` tests (real `TracerProvider` + `BatchSpanProcessor`: buffered span exported only by `shutdownTracing`; hung export → `timeout` in < 1 s; failing shutdown → `error`; no SDK → `disabled`; `flushTracing` warns on timeout/error, quiet on ok). `backend-reviewer` pass: no blockers; fixed: exit on flush timeout, pino log sending, server flush budget, `process.owner`, 4317 unpublished, `flushTracing` tests. Not changed: worker budget (3 s fits the 10 s reserve). Mutations caught: no `shutdown()` call (3 tests fail), no timeout race (timeout test fails). Offline probe (console exporter, extra CLI argument): no `process.command_args`, `NoopMeterProvider`, `shutdownTracing` → `ok`. `promtool check config --syntax-only` OK. `docker compose` blocked in the sandbox.
+- Owner (2026-11-28): `compose config` OK; `otelcol validate` OK; Tempo `/ready`; smoke span (curl OTLP/JSON → collector → Tempo, read back by ID); `up{job="otel-collector"}` = 1; `npm run dev:otel` + `worker:otel`, new movie → review 202 → Tempo: `POST /v1/movies/:id/review` (movies-api), `publish movies.events` → `reviews.generate process` (movies-worker, one trace); collector accepted = sent = 1174, failed none, refused 0. Flush: `GET /v1/movies/:id` sent right before Ctrl+C of the API is in Tempo (strong but not conclusive: the 5 s batch timer could have fired first; the unit test covers the mechanism).
+- Not verified: collector-down failure mode (API keeps serving, spans dropped); the `process.exit()` on flush timeout (no hung-collector run); the post-review changes live (owner's run was before them; the 4317 port change needs `up -d otel-collector`); flush on the worker's startup-failure path; Grafana UI (datasource used via API only); `--watch` restarts of `dev:otel`.
 
 ## 6B — local Elasticsearch / Kibana (design notes, not started)
 

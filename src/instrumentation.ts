@@ -1,4 +1,10 @@
 import { getNodeAutoInstrumentations } from "@opentelemetry/auto-instrumentations-node";
+import {
+  envDetector,
+  hostDetector,
+  processDetector,
+  type ResourceDetector,
+} from "@opentelemetry/resources";
 import { NodeSDK } from "@opentelemetry/sdk-node";
 import { register, supportsSyncHooks } from "import-in-the-middle/register-hooks.mjs";
 
@@ -16,8 +22,24 @@ import { register, supportsSyncHooks } from "import-in-the-middle/register-hooks
 // with the synchronous, in-thread `module.registerHooks()` (`module.register()`, which runs
 // the loader on a separate thread, is deprecated in Node 26; supported from 26.0.0).
 //
-// 6.0 spike — open questions: do pg / redis / express / amqplib get patched under ESM +
-// native type stripping; are spans flushed on shutdown (process.exit in server/worker).
+// Export: OTLP over HTTP/protobuf to the collector (`npm run dev:otel` / `worker:otel` set
+// OTEL_TRACES_EXPORTER=otlp + OTEL_EXPORTER_OTLP_ENDPOINT); NodeSDK builds the exporter
+// from env. Spans buffered in the batch processor are flushed by `shutdownTracing()`
+// (src/infrastructure/tracing.ts) at the end of the server/worker shutdown.
+
+// `process.command_args` (the full command line) would go out with every span batch: a
+// secret passed as a CLI argument leaks into the tracing backend. `process.owner` is the OS
+// user name. Same detector otherwise (pid, runtime, executable path, script path).
+// LAB: simplified — production would also review host.name/host.id and the absolute paths
+// (they contain the home directory here; in a container they are /app/...).
+const processDetectorWithoutArgs: ResourceDetector = {
+  detect(config) {
+    const attributes = { ...processDetector.detect(config).attributes };
+    delete attributes["process.command_args"];
+    delete attributes["process.owner"];
+    return { attributes };
+  },
+};
 
 const exporter = process.env.OTEL_TRACES_EXPORTER;
 
@@ -27,9 +49,19 @@ if (exporter !== undefined && exporter !== "" && exporter !== "none") {
   }
   register();
 
+  // NodeSDK defaults the metrics and logs exporters to OTLP as well. Metrics are scraped by
+  // Prometheus (prom-client), and logs over OTLP are step 6B (instrumentation-pino would
+  // otherwise ship every log line). Off unless explicitly enabled.
+  process.env.OTEL_METRICS_EXPORTER ??= "none";
+  process.env.OTEL_LOGS_EXPORTER ??= "none";
+  const logSendingOff = process.env.OTEL_LOGS_EXPORTER === "none";
+
   const sdk = new NodeSDK({
     // OTEL_SERVICE_NAME wins if set; otherwise the same name as logs and metrics.
     serviceName: process.env.SERVICE_NAME ?? "movies-api",
+    // Same as NodeSDK's default list (env, process, host), minus command_args / owner.
+    // An explicit list makes NodeSDK ignore OTEL_NODE_RESOURCE_DETECTORS.
+    resourceDetectors: [envDetector, processDetectorWithoutArgs, hostDetector],
     instrumentations: [
       getNodeAutoInstrumentations({
         // Noise: a span per file read / DNS lookup / socket.
@@ -38,6 +70,10 @@ if (exporter !== undefined && exporter !== "" && exporter !== "none") {
         "@opentelemetry/instrumentation-net": { enabled: false },
         // Command name only: keys and values (cache payloads) stay out of spans.
         "@opentelemetry/instrumentation-redis": { dbStatementSerializer: (cmdName) => cmdName },
+        // trace_id/span_id in log lines (mixin) stay on either way. Without disableLogSending
+        // the instrumentation also tees every line into an OTel log stream (parsed per line),
+        // pointless while no logs exporter is configured.
+        "@opentelemetry/instrumentation-pino": { disableLogSending: logSendingOff },
       }),
     ],
   });

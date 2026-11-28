@@ -70,6 +70,7 @@ services:
       - grafana-data:/var/lib/grafana
     depends_on:
       - prometheus
+      - tempo
     restart: unless-stopped
 
   postgres-exporter:
@@ -96,7 +97,39 @@ services:
       - "9121"
     restart: unless-stopped
 
+  # Tracing (P6.1): app on the host → collector (OTLP) → Tempo → Grafana (Explore → Tempo).
+  otel-collector:
+    image: otel/opentelemetry-collector-contrib:0.166.0
+    command: ["--config=/etc/otelcol/config.yaml"]
+    ports:
+      # OTLP/HTTP from the app on the host (the Node SDK uses http/protobuf). No auth/TLS:
+      # localhost only. gRPC :4317 stays inside the compose network (unused for now).
+      - "127.0.0.1:4318:4318"
+    expose:
+      - "4317"
+      - "8888" # own metrics, scraped by Prometheus
+      - "13133" # health_check
+    volumes:
+      - ./otel-collector/config.yaml:/etc/otelcol/config.yaml:ro
+    depends_on:
+      - tempo
+    restart: unless-stopped
+
+  tempo:
+    image: grafana/tempo:3.1.1
+    command: ["-target=all", "-config.file=/etc/tempo.yaml"]
+    ports:
+      # Query API, for curl checks (Grafana uses the compose network).
+      - "127.0.0.1:3200:3200"
+    expose:
+      - "4317" # OTLP gRPC from the collector only
+    volumes:
+      - ./tempo/tempo.yaml:/etc/tempo.yaml:ro
+      - tempo-data:/var/tempo
+    restart: unless-stopped
+
 volumes:
   prometheus-data:
   alertmanager-data:
   grafana-data:
+  tempo-data:

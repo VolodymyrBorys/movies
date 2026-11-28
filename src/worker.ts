@@ -7,6 +7,7 @@ import { metricsRegistry } from "./infrastructure/metrics.ts";
 import { startMetricsServer, type MetricsServer } from "./infrastructure/metrics-server.ts";
 import { PG } from "./infrastructure/postgres.ts";
 import { connectRabbitMq } from "./infrastructure/rabbitmq.ts";
+import { flushTracing } from "./infrastructure/tracing.ts";
 import { loadReviewGeneratorConfig } from "./config/review-generator.ts";
 import { PublishChannel } from "./messaging/publish-channel.ts";
 import { ReviewConsumer } from "./messaging/review-consumer.ts";
@@ -118,6 +119,7 @@ async function shutdown(reason: string, exitCode = 0): Promise<void> {
     logger.warn({ reason }, "Worker stopping during startup");
     await PG.closeConnection().catch(() => undefined);
     await metricsServer?.close().catch(() => undefined);
+    await flushTracing(logger);
     process.exit(exitCode);
   }
 
@@ -153,7 +155,12 @@ async function shutdown(reason: string, exitCode = 0): Promise<void> {
     logger.fatal({ err: error }, "Error during worker shutdown");
     process.exitCode = 1;
   } finally {
+    // Last, also after a failed shutdown: spans of the drained deliveries are still
+    // buffered. Bounded (3 s, within the 10 s left for closing) and never throws.
+    const flush = await flushTracing(logger);
     clearTimeout(forceExitTimer);
+    // A timed-out export keeps ref'd timers alive (tracing.ts); exit with the code set above.
+    if (flush === "timeout") process.exit();
   }
 }
 
