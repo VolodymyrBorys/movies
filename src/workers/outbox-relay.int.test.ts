@@ -1,6 +1,12 @@
 import { afterAll, beforeAll, beforeEach, describe, expect, it } from "vitest";
+import { context, trace } from "@opentelemetry/api";
 import { PG } from "../infrastructure/postgres.ts";
 import { FakeConfirmChannel } from "../test/fake-confirm-channel.ts";
+import {
+  installTestTracingGlobals,
+  TEST_TRACE_ID,
+  TEST_TRACEPARENT,
+} from "../test/otel-test-context.ts";
 import { resetState, startInfrastructure, stopInfrastructure } from "../test/integration-db.ts";
 import { OUTBOX_RELAY_SETTINGS, runOutboxRelayBatch } from "./outbox-relay.ts";
 
@@ -160,5 +166,47 @@ describe("outbox relay", () => {
 
     const [row] = await messageRows();
     expect(row).toMatchObject({ locked_by: "other", published_at: null });
+  });
+});
+
+describe("trace context column (P6.2)", () => {
+  let teardown: () => void;
+  beforeAll(() => {
+    teardown = installTestTracingGlobals();
+  });
+  afterAll(() => teardown());
+
+  it("claims the stored carrier and publishes in that context", async () => {
+    const { rows } = await PG.writeQuery<{ id: string }>(
+      `
+        INSERT INTO message_outbox (aggregate_type, aggregate_id, routing_key, payload, trace_context)
+        VALUES ('review_job', 'job', 'review.requested', '{}'::jsonb, $1::jsonb)
+        RETURNING id
+      `,
+      [JSON.stringify({ traceparent: TEST_TRACEPARENT })],
+    );
+    expect(rows).toHaveLength(1);
+
+    const parents: (string | undefined)[] = [];
+    const channel = new FakeConfirmChannel((_message, confirm) => {
+      parents.push(trace.getSpanContext(context.active())?.traceId);
+      setImmediate(() => confirm(null));
+    });
+
+    expect(await runOutboxRelayBatch(channel.asRelayChannel())).toBe(1);
+    expect(parents).toEqual([TEST_TRACE_ID]);
+    // The carrier stays out of the message body (contract unchanged).
+    expect(channel.published[0]?.body).toEqual({});
+  });
+
+  it("rejects a non-object trace_context (CHECK message_outbox_trace_context_object)", async () => {
+    await expect(
+      PG.writeQuery(
+        `
+          INSERT INTO message_outbox (aggregate_type, aggregate_id, routing_key, payload, trace_context)
+          VALUES ('review_job', 'job', 'review.requested', '{}'::jsonb, '"00-abc"'::jsonb)
+        `,
+      ),
+    ).rejects.toMatchObject({ code: "23514", constraint: "message_outbox_trace_context_object" });
   });
 });

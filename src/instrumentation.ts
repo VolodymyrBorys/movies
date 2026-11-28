@@ -74,6 +74,11 @@ if (exporter !== undefined && exporter !== "" && exporter !== "none") {
         // the instrumentation also tees every line into an OTel log stream (parsed per line),
         // pointless while no logs exporter is configured.
         "@opentelemetry/instrumentation-pino": { disableLogSending: logSendingOff },
+        // Default 60 s ends a still-running `<queue> process` span as ERROR "instrumentation
+        // timeout". Must exceed the longest handler path: generationDeadlineMs 90 s +
+        // RETRY_PUBLISH_TIMEOUT_MS 10 s + requeueDelayMs 5 s + DB writes. Literal on purpose:
+        // this file loads first and must not import app modules (keep in sync by hand).
+        "@opentelemetry/instrumentation-amqplib": { consumeTimeoutMs: 150_000 },
       }),
     ],
   });

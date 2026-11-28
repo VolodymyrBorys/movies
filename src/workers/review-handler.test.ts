@@ -1,5 +1,7 @@
 import pino from "pino";
-import { describe, expect, it, vi } from "vitest";
+import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
+import { context, SpanStatusCode, trace } from "@opentelemetry/api";
+import { installTestTracing, type TestTracing } from "../test/otel-test-context.ts";
 import {
   REVIEW_DELIVERY_OUTCOMES,
   reviewDeliveriesTotal,
@@ -473,5 +475,85 @@ describe("handleReviewDelivery", () => {
     } finally {
       vi.useRealTimers();
     }
+  });
+});
+
+describe("review spans (P6.2)", () => {
+  let tracing: TestTracing;
+  beforeAll(() => {
+    tracing = installTestTracing();
+  });
+  afterAll(() => tracing.teardown());
+  beforeEach(() => tracing.reset());
+
+  /**
+   * Runs the handler inside a stand-in for the amqplib `<queue> process` span. Like the real
+   * instrumentation, the stand-in ends on the first ack/nack — before the handler returns.
+   */
+  async function runInProcessSpan(
+    delivery: FakeDelivery,
+    run: (target?: FakeDelivery) => Promise<unknown>,
+  ) {
+    const parent = trace.getTracer("test").startSpan("reviews.generate process");
+    for (const method of ["ack", "deadLetter", "requeue"] as const) {
+      const settle = delivery[method].bind(delivery);
+      delivery[method] = () => {
+        parent.end();
+        settle();
+      };
+    }
+    await context.with(trace.setSpan(context.active(), parent), () => run(delivery));
+    const spans = tracing.spans();
+    const byName = (name: string) => spans.find((span) => span.name === name);
+    return { parentId: parent.spanContext().spanId, spans, byName };
+  }
+
+  it("records claim and generate under the delivery span, outcome on the delivery span", async () => {
+    const { run, delivery } = setup();
+
+    const { parentId, spans, byName } = await runInProcessSpan(delivery, run);
+
+    const deliverySpan = byName("review delivery");
+    expect(deliverySpan?.parentSpanContext?.spanId).toBe(parentId);
+    expect(deliverySpan?.attributes).toEqual({ "review.outcome": "succeeded" });
+    const deliveryId = deliverySpan?.spanContext().spanId;
+
+    expect(byName("review claim")?.parentSpanContext?.spanId).toBe(deliveryId);
+    expect(byName("review claim")?.attributes).toEqual({
+      "review.job_id": JOB_ID,
+      "review.claim.result": "claimed",
+      "review.attempt": 1,
+    });
+    expect(byName("review generate")?.parentSpanContext?.spanId).toBe(deliveryId);
+    expect(byName("review generate")?.attributes).toEqual({
+      "review.attempt": 1,
+      "review.model": "stub",
+    });
+    // Data safety: neither the movie text nor the generated review reaches a span.
+    const values = spans.flatMap((span) => Object.values(span.attributes));
+    expect(values).not.toContain("A review.");
+    expect(values).not.toContain(MOVIE.title);
+  });
+
+  it("marks a failed generation ERROR and records the retry publish", async () => {
+    const { run, delivery } = setup({
+      generate: new RagUpstreamError("generate", "503", { retryable: true }),
+    });
+
+    const { byName } = await runInProcessSpan(delivery, run);
+
+    const deliveryId = byName("review delivery")?.spanContext().spanId;
+    const generate = byName("review generate");
+    expect(generate?.status.code).toBe(SpanStatusCode.ERROR);
+    expect(generate?.events.map((event) => event.name)).toEqual(["exception"]);
+    expect(byName("review retry")?.parentSpanContext?.spanId).toBe(deliveryId);
+    expect(byName("review retry")?.attributes).toMatchObject({
+      "review.retry.reason": "retry_scheduled",
+      "review.retry.failed_attempt": 1,
+      "review.retry.published": true,
+    });
+    expect(byName("review delivery")?.attributes).toEqual({
+      "review.outcome": "retry_scheduled",
+    });
   });
 });

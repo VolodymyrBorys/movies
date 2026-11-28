@@ -6,9 +6,10 @@ _Started 2026-11-27 · branch `p6-tracing` (from `master` `f37747f`) · Code is 
 
 | Step | State |
 |---|---|
-| 6.0 spike: SDK bootstrap, does ESM patching work | done: live run 2026-11-28 (owner) — HTTP/express/pg/redis spans in the API, amqplib publish → process in the worker; code committed on `p6-tracing`, results not yet committed |
-| 6.1 Collector + Tempo, OTLP, flush on shutdown | done 2026-11-28: traces of both processes in Tempo (owner); collector-down failure mode not exercised |
-| 6.2–6.5, 6B | not started (see `current-phase.md`) |
+| 6.0 spike: SDK bootstrap, does ESM patching work | done: live run 2026-11-28 (owner) — HTTP/express/pg/redis spans in the API, amqplib publish → process in the worker; results committed `8deabd3` |
+| 6.1 Collector + Tempo, OTLP, flush on shutdown | done 2026-11-28: traces of both processes in Tempo (owner); post-review fixes re-run live 2026-11-28 (owner, "OK", no details recorded); collector-down failure mode not exercised |
+| 6.2 trace context through the outbox, manual worker spans | done 2026-11-28: one trace API → outbox → relay → consumer (owner live run) |
+| 6.3–6.5, 6B | not started (see `current-phase.md`) |
 
 ## 6.0 — SDK bootstrap (spike)
 
@@ -90,6 +91,54 @@ API / worker (host) ──OTLP http/protobuf 127.0.0.1:4318──▶ otel-collec
 - Assistant (2026-11-28): `npx tsc -p .` 0; unit 425/425 (excl. `src/routes`, `metrics-server.test.ts`), incl. 7 `tracing.test.ts` tests (real `TracerProvider` + `BatchSpanProcessor`: buffered span exported only by `shutdownTracing`; hung export → `timeout` in < 1 s; failing shutdown → `error`; no SDK → `disabled`; `flushTracing` warns on timeout/error, quiet on ok). `backend-reviewer` pass: no blockers; fixed: exit on flush timeout, pino log sending, server flush budget, `process.owner`, 4317 unpublished, `flushTracing` tests. Not changed: worker budget (3 s fits the 10 s reserve). Mutations caught: no `shutdown()` call (3 tests fail), no timeout race (timeout test fails). Offline probe (console exporter, extra CLI argument): no `process.command_args`, `NoopMeterProvider`, `shutdownTracing` → `ok`. `promtool check config --syntax-only` OK. `docker compose` blocked in the sandbox.
 - Owner (2026-11-28): `compose config` OK; `otelcol validate` OK; Tempo `/ready`; smoke span (curl OTLP/JSON → collector → Tempo, read back by ID); `up{job="otel-collector"}` = 1; `npm run dev:otel` + `worker:otel`, new movie → review 202 → Tempo: `POST /v1/movies/:id/review` (movies-api), `publish movies.events` → `reviews.generate process` (movies-worker, one trace); collector accepted = sent = 1174, failed none, refused 0. Flush: `GET /v1/movies/:id` sent right before Ctrl+C of the API is in Tempo (strong but not conclusive: the 5 s batch timer could have fired first; the unit test covers the mechanism).
 - Not verified: collector-down failure mode (API keeps serving, spans dropped); the `process.exit()` on flush timeout (no hung-collector run); the post-review changes live (owner's run was before them; the 4317 port change needs `up -d otel-collector`); flush on the worker's startup-failure path; Grafana UI (datasource used via API only); `--watch` restarts of `dev:otel`.
+
+## 6.2 — Trace context through the outbox, manual worker spans
+
+```
+API  POST /v1/movies/:id/review ── tx: INSERT review_jobs + INSERT message_outbox(trace_context = traceparent[/tracestate])
+                                                        │  (minutes may pass: relay poll, retries, broker down)
+relay  outbox relay batch (root, links → each row) ─────┤
+         └ context.with(restored row context) → publish movies.events (amqplib, child of the API span, injects headers)
+consumer reviews.generate process (amqplib, extracts headers)
+           └ review delivery (review.outcome) ─ review claim ─ review generate ─ review retry → publish (retry copy)
+                                                                                         └ next delivery: same trace
+```
+
+| File | Role |
+|---|---|
+| `migrations/1795891243907_message_outbox_trace_context.sql` | `message_outbox.trace_context jsonb NULL` + `CHECK (trace_context IS NULL OR jsonb_typeof = 'object') NOT VALID`. Expand-only, catalog-only (no default → no rewrite); running app unaffected (explicit column lists); down = drop constraint + column (revert the code first) |
+| `src/infrastructure/trace-context.ts` | `captureTraceContext()`: `propagation.inject(context.active())` → **whitelist** `traceparent` (≤ 55) + `tracestate` (≤ 512), NULL when there is nothing (tracing off). `restoreTraceContext(stored)`: same whitelist, `propagation.extract(ROOT_CONTEXT, …)`; malformed → `ROOT_CONTEXT` (new trace, message not failed). `@opentelemetry/api` only |
+| `src/infrastructure/spans.ts` | `tracer` (`movies`) + `withSpan(name, options, fn, parent?)`: active span, exception recorded + ERROR on throw, always ends |
+| `src/modules/reviews/review-jobs.repository.ts` | writes `trace_context` in the same INSERT as the outbox row (same transaction as the job) |
+| `src/workers/outbox-relay.ts` | claim returns `trace_context`; each `publish` runs in `context.with(restoreTraceContext(row))`; `outbox relay batch` span only for a non-empty claim, `startTime` before the claim, parent `ROOT_CONTEXT`, links to the rows' contexts, attributes `outbox.claimed`, `outbox.publish.<result>`; post-claim logic moved to `relayClaimed()` |
+| `src/workers/review-handler.ts` | `review delivery` (`review.outcome`), `review claim` (`review.job_id`, `review.claim.result`, `review.attempt`), `review generate` (`review.attempt`, `review.model`), `review retry` (`review.retry.queue/.failed_attempt/.reason/.published`) |
+| `src/instrumentation.ts` | `instrumentation-amqplib` `consumeTimeoutMs: 150_000` (literal, keep > longest handler path) |
+| `src/test/otel-test-context.ts` | tests only: `AsyncLocalStorage` context manager + traceparent/tracestate/baggage propagator on the api, `installTestTracing()` = global `TracerProvider` + `InMemorySpanExporter` (`sdk-trace`, direct dep) |
+
+### Decisions
+
+- **Column, not payload** (owner, 2026-11-27): the message contract `review.requested` v1 is unchanged; trace context is transport metadata.
+- **Parent-child, not links, API → publish** (owner): one trace end to end, incl. retries. LAB: a publish delayed by minutes stretches the API trace; production often links instead.
+- **No manual inject/extract on the broker side**: `instrumentation-amqplib` 0.71 parents its `publish` span on `context.active()` and injects it into the headers (`dist/amqplib.mjs:258-273`); the consumer extracts and runs the callback in `context.with(process span)` (`:135-180`). So the relay only has to set the active context.
+- **Batch span is a root with links**: one batch carries messages of many traces; parenting it on one of them would be wrong, a span per empty poll would be noise (hence created after a non-empty claim, backdated).
+- **Rows without `trace_context`** (older rows, tracing off in the API): their publish is a root span, not a child of the batch span — the batch belongs to no trace.
+
+### Findings
+
+- **The amqplib `process` span ends inside `ack`/`nack`** (`getAckPatch` → `endConsumerSpan`, `amqplib.mjs:102-114`) — before the handler knows its outcome. An attribute set on it afterwards is dropped silently. Hence the own `review delivery` span (review finding; the first test version ended the stand-in span after the handler and did not catch it).
+- **`consumeTimeoutMs` defaults to 60 s** (`types.mjs:15`): a still-running `process` span is ended as ERROR "instrumentation timeout". Generation deadline is 90 s + retry publish 10 s + requeue pause 5 s → set to 150 s.
+- **NodeSDK's default propagator is `tracecontext,baggage`**: without the whitelist, client-supplied `baggage` (up to ~8 KB, possibly PII) would be stored in `message_outbox` and forwarded to the broker.
+- **The api's `TraceState` already drops a raw tracestate > 512 chars** (`tracestate-impl.mjs:52`); our cap is defense in depth for values read back from jsonb (a test of it could not distinguish the two — removed).
+- **Retry copies need no code**: the retry publish runs inside the `process` span (ALS through `await`), so the instrumentation injects a fresh `traceparent` into the copy's new headers; TTL → DLX keeps headers → the next delivery continues the trace.
+- Without a registered context manager, `context.with()` is a no-op (`active()` = ROOT) — unit tests need one (`otel-test-context.ts`).
+- `recordException` stores message + stack: the same text as the logs (`err`) and `review_jobs.last_error`; upstream SDK messages not sanitized → 6.4.
+- The claim's own pg spans stay separate roots on every poll → 6.4 (noise).
+
+### Verification
+
+- Assistant (2026-11-28): `npx tsc -p .` 0; unit 441/441 (excl. `src/routes`, `metrics-server.test.ts`). New tests: capture/restore (whitelist drops baggage, malformed → ROOT, caller context ignored, NULL without propagator); relay publishes each row in its own context, loop context not leaked, batch span root + links + attributes, no span for an empty claim; handler spans parented on `review delivery`, outcome on it while the stand-in `process` span ends on settle, ERROR + exception event, retry span, no movie/review text in attributes. Mutations caught: no restore in publish; batch span parented on the active context; capture without whitelist. `backend-reviewer` pass: no blockers; fixed: outcome on an ended span, baggage, `consumeTimeoutMs`, two test nits; not changed: rows without context stay root publishes.
+- Owner (2026-11-28): `npm run test:integration` passed (before the review fixes; count not recorded; incl. jsonb round-trip through the claim, CHECK 23514, NULL column with tracing off); app DB migrated (not reported separately — implied: the relay claim selects the new column); live run `dev:otel` + `worker:otel` + review request → one trace in Tempo ("OK", no details recorded).
+- Not verified: retry chain through the real broker (stub generator succeeds → no retry in the live run); `seq_scan` unchanged by the `NOT VALID` CHECK; integration tests after the review fixes; `src/routes` tests.
 
 ## 6B — local Elasticsearch / Kibana (design notes, not started)
 

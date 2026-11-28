@@ -1,4 +1,5 @@
 import type { Logger } from "pino";
+import { withSpan } from "../infrastructure/spans.ts";
 import {
   reviewDeliveriesTotal,
   reviewGenerationDuration,
@@ -108,9 +109,14 @@ export async function handleReviewDelivery(
   delivery: ReviewDelivery,
   deps: ReviewHandlerDeps,
 ): Promise<ReviewOutcome> {
-  const outcome = await processReviewDelivery(delivery, deps);
-  reviewDeliveriesTotal.inc({ outcome });
-  return outcome;
+  // Own span, not the amqplib `<queue> process` span: that one ends inside ack/nack, i.e.
+  // before the outcome is known, and attributes set after end() are dropped.
+  return withSpan("review delivery", {}, async (span) => {
+    const outcome = await processReviewDelivery(delivery, deps);
+    reviewDeliveriesTotal.inc({ outcome });
+    span.setAttribute("review.outcome", outcome);
+    return outcome;
+  });
 }
 
 async function processReviewDelivery(
@@ -139,7 +145,24 @@ async function processReviewDelivery(
     outcome: ReviewOutcome,
     context: Record<string, unknown>,
   ): Promise<ReviewOutcome> => {
-    if (await delivery.publishRetry(tier, failedAttempt)) {
+    // The retry copy's `publish` span (amqplib) is a child of this one, so the next delivery
+    // continues the same trace.
+    const published = await withSpan(
+      "review retry",
+      {
+        attributes: {
+          "review.retry.queue": tier.queue,
+          "review.retry.failed_attempt": failedAttempt,
+          "review.retry.reason": outcome,
+        },
+      },
+      async (span) => {
+        const ok = await delivery.publishRetry(tier, failedAttempt);
+        span.setAttribute("review.retry.published", ok);
+        return ok;
+      },
+    );
+    if (published) {
       delivery.ack();
       log.warn({ ...context, result: outcome, retryQueue: tier.queue }, "Review retry scheduled");
       return outcome;
@@ -155,10 +178,15 @@ async function processReviewDelivery(
 
   let claim: ClaimResult;
   try {
-    claim = await deps.jobs.claim(jobId, {
-      workerId: deps.workerId,
-      leaseSeconds: settings.leaseSeconds,
-      maxAttempts: settings.maxAttempts,
+    claim = await withSpan("review claim", { attributes: { "review.job_id": jobId } }, async (span) => {
+      const result = await deps.jobs.claim(jobId, {
+        workerId: deps.workerId,
+        leaseSeconds: settings.leaseSeconds,
+        maxAttempts: settings.maxAttempts,
+      });
+      span.setAttribute("review.claim.result", result.kind);
+      if ("attempts" in result) span.setAttribute("review.attempt", result.attempts);
+      return result;
     });
   } catch (error) {
     // PostgreSQL unavailable: nothing was written, so no attempt is counted.
@@ -207,13 +235,22 @@ async function processReviewDelivery(
     const endGeneration = reviewGenerationDuration.startTimer();
     try {
       const deadline = AbortSignal.timeout(settings.generationDeadlineMs);
-      result = await deps.generator.generate({
-        ...claim.movie,
-        signal:
-          deps.shutdownSignal === undefined
-            ? deadline
-            : AbortSignal.any([deadline, deps.shutdownSignal]),
-      });
+      // Attributes: attempt and model only — never the movie text or the generated review.
+      result = await withSpan(
+        "review generate",
+        { attributes: { "review.attempt": attempts } },
+        async (span) => {
+          const generated = await deps.generator.generate({
+            ...claim.movie,
+            signal:
+              deps.shutdownSignal === undefined
+                ? deadline
+                : AbortSignal.any([deadline, deps.shutdownSignal]),
+          });
+          span.setAttribute("review.model", generated.model);
+          return generated;
+        },
+      );
       endGeneration({ outcome: "ok" });
     } catch (error) {
       endGeneration({ outcome: "error" });

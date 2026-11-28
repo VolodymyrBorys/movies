@@ -1,5 +1,6 @@
 import type { PoolClient, QueryResultRow } from "pg";
 import { PG } from "../../infrastructure/postgres.ts";
+import { captureTraceContext } from "../../infrastructure/trace-context.ts";
 import { utcTimestampSql } from "../../utils/sql-dates.ts";
 import {
   REVIEW_REQUESTED_ROUTING_KEY,
@@ -150,12 +151,23 @@ class ReviewJobsRepository {
       movieVersion: job.movie_version,
     };
 
+    // Trace context travels in its own column, not in the payload: the message contract
+    // stays unchanged (P6.2). NULL when tracing is off.
+    const traceContext = captureTraceContext();
+
     await client.query(
       `
-        INSERT INTO message_outbox (aggregate_type, aggregate_id, routing_key, payload)
-        VALUES ($1, $2, $3, $4::jsonb)
+        INSERT INTO message_outbox
+          (aggregate_type, aggregate_id, routing_key, payload, trace_context)
+        VALUES ($1, $2, $3, $4::jsonb, $5::jsonb)
       `,
-      ["review_job", job.id, REVIEW_REQUESTED_ROUTING_KEY, JSON.stringify(message)],
+      [
+        "review_job",
+        job.id,
+        REVIEW_REQUESTED_ROUTING_KEY,
+        JSON.stringify(message),
+        traceContext === null ? null : JSON.stringify(traceContext),
+      ],
     );
   }
 
