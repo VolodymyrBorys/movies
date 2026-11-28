@@ -70,10 +70,14 @@ if (exporter !== undefined && exporter !== "" && exporter !== "none") {
         "@opentelemetry/instrumentation-net": { enabled: false },
         // Command name only: keys and values (cache payloads) stay out of spans.
         "@opentelemetry/instrumentation-redis": { dbStatementSerializer: (cmdName) => cmdName },
-        // trace_id/span_id in log lines (mixin) stay on either way. Without disableLogSending
-        // the instrumentation also tees every line into an OTel log stream (parsed per line),
-        // pointless while no logs exporter is configured.
-        "@opentelemetry/instrumentation-pino": { disableLogSending: logSendingOff },
+        // trace_id/span_id in log lines come from the app's own mixin (traceLogFields in
+        // src/infrastructure/logger.ts, P6.3); the instrumentation's mixin (same keys) is off.
+        // Without disableLogSending the instrumentation also tees every line into an OTel log
+        // stream (parsed per line), pointless while no logs exporter is configured.
+        "@opentelemetry/instrumentation-pino": {
+          disableLogCorrelation: true,
+          disableLogSending: logSendingOff,
+        },
         // Default 60 s ends a still-running `<queue> process` span as ERROR "instrumentation
         // timeout". Must exceed the longest handler path: generationDeadlineMs 90 s +
         // RETRY_PUBLISH_TIMEOUT_MS 10 s + requeueDelayMs 5 s + DB writes. Literal on purpose:

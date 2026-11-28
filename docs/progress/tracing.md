@@ -9,7 +9,8 @@ _Started 2026-11-27 · branch `p6-tracing` (from `master` `f37747f`) · Code is 
 | 6.0 spike: SDK bootstrap, does ESM patching work | done: live run 2026-11-28 (owner) — HTTP/express/pg/redis spans in the API, amqplib publish → process in the worker; results committed `8deabd3` |
 | 6.1 Collector + Tempo, OTLP, flush on shutdown | done 2026-11-28: traces of both processes in Tempo (owner); post-review fixes re-run live 2026-11-28 (owner, "OK", no details recorded); collector-down failure mode not exercised |
 | 6.2 trace context through the outbox, manual worker spans | done 2026-11-28: one trace API → outbox → relay → consumer (owner live run) |
-| 6.3–6.5, 6B | not started (see `current-phase.md`) |
+| 6.3 `trace_id`/`span_id` in pino | done 2026-11-28 (assistant: unit tests + offline probe); live check of API/worker log lines pending (owner) |
+| 6.4–6.5, 6B | not started (see `current-phase.md`) |
 
 ## 6.0 — SDK bootstrap (spike)
 
@@ -139,6 +140,35 @@ consumer reviews.generate process (amqplib, extracts headers)
 - Assistant (2026-11-28): `npx tsc -p .` 0; unit 441/441 (excl. `src/routes`, `metrics-server.test.ts`). New tests: capture/restore (whitelist drops baggage, malformed → ROOT, caller context ignored, NULL without propagator); relay publishes each row in its own context, loop context not leaked, batch span root + links + attributes, no span for an empty claim; handler spans parented on `review delivery`, outcome on it while the stand-in `process` span ends on settle, ERROR + exception event, retry span, no movie/review text in attributes. Mutations caught: no restore in publish; batch span parented on the active context; capture without whitelist. `backend-reviewer` pass: no blockers; fixed: outcome on an ended span, baggage, `consumeTimeoutMs`, two test nits; not changed: rows without context stay root publishes.
 - Owner (2026-11-28): `npm run test:integration` passed (before the review fixes; count not recorded; incl. jsonb round-trip through the claim, CHECK 23514, NULL column with tracing off); app DB migrated (not reported separately — implied: the relay claim selects the new column); live run `dev:otel` + `worker:otel` + review request → one trace in Tempo ("OK", no details recorded).
 - Not verified: retry chain through the real broker (stub generator succeeds → no retry in the live run); `seq_scan` unchanged by the `NOT VALID` CHECK; integration tests after the review fixes; `src/routes` tests.
+
+## 6.3 — `trace_id` / `span_id` in pino logs
+
+| File | Role |
+|---|---|
+| `src/infrastructure/logger.ts` | `traceLogFields()` = pino `mixin`: `trace_id`, `span_id`, `trace_flags` of `trace.getActiveSpan()` (`@opentelemetry/api` only), `{}` outside a span / for an invalid context |
+| `src/instrumentation.ts` | `instrumentation-pino` `disableLogCorrelation: true` (its identical mixin off); `disableLogSending` unchanged (6B) |
+| `src/infrastructure/logger.test.ts` | mixin wired into `logger` (without SDK); fields in a span / none outside; child span under a remote parent; ended but still active span keeps its ids; unsampled → `"00"`; invalid context → `{}`; child logger keeps `requestId`; explicit field wins, one key in the line |
+
+### Decisions
+
+- **Own mixin instead of the instrumentation's** (owner, 2026-11-28): same keys and format, but no dependency on the ESM patching of pino (the instrumentation's mixin exists only when import-in-the-middle wraps `pino()`; it supports `pino <11` — after an upgrade correlation would vanish silently) and unit-testable without the SDK. The instrumentation stays for log sending in 6B.
+- **`requestId` is not propagated to the worker** (owner, 2026-11-28): `trace_id` is the join key. API lines carry both (`x-request-id` → `trace_id` → worker lines); propagating `requestId` would need an outbox column or a message header (contract change) for no gain. 6.5 criterion adjusted accordingly.
+- **Unsampled spans are logged** with `trace_flags` `"00"`: the id still correlates log lines across processes; the trace itself is not in Tempo (relevant for 10 % sampling in 6.5).
+
+### Findings
+
+- `instrumentation-pino` 0.70 mixin (`dist/instrumentation.mjs:78-90`): only inside a valid active span, keys `trace_id`/`span_id`/`trace_flags`; combined with an existing user mixin. Offline probe (console exporter, our `logger.ts`) before the change: fields present inside a span, absent outside, also on child loggers.
+- **Explicit field wins, no duplicate key**: pino merges the call's object over the mixin result — `log.info({ trace_id: "x" })` writes one `trace_id: "x"`.
+- **pino-http "request completed"** is logged on the first of `res` `finish` / `close` (`pino-http/logger.js:198-199`); `instrumentation-http` 0.300 binds `request`/`response` to the server span's context (`dist/http.mjs:284-285`; `:255-256` is the ignored-request branch with tracing suppressed), so that line should carry the server span's ids — also when the span has already ended (ids stay valid; unit-tested). Not verified live (sandbox: no local port binding).
+- **6B invariant**: the instrumentation's log sending strips exactly `trace_id`/`span_id`/`trace_flags` from record attributes (`log-sending-utils.mjs:111`) and takes the trace context from `context.active()`; renaming our keys (e.g. ECS `trace.id`) would ship the ids again as plain attributes.
+- Format: the instrumentation writes `` `0${flags.toString(16)}` `` (`instrumentation.mjs:88`), ours `padStart(2, "0")` — same for flags < 0x10.
+- **Worker lines without `trace_id`** (expected, no active span): startup/shutdown, the cache-invalidation worker (no manual spans), relay errors before a non-empty claim (the batch span starts after the claim). Lines inside `review delivery` / `outbox relay batch` carry it.
+
+### Verification
+
+- Assistant (2026-11-28): `npx tsc -p .` 0; unit 450/450 (excl. `src/routes`, `metrics-server.test.ts`). Mutations caught (before the review fixes): mixin not wired (1 test), no validity check (1), no zero padding of `trace_flags` (3). `backend-reviewer` pass: no blockers; fixed: wrong `http.mjs` line reference (pointed at the ignored-request branch), `finish`/`close`, 6B key invariant documented, "identical format" wording, test for an ended-but-active span, comment on the wiring test; not changed: no supertest test of `req.log` (needs port binding; covered logically by the child-logger test). Offline probe after the change with SDK (`OTEL_TRACES_EXPORTER=console`): one `trace_id` per line inside a span, none outside; with our mixin removed → no `trace_id` (instrumentation's mixin really off); without SDK → no fields.
+- Owner (pending): `dev:otel` + `worker:otel` + review request → the API "request completed" line and the worker `review delivery` lines carry the same `trace_id` as the trace in Tempo.
+- Not verified: live log lines; `src/routes` tests.
 
 ## 6B — local Elasticsearch / Kibana (design notes, not started)
 
