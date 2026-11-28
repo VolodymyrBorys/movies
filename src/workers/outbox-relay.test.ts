@@ -1,5 +1,12 @@
-import { beforeEach, describe, expect, it, vi } from "vitest";
-import { FakeConfirmChannel } from "../test/fake-confirm-channel.ts";
+import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
+import { context, trace } from "@opentelemetry/api";
+import { FakeConfirmChannel, type PublishBehavior } from "../test/fake-confirm-channel.ts";
+import {
+  installTestTracing,
+  TEST_TRACE_ID,
+  TEST_TRACEPARENT,
+  type TestTracing,
+} from "../test/otel-test-context.ts";
 import { metricValue } from "../test/metric-value.ts";
 
 // Outbox relay with PostgreSQL replaced: publish/confirm handling and which UPDATE follows.
@@ -44,15 +51,17 @@ interface Row {
   routing_key: string;
   payload: Record<string, unknown>;
   attempts: number;
+  trace_context: unknown;
 }
 
-function row(n: number, attempts = 1): Row {
+function row(n: number, attempts = 1, traceContext: unknown = null): Row {
   return {
     id: String(n),
     message_id: `00000000-0000-4000-8000-00000000000${n}`,
     routing_key: "review.requested",
     payload: { schemaVersion: 1, jobId: `job-${n}` },
     attempts,
+    trace_context: traceContext,
   };
 }
 
@@ -284,6 +293,54 @@ describe("runOutboxRelayBatch", () => {
     await runOutboxRelayBatch(channel.asRelayChannel());
 
     expect(updates().map((u) => u.kind)).toEqual(["published", "retry"]);
+  });
+});
+
+describe("trace context (P6.2)", () => {
+  let tracing: TestTracing;
+  beforeAll(() => {
+    tracing = installTestTracing();
+  });
+  afterAll(() => tracing.teardown());
+  beforeEach(() => tracing.reset());
+
+  it("publishes each row in its own stored context; rows without one start a new trace", async () => {
+    // Read where the amqplib instrumentation reads it: context.active() inside publish().
+    const parents: (string | undefined)[] = [];
+    const recordParent: PublishBehavior = (_message, confirm) => {
+      parents.push(trace.getSpanContext(context.active())?.traceId);
+      setImmediate(() => confirm(null));
+    };
+    claim([row(1, 1, { traceparent: TEST_TRACEPARENT }), row(2), row(3, 1, ["garbage"])]);
+    const channel = new FakeConfirmChannel(recordParent);
+
+    // A context active in the relay loop must not become anyone's parent.
+    const loopContext = trace.setSpanContext(context.active(), {
+      traceId: "0af7651916cd43dd8448eb211c80319c",
+      spanId: "b7ad6b7169203331",
+      traceFlags: 1,
+    });
+    await context.with(loopContext, () => runOutboxRelayBatch(channel.asRelayChannel()));
+
+    expect(parents).toEqual([TEST_TRACE_ID, undefined, undefined]);
+    expect(updates()).toEqual([
+      { kind: "published", params: [["1", "2", "3"], expect.any(String)] },
+    ]);
+
+    const [batch, ...others] = tracing.spans();
+    expect(others).toEqual([]);
+    expect(batch?.name).toBe("outbox relay batch");
+    expect(batch?.parentSpanContext).toBeUndefined();
+    // One link per row with a valid stored context; the batch belongs to none of the traces.
+    expect(batch?.links.map((link) => link.context.traceId)).toEqual([TEST_TRACE_ID]);
+    expect(batch?.spanContext().traceId).not.toBe(TEST_TRACE_ID);
+    expect(batch?.attributes).toEqual({ "outbox.claimed": 3, "outbox.publish.published": 3 });
+  });
+
+  it("records no span for an empty claim (no span per poll)", async () => {
+    claim([]);
+    await runOutboxRelayBatch(new FakeConfirmChannel().asRelayChannel());
+    expect(tracing.spans()).toEqual([]);
   });
 });
 

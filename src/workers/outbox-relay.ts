@@ -1,4 +1,5 @@
 import { randomUUID } from "node:crypto";
+import { context, ROOT_CONTEXT, trace } from "@opentelemetry/api";
 import type { ConfirmChannel, Message } from "amqplib";
 import type { QueryResultRow } from "pg";
 import { PG } from "../infrastructure/postgres.ts";
@@ -14,6 +15,8 @@ import {
   type MessageOutboxPublishResult,
 } from "../infrastructure/metrics.ts";
 import { EVENTS_EXCHANGE } from "../messaging/topology.ts";
+import { restoreTraceContext } from "../infrastructure/trace-context.ts";
+import { withSpan } from "../infrastructure/spans.ts";
 
 // Outbox relay (P5.3): message_outbox → RabbitMQ with publisher confirms.
 //
@@ -54,6 +57,8 @@ interface OutboxMessageRow extends QueryResultRow {
   routing_key: string;
   payload: Record<string, unknown>;
   attempts: number;
+  /** jsonb, untyped: validated by restoreTraceContext. */
+  trace_context: unknown;
 }
 
 export type PublishResult = MessageOutboxPublishResult;
@@ -99,9 +104,10 @@ async function claimBatch(): Promise<OutboxMessageRow[]> {
               attempts = o.attempts + 1
           FROM candidates
           WHERE o.id = candidates.id
-          RETURNING o.id, o.message_id, o.routing_key, o.payload, o.attempts, o.available_at
+          RETURNING o.id, o.message_id, o.routing_key, o.payload, o.attempts,
+                    o.trace_context, o.available_at
         )
-        SELECT id, message_id, routing_key, payload, attempts
+        SELECT id, message_id, routing_key, payload, attempts, trace_context
         FROM claimed
         ORDER BY available_at, id
       `,
@@ -212,7 +218,12 @@ async function publishBatch(
         continue;
       }
 
-      const { confirm, flushed } = publishOne(channel, row, returned);
+      // The amqplib instrumentation parents its `publish` span on the active context and
+      // injects that span into the message headers; running the publish in the context
+      // stored by the API keeps API → relay → consumer in one trace (P6.2).
+      const { confirm, flushed } = context.with(restoreTraceContext(row.trace_context), () =>
+        publishOne(channel, row, returned),
+      );
       const bounded = Promise.race([
         confirm,
         deadline.then(() => timeout(`no confirm within ${confirmTimeoutMs} ms`)),
@@ -335,9 +346,38 @@ export async function runOutboxRelayBatch(
 ): Promise<number> {
   if (channel === null) return 0;
 
+  const claimStartedAt = Date.now();
   const rows = await claimBatch();
   if (rows.length === 0) return 0;
 
+  // Created only for a non-empty claim (empty polls would be a span every poll interval),
+  // backdated to cover the claim. Root on purpose: one batch carries many traces, so they
+  // are links, not parents; each publish is parented on its own row's context instead.
+  // LAB: simplified — the claim's own pg spans stay outside this span (separate roots).
+  const links = rows.flatMap((row) => {
+    const spanContext = trace.getSpanContext(restoreTraceContext(row.trace_context));
+    return spanContext === undefined ? [] : [{ context: spanContext }];
+  });
+
+  return withSpan(
+    "outbox relay batch",
+    { startTime: claimStartedAt, links, attributes: { "outbox.claimed": rows.length } },
+    async (span) => {
+      const counts = await relayClaimed(channel, rows, options);
+      for (const [result, count] of Object.entries(counts)) {
+        span.setAttribute(`outbox.publish.${result}`, count);
+      }
+      return rows.length;
+    },
+    ROOT_CONTEXT,
+  );
+}
+
+async function relayClaimed(
+  channel: RelayChannel,
+  rows: OutboxMessageRow[],
+  options: OutboxRelayOptions,
+): Promise<Partial<Record<PublishResult, number>>> {
   const results = await publishBatch(
     channel,
     rows,
@@ -381,7 +421,7 @@ export async function runOutboxRelayBatch(
   }
 
   logger.info({ claimed: rows.length, ...counts }, "Outbox relay batch done");
-  return rows.length;
+  return counts;
 }
 
 // Sampled by the relay loop, not on scrape (same reasoning as refreshOutboxBacklogMetrics in

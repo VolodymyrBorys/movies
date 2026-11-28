@@ -1,0 +1,38 @@
+# Grafana Tempo 3.x, monolithic mode (-target=all, no Kafka) — P6.1.
+# Based on the upstream example grafana/tempo v3.1.1 example/docker-compose/single-binary.
+# Receives OTLP only from the collector over the compose network; Grafana queries :3200.
+#
+# LAB: simplified — production would also use object storage (S3/GCS) instead of the local
+# backend, microservices mode with a Kafka-compatible queue for scale/HA, auth in front of
+# the query API, and the metrics-generator (span metrics, service graph) wired to Prometheus.
+
+stream_over_http_enabled: true
+
+server:
+  http_listen_port: 3200
+  log_level: info
+
+distributor:
+  receivers:
+    otlp:
+      protocols:
+        # gRPC only: the collector is the single sender. Not published on the host.
+        grpc:
+          endpoint: 0.0.0.0:4317
+
+storage:
+  trace:
+    backend: local
+    wal:
+      path: /var/tempo/wal
+    local:
+      path: /var/tempo/blocks
+
+overrides:
+  defaults:
+    compaction:
+      # Lab data: keep 48 h (default 336 h).
+      block_retention: 48h
+
+usage_report:
+  reporting_enabled: false

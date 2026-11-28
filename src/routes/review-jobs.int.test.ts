@@ -31,6 +31,7 @@ interface MessageRow {
   aggregate_id: string;
   routing_key: string;
   payload: unknown;
+  trace_context: unknown;
   published_at: Date | null;
 }
 
@@ -43,7 +44,7 @@ async function jobs(): Promise<JobRow[]> {
 
 async function messages(): Promise<MessageRow[]> {
   const { rows } = await PG.writeQuery<MessageRow>(
-    "SELECT aggregate_type, aggregate_id, routing_key, payload, published_at FROM message_outbox ORDER BY id",
+    "SELECT aggregate_type, aggregate_id, routing_key, payload, trace_context, published_at FROM message_outbox ORDER BY id",
   );
   return rows;
 }
@@ -70,6 +71,8 @@ describe("POST /v1/movies/:id/review + GET /v1/review-jobs/:id (real PostgreSQL)
         aggregate_id: job.id,
         routing_key: "review.requested",
         payload: { schemaVersion: 1, jobId: job.id, movieId, movieVersion: 4 },
+        // Tests run without the OTel SDK → no propagator → NULL, not '{}' (P6.2).
+        trace_context: null,
         published_at: null,
       },
     ]);

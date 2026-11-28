@@ -1,0 +1,15 @@
+apiVersion: 1
+
+# Tempo (P6.1). Traces → logs (Elasticsearch, 6B) and service graph / span metrics
+# (Tempo metrics-generator → Prometheus) are not wired yet.
+datasources:
+  - name: Tempo
+    uid: tempo
+    type: tempo
+    access: proxy
+    url: http://tempo:3200
+    isDefault: false
+    editable: false
+    jsonData:
+      streamingEnabled:
+        search: true

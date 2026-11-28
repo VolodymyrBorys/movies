@@ -6,6 +6,7 @@ import { markShuttingDown } from "./infrastructure/health.ts";
 import { abortInFlightRequests } from "./infrastructure/shutdown-signal.ts";
 import { PG } from "./infrastructure/postgres.ts";
 import { REDIS } from "./infrastructure/redis.ts";
+import { flushTracing, TRACING_SHUTDOWN_TIMEOUT_MS } from "./infrastructure/tracing.ts";
 import {
   startCacheInvalidationWorker,
   stopCacheInvalidationWorker,
@@ -58,10 +59,12 @@ async function shutdown(reason: string, exitCode = 0): Promise<void> {
 
   logger.fatal({ reason }, "Server shutting down");
 
+  const forceExitMs = 15_000;
+  const forceExitAt = Date.now() + forceExitMs;
   const forceExitTimer = setTimeout(() => {
     logger.fatal("Graceful shutdown timed out");
     process.exit(1);
-  }, 15_000);
+  }, forceExitMs);
 
   forceExitTimer.unref();
 
@@ -103,7 +106,18 @@ async function shutdown(reason: string, exitCode = 0): Promise<void> {
     logger.fatal({ err: error }, "Error during shutdown");
     process.exitCode = 1;
   } finally {
+    // Last, also after a failed shutdown: spans of in-flight requests and of the shutdown
+    // itself are still buffered. Never throws; capped at 3 s and at what is left of the
+    // force-exit budget (the delay alone may take 10 s), so it can't turn a clean exit into
+    // the force-exit path.
+    const flushBudgetMs = Math.min(
+      TRACING_SHUTDOWN_TIMEOUT_MS,
+      Math.max(0, forceExitAt - Date.now() - 500),
+    );
+    const flush = await flushTracing(logger, flushBudgetMs);
     clearTimeout(forceExitTimer);
+    // A timed-out export keeps ref'd timers alive (tracing.ts); exit with the code set above.
+    if (flush === "timeout") process.exit();
   }
 }
 
