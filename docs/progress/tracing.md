@@ -231,6 +231,8 @@ Not a measurement of tracing overhead: different day, single run, mode unknown, 
 
 Plan approved by the owner 2026-12-01: 6B.0 discovery → 6B.1 shipping → 6B.2 mappings/retention → 6B.3 Kibana → 6B.4 drill + runbook → 6B.5 (optional) dual-export traces. Path A (SDK → OTLP → Collector → ES, decided 2026-11-27); path B (stdout → `filelog`) left for P9.
 
+**P6 closed with open items (owner, 2026-12-01)** after 6B.2 step 3: step 4 (live check of the collector change), 6B.3, 6B.4 and the optional 6B.5 not done; full list in `docs/learning/phases.md` → Phase 6 "Open at closure".
+
 ### 6B.0 discovery (owner, 2026-12-01)
 
 - ES 9.5.5, single node, `green`, `http.host: 0.0.0.0` (reachable from containers: `host.docker.internal:9200` → 401 without credentials). License `basic`, `active` (free tier, no expiry; nothing in 6B needs a paid feature).

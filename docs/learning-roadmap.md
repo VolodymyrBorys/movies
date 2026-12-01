@@ -3,7 +3,7 @@
 _Created: 2026-11-16 · Restructured: 2026-11-23 (index only; full pre-restructure copy: `docs/sessions/archive/learning-roadmap-2026-11-23.md`)._
 _Code is the source of truth. Phase plans are **plans**, not a description of what exists._
 
-**Current phase: P6 (tracing + centralized logging; 6.0–6.4 done, 6.5a e2e check done, 6.5b closed without overhead numbers; 6B: logs in local ES (6B.0–6B.1 done), next 6B.2) — details in `docs/learning/current-phase.md`.** Order decided by the owner (2026-11-19): **C** (P3 CRUD + optimistic concurrency, done early) → **D** (P7 RAG endpoints + sync review, done) → **B** (P2 k6 baseline, partly done, rest deferred) → **P5** (done 2026-11-27) → **P6** (owner, 2026-11-27). **No live Gemini runs** (owner, 2026-11-22): Gemini-dependent behavior is verified with mocks only.
+**Current phase: P7 (RAG in production; started 2026-12-01, plan not yet approved — two owner decisions first) — details in `docs/learning/current-phase.md`.** Order decided by the owner (2026-11-19): **C** (P3 CRUD + optimistic concurrency, done early) → **D** (P7 RAG endpoints + sync review, done) → **B** (P2 k6 baseline, partly done, rest deferred) → **P5** (done 2026-11-27) → **P6** (owner, 2026-11-27; closed with open items 2026-12-01) → **P7** (owner, 2026-12-01). **No live Gemini runs** (owner, 2026-11-22): Gemini-dependent behavior is verified with mocks only.
 
 ## Where things live
 
@@ -30,7 +30,7 @@ The goal is to evolve it **incrementally** into a production-like system and, at
 
 ## Phase status
 
-Order and scope unchanged; details in `docs/learning/phases.md` (P6: `docs/learning/current-phase.md`). ✅ done · ◐ partly done / in progress · ⏳ not started · ⏸ deferred by the owner.
+Order and scope unchanged; details in `docs/learning/phases.md` (P7: `docs/learning/current-phase.md`). ✅ done · ◐ partly done / in progress · ⏳ not started · ⏸ deferred by the owner.
 
 | Phase | Status | Open / deferred |
 | --- | --- | --- |
@@ -40,8 +40,8 @@ Order and scope unchanged; details in `docs/learning/phases.md` (P6: `docs/learn
 | P3 PostgreSQL internals | ◐ block C done early (CRUD, ETag/If-Match, expand/contract NOT NULL) | rest of the phase not started |
 | P4 Redis | ⏳ | — |
 | P5 RabbitMQ and workers | ✅ done 2026-11-27 (PR #1): outbox relay, review consumer, retry/DLQ, metrics/alerts/dashboard, graceful shutdown; `docs/progress/messaging.md` | ⏸ live drills (P5.4 live run, 5.5f, P5.6 SIGTERM) and P5.7 exercises not run; P5.4b reconciliation proposed |
-| **P6 Tracing and centralized logging** | ◐ **current**: plan approved 2026-11-27 (Tempo + Collector; logs in local ES/Kibana 9.5.5); 6.0 SDK spike + 6.1 Collector 0.166 + Tempo 3.1.1 + 6.2 trace context through the outbox + 6.3 `trace_id`/`span_id` in pino done 2026-11-28; 6.4 span data safety/noise done 2026-12-01 (`docs/progress/tracing.md`); 6.5a e2e trace check (`npm run verify:trace`) done 2026-12-01; 6B.0 discovery + 6B.1 pino logs → OTLP → Collector → local ES done 2026-12-01 | next: 6B.2 mappings/retention (plan awaits approval), 6B.3–6B.5; 6.5b closed without overhead numbers; 6.5c tail sampling optional |
-| P7 RAG in production | ◐ D0–D6 done (endpoints, errors, deadlines, metrics, delimiters) | retrieval eval, ingestion via queue, cost controls |
+| P6 Tracing and centralized logging | ◐ **closed with open items 2026-12-01** (owner): one trace API → outbox → broker → worker (6.0–6.2), `trace_id` in pino (6.3), span safety + probe (6.4), `npm run verify:trace` (6.5a), logs in local ES correlated by `trace_id` (6B.0–6B.1), ILM `movies-logs` + collector dataset/de-dup (6B.2 steps 0–3); `docs/progress/tracing.md` | **risk: collector config `c806dce` not validated** (invalid OTTL would stop traces too); 6B.2 step 4 live check, 6B.3 Kibana views, 6B.4 drill + runbook, overhead numbers (6.5b), optional 6.5c/6B.5 — list in `phases.md` → Phase 6 "Open at closure" |
+| **P7 RAG in production** | ◐ **current** (2026-12-01): D0–D6 done earlier (endpoints, errors, deadlines, metrics, delimiters) | decisions first (eval embeddings, order); retrieval eval, ingestion via queue, cost controls, RAG spans (from P6) |
 | P8 Agents / MCP / evals | ⏳ | — |
 | P9 Containers and Kubernetes | ⏳ | — |
 | P10 Gateway API / Envoy / TLS | ⏳ | — |

@@ -29,6 +29,9 @@ Branch `p6-tracing`. Commits this session: `ba987e3` P6.4, `c5fbf1d` P6.5a, `bb3
 - Duplicated `service`/`environment` log attributes; `req.remoteAddress` kept (IP = personal data, LAB).
 - Carried over: SDK span/log drops silent without `OTEL_LOG_LEVEL`; unsanitized upstream messages in spans (LAB); `consumeTimeoutMs` literal; retry chain via real broker not verified live; `seq_scan` under `NOT VALID`; stale active review job; collector-down failure mode; `register()` hooks every module; P5 open items (`messaging.md`); git hygiene (stale `[branch "p2-k6-baseline"]`, local `p5-rabbitmq`/`p5-wrap-up`/stale `master`).
 
+### Update 2026-12-01 (session 10, before a full save)
+- 6B.2 steps 0–3 done (`5a0c321`, `c806dce`); P6 closed with open items by the owner → P7 is current. Open P6 items: `phases.md` → Phase 6 "Open at closure" (first: collector `validate` for `c806dce`). P7 needs two owner decisions before a plan (`current-phase.md`). The steps below are superseded where they conflict.
+
 ### Next steps
 1. Owner: `git push`; decide on the two k6 files; `DELETE _data_stream/logs-keycheck.otel-default` if not done.
 2. Owner: 6B.2 step 0 (three read-only Dev Tools requests) + step 1 (300-key demo) → send outputs; approve step 2 (ES objects) and step 3 (collector dataset + de-dup). Commands: `tracing.md` → 6B.2.
