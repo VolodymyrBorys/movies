@@ -3,31 +3,34 @@
 Last session only; rewritten on each save. Previous checkpoints: `docs/sessions/archive/` (history, not read at session start).
 "owner" = verified by the repository owner outside the assistant sandbox. Plan: `docs/learning-roadmap.md`, active phase: `docs/learning/current-phase.md`; per-topic details: `docs/progress/`.
 
-## 2026-12-01 (session 9) · P6.4 committed, P6.5a e2e trace check committed, 6.5b closed as is
+## 2026-12-01 (session 9, final save) · P6.4, P6.5a, 6B.0–6B.1 done; 6B.2 planned
 
-Branch `p6-tracing`. Commits this session: `ba987e3` P6.4, `c5fbf1d` P6.5a (not pushed; branch 3 ahead of `origin/p6-tracing`). Uncommitted: this save (6.5b notes in `tracing.md`, status lines, session 8 checkpoint archived to `docs/sessions/archive/2026-11.md`) + two k6 run files in `docs/perf/runs/` (`2026-12-01T07-4*-read-cached-otel-*`).
+Branch `p6-tracing`. Commits this session: `ba987e3` P6.4, `c5fbf1d` P6.5a, `bb3b969` mid-session save (archived to `docs/sessions/archive/2026-12.md`), `e46b265` 6B.1. Pushed up to `bb3b969` (owner); **`e46b265` not pushed**. Uncommitted: `src/app.ts` (6B.2 scrape exclusion) + this save; two k6 files in `docs/perf/runs/` (`2026-12-01T07-4*-read-cached-otel-*`, labels without mode) — owner to keep or delete.
 
 ### Completed
-- 6.4 (`ba987e3`): `backend-reviewer` — no blockers (option names, layer name format, `http.route` without `instrumentation-router`, node-redis 6 → `instrumentation-redis` checked against installed sources). Fixes: regression probe `scripts/probe-span-safety.ts` (`node scripts/probe-span-safety.ts`, no network/port, own child process under `--import`); LAB caveats documented — pg span status = raw PG error text (may quote input), request-handler span records route-handler exceptions; comment fixes; non-canonical probe paths pinned in the unit test. `CLAUDE.md` line for 6.4 added.
-- 6.5a (`c5fbf1d`): `scripts/verify-trace-e2e.ts`, `npm run verify:trace` [`-- --unsampled`] (owner-approved npm script) — real API + worker under `--import`, OTLP/HTTP JSON into an in-script receiver (instead of a Vitest in-memory exporter: auto-instrumentation doesn't apply under Vitest). `CLAUDE.md` line added.
-- 6.5b: owner ran one warm-up + one measured `k6:cached` run at 800 req/s; mode lost in `RUN_LABEL` → overhead not measured; closed as is by the owner. Recorded in `tracing.md` → 6.5b.
+- 6.4 (`ba987e3`): `backend-reviewer` pass, regression probe `scripts/probe-span-safety.ts`, LAB caveats documented. `tracing.md` → 6.4.
+- 6.5a (`c5fbf1d`): `npm run verify:trace` [`-- --unsampled`]. 6.5b: one k6 run, mode lost, closed as is. `tracing.md` → 6.5.
+- 6B.0: ES discovery + least-privilege API key `movies-otel-collector`. 6B.1 (`e46b265`): collector `elasticsearch/logs` + logs pipeline, compose `ES_API_KEY`/`ES_CA_CERT`, `OTEL_LOGS_EXPORTER=otlp` in `:otel` scripts, logger provider flushed in `shutdownTracing`. `tracing.md` → 6B.0/6B.1.
+- 6B.2: plan written (`tracing.md` → 6B.2); `/v1/metrics` removed from the pino-http access log in `app.ts` (uncommitted).
 
 ### Decisions (owner, 2026-12-01)
-- `npm run verify:trace` added to `package.json`.
-- 6.5b closed without overhead numbers ("the result is what it is, move on"); the phase criterion "overhead numbers recorded" stays open.
+- `verify:trace` npm script; 6.5b closed without overhead numbers; 6B before 6.5c (6.5c optional).
+- Logs path A (SDK → OTLP → Collector → ES); `filelog` agent for P9. API key `cluster: []`, `create_doc` + `auto_configure` on `logs-*.otel-*`.
+- Scrapes out of the access log in `app.ts`, not in the collector.
 
 ### Verification
-- Assistant: `npx tsc -p .` 0; unit 466/466 (excl. `src/routes`, `metrics-server.test.ts`); `probe-span-safety` 15/15, catches 4 config mutations (no `ignoreLayers`, router on, no ignore hook, pg `requireParentSpan: false`); OTLP JSON shape checked offline against `JsonTraceSerializer`.
-- Owner: `verify:trace` sampled 15/15, unsampled 9/9; mutation (`captureTraceContext()` → `null`) caught by 8 checks, reverted. First live confirmation of 6.3 (same `trace_id` in API `request completed` and worker `Review generated`).
-- Not verified: 6.4 live in Tempo; tracing overhead (6.5b); `npm run test:integration` (not run since the 6.2 review fixes); `src/routes` tests; redis `requireParentSpan`.
+- Assistant: `npx tsc -p .` 0; unit 470/470 (excl. `src/routes`, `metrics-server.test.ts`); `probe-span-safety` 15/15 + 4 config mutations caught; logger-provider shutdown mutation → 4 tests fail; offline log probe (console exporter): headers `[REDACTED]`, record `traceId` = active span, no duplicate `trace_id` attributes; offline access-log check (`/v1/metrics`, `/healthz` silent, `/nope` logged).
+- Owner: `verify:trace` sampled 15/15, unsampled 9/9, mutation (`trace_context` not written) → 8 fails; ES key checks (`_authenticate`, `GET /` 403, write 201), container → ES 401; 6B.1 live: `logs-generic.otel-default` (ILM `logs`), `otelcol_exporter_sent_log_records` 35, trace `16ff48d7…` holds API `request completed` + worker `Review generated`.
+- Not verified: collector `validate` output / collector logs and `send_failed_log_records` (not reported in full); "write to another index → 403" (output cut off); `logs-keycheck.otel-default` deletion; 6.4 in Tempo; tracing overhead; `npm run test:integration` (not since 6.2 fixes); `src/routes` tests; `app.ts` change live.
 
 ### Known issues
-- Tracing overhead unmeasured; SDK span drops (BatchSpanProcessor queue) silent without `OTEL_LOG_LEVEL` — not checked under load.
-- `recordException` / pg status / request-handler exceptions carry unsanitized upstream messages (accepted LAB, sanitize when real Gemini calls are enabled).
-- `redis-connect` root trace per process start (from code, not observed).
-- Carried over: `consumeTimeoutMs` 150 s literal kept in sync by hand; retry chain through the real broker not verified live; `seq_scan` under `NOT VALID` not checked; stale active review job for an older movie version; collector-down failure mode not exercised; `register()` hooks every module; P5 open items (`messaging.md` → Summary → Open items); git hygiene items (stale `[branch "p2-k6-baseline"]`, local `p5-rabbitmq`/`p5-wrap-up`/stale `master`).
+- Mapping explosion vector: client-keyed `attributes.req.query/params/headers`, `res.headers` (6B.2 fix pending). Built-in ILM `logs` never deletes.
+- `redis-connect` root trace per process start (now observed in ES as `Redis connecting/ready` with a trace id).
+- Duplicated `service`/`environment` log attributes; `req.remoteAddress` kept (IP = personal data, LAB).
+- Carried over: SDK span/log drops silent without `OTEL_LOG_LEVEL`; unsanitized upstream messages in spans (LAB); `consumeTimeoutMs` literal; retry chain via real broker not verified live; `seq_scan` under `NOT VALID`; stale active review job; collector-down failure mode; `register()` hooks every module; P5 open items (`messaging.md`); git hygiene (stale `[branch "p2-k6-baseline"]`, local `p5-rabbitmq`/`p5-wrap-up`/stale `master`).
 
 ### Next steps
-1. Assistant: commit this save (+ the two k6 run files, if the owner wants them kept).
-2. Owner: `git push`; `npm run test:integration` + `src/routes` tests; optional live Tempo look for 6.4 (no probe/`/metrics` traces, no `middleware - *` spans).
-3. Decide: 6.5c tail sampling in the collector (infra change → separate plan + approval) or go to 6B (centralized logs in local ES/Kibana 9.5.5, separate plan).
+1. Owner: `git push`; decide on the two k6 files; `DELETE _data_stream/logs-keycheck.otel-default` if not done.
+2. Owner: 6B.2 step 0 (three read-only Dev Tools requests) + step 1 (300-key demo) → send outputs; approve step 2 (ES objects) and step 3 (collector dataset + de-dup). Commands: `tracing.md` → 6B.2.
+3. Assistant: write `observability/elasticsearch/logs-setup.console` (syntax per step 0), collector changes; commit with the `app.ts` change; owner verifies step 4.
+4. Then 6B.3 Kibana views, 6B.4 drill + runbook, optional 6B.5; `CLAUDE.md` updates proposed in this save.

@@ -1,7 +1,7 @@
 # OpenTelemetry Collector (P6.1): the only OTLP endpoint the app knows about.
 # App (host) ──OTLP/HTTP :4318──▶ collector ──OTLP/gRPC──▶ tempo:4317
-# Where traces go (Tempo now, Elasticsearch in 6B) and how they are sampled (tail sampling,
-# 6.5) is decided here, without touching app code.
+# Where traces go (Tempo) and logs go (local Elasticsearch, 6B), and how traces are sampled
+# (tail sampling, 6.5c), is decided here, without touching app code.
 #
 # LAB: simplified — production would also run the collector as an agent per node plus a
 # gateway tier, use TLS + auth on the receivers and towards the backend, and a persistent
@@ -45,6 +45,35 @@ exporters:
       max_interval: 30s
       max_elapsed_time: 5m
 
+  # 6B: logs → the owner's local Elasticsearch 9.5.5 on the host. mapping mode `otel` (the
+  # default since 0.122) → data stream logs-generic.otel-default, template logs-otel@template
+  # (pattern logs-*.otel-*, ILM policy `logs`; custom mappings/retention go into
+  # logs-otel@custom, 6B.2). Logs pipeline of this exporter is beta in 0.166.
+  elasticsearch/logs:
+    endpoint: https://host.docker.internal:9200
+    # Encoded API key: create_doc + auto_configure on logs-*.otel-* only, no cluster
+    # privileges. Version detection (GET /) gets 403 with it; best-effort, doesn't block
+    # startup (exporter README, 0.166).
+    api_key: ${env:ES_API_KEY}
+    tls:
+      ca_file: /etc/otelcol/es-http-ca.crt
+      # The ES certificate has SANs localhost / 127.0.0.1 / the host name, not
+      # host.docker.internal: verify the chain against the CA and the name `localhost`
+      # (no insecure_skip_verify).
+      server_name_override: localhost
+    # Defaults (10 s flush, 1 MB min batch) delay logs by up to 10 s in a quiet lab; 1 s makes
+    # Discover feel live. The queue is in memory: an ES outage longer than the retries drops
+    # logs (otelcol_exporter_send_failed_log_records); stdout of the app still has them.
+    sending_queue:
+      enabled: true
+      batch:
+        flush_timeout: 1s
+    retry:
+      enabled: true
+      max_retries: 5
+      initial_interval: 1s
+      max_interval: 30s
+
 extensions:
   health_check:
     endpoint: 0.0.0.0:13133
@@ -56,6 +85,10 @@ service:
       receivers: [otlp]
       processors: [memory_limiter, batch]
       exporters: [otlp_grpc/tempo]
+    logs:
+      receivers: [otlp]
+      processors: [memory_limiter, batch]
+      exporters: [elasticsearch/logs]
   telemetry:
     logs:
       level: info

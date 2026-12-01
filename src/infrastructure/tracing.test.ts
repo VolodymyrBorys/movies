@@ -1,4 +1,4 @@
-import { trace, type TracerProvider } from "@opentelemetry/api";
+import { logs, trace, type Logger, type LoggerProvider, type TracerProvider } from "@opentelemetry/api";
 import {
   BatchSpanProcessor,
   InMemorySpanExporter,
@@ -21,7 +21,24 @@ function register(provider: TracerProvider): void {
 
 afterEach(() => {
   trace.disable();
+  logs.disable();
 });
+
+// Logger provider double: @opentelemetry/sdk-logs is only a transitive dependency, and what
+// is under test here is shutdownTracing() calling shutdown() on the registered provider, not
+// the SDK's batching (the span tests above cover that with the real processor).
+function registerLoggerProvider(shutdown: () => Promise<void>): { shutdownCalls: number } {
+  const state = { shutdownCalls: 0 };
+  const provider: LoggerProvider & { shutdown(): Promise<void> } = {
+    getLogger: (): Logger => ({ emit: () => {}, enabled: () => false }),
+    shutdown: () => {
+      state.shutdownCalls += 1;
+      return shutdown();
+    },
+  };
+  if (!logs.setGlobalLoggerProvider(provider)) throw new Error("global logger provider already set");
+  return state;
+}
 
 describe("shutdownTracing", () => {
   it("is a no-op when no SDK provider is registered", async () => {
@@ -68,6 +85,36 @@ describe("shutdownTracing", () => {
 
     await expect(shutdownTracing()).resolves.toEqual({ outcome: "error", error: failure });
   });
+
+  it("shuts down the logger provider together with the tracer provider", async () => {
+    register(new SdkTracerProvider());
+    const loggerProvider = registerLoggerProvider(async () => {});
+
+    await expect(shutdownTracing()).resolves.toEqual({ outcome: "ok" });
+    expect(loggerProvider.shutdownCalls).toBe(1);
+  });
+
+  it("shuts down a logger provider registered without a tracer provider", async () => {
+    const loggerProvider = registerLoggerProvider(async () => {});
+
+    await expect(shutdownTracing()).resolves.toEqual({ outcome: "ok" });
+    expect(loggerProvider.shutdownCalls).toBe(1);
+  });
+
+  it("reports a failing logger provider shutdown", async () => {
+    const failure = new Error("log exporter shutdown failed");
+    register(new SdkTracerProvider());
+    registerLoggerProvider(() => Promise.reject(failure));
+
+    await expect(shutdownTracing()).resolves.toEqual({ outcome: "error", error: failure });
+  });
+
+  it("times out on a hanging logger provider even when spans flushed", async () => {
+    register(new SdkTracerProvider());
+    registerLoggerProvider(() => new Promise<void>(() => {}));
+
+    await expect(shutdownTracing(50)).resolves.toEqual({ outcome: "timeout" });
+  });
 });
 
 describe("flushTracing", () => {
@@ -91,7 +138,7 @@ describe("flushTracing", () => {
     const log = recordingLogger();
 
     await expect(flushTracing(log, 20)).resolves.toBe("timeout");
-    expect(log.lines).toEqual(["Tracing flush timed out; buffered spans dropped"]);
+    expect(log.lines).toEqual(["Telemetry flush timed out; buffered spans/log records dropped"]);
   });
 
   it("warns on a failing shutdown", async () => {
@@ -101,6 +148,6 @@ describe("flushTracing", () => {
     const log = recordingLogger();
 
     await expect(flushTracing(log)).resolves.toBe("error");
-    expect(log.lines).toEqual(["Tracing flush failed; buffered spans dropped"]);
+    expect(log.lines).toEqual(["Telemetry flush failed; buffered spans/log records dropped"]);
   });
 });
