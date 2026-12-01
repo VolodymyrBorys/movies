@@ -1,0 +1,68 @@
+# P6 6B.2 step 2: retention for the OTel logs data streams.
+# Run top to bottom in Kibana -> Dev Tools. The PUTs are idempotent (re-running overwrites with the same body).
+# Scope: logs-otel@custom is part of the built-in logs-otel@template, so it applies to EVERY
+# logs-*.otel-* data stream in this cluster (fine for the lab cluster; production: own template or per-dataset policy).
+#
+# No mapping changes: the built-in dynamic template complex_attributes already maps every object
+# under attributes.* (req, res, headers, query) as flattened -- see discovery.console.
+#
+# Rollback (in this order):
+#   DELETE _component_template/logs-otel@custom      # new backing indices fall back to ILM "logs"
+#   POST logs-generic.otel-default/_rollover          # so the next index picks that up
+#   PUT <each backing index using movies-logs>/_settings  { "index.lifecycle.name": "logs" }
+#   DELETE _ilm/policy/movies-logs                    # refused while an index still uses it
+
+# --- 2.0 Pre-checks (stop if either surprises you) -------------------------
+
+# logs-otel@custom must be in composed_of, otherwise the component below has no effect
+GET _index_template/logs-otel@template?filter_path=**.composed_of,**.ignore_missing_component_templates
+
+# Expect 404. If it exists, send me the body: the PUT in 2.2 would overwrite it.
+GET _component_template/logs-otel@custom
+
+# --- 2.1 ILM policy ----------------------------------------------------------
+# hot: roll over daily or at 1 GB per primary shard, whichever comes first.
+# delete: 7 days after rollover (min_age counts from rollover, not from the first document).
+# LAB: simplified -- production would size retention from compliance/incident needs and add warm/cold
+# or searchable snapshots; the built-in "logs" policy has no delete phase at all.
+PUT _ilm/policy/movies-logs
+{
+  "policy": {
+    "_meta": { "description": "Movies lab OTel logs: 1d/1gb rollover, delete after 7d (P6 6B.2)" },
+    "phases": {
+      "hot": {
+        "actions": {
+          "rollover": { "max_age": "1d", "max_primary_shard_size": "1gb" }
+        }
+      },
+      "delete": {
+        "min_age": "7d",
+        "actions": { "delete": {} }
+      }
+    }
+  }
+}
+
+# --- 2.2 Hook the policy into the OTel logs template ------------------------
+PUT _component_template/logs-otel@custom
+{
+  "_meta": { "description": "Movies lab: ILM movies-logs for logs-*.otel-* (P6 6B.2)" },
+  "template": {
+    "settings": { "index.lifecycle.name": "movies-logs" }
+  }
+}
+
+# --- 2.3 Simulate before it reaches a real index ----------------------------
+# Expect index.lifecycle.name = movies-logs (and no error: a broken template would reject every log record)
+POST _index_template/_simulate/logs-otel@template?filter_path=template.settings.index.lifecycle,overlapping
+
+# --- 2.4 Apply: settings take effect on the next backing index only --------
+POST logs-generic.otel-default/_rollover
+
+# New write index -> movies-logs; the old one stays on "logs"
+GET logs-generic.otel-default/_ilm/explain?filter_path=indices.*.policy,indices.*.phase
+
+# --- 2.5 (optional) move the pre-existing backing index to movies-logs ------
+# Without this it is never deleted. Replace the name with the old index from 2.4.
+# PUT .ds-logs-generic.otel-default-2026.12.01-000001/_settings
+# { "index.lifecycle.name": "movies-logs" }

@@ -1,51 +1,50 @@
-# Current phase: P6 — Distributed tracing and centralized logging
+# Current phase: P7 — RAG in production
 
-_Read at session start. Active phase only; when it is finished, move this section back into `docs/learning/phases.md` (in phase order) and put the next phase here. Previous phase P5 (RabbitMQ): `docs/learning/phases.md` → Phase 5, `docs/progress/messaging.md`._
+_Read at session start. Active phase only; when it is finished, move this section back into `docs/learning/phases.md` (in phase order) and put the next phase here. Previous phase P6 (tracing + logs, closed with open items 2026-12-01): `docs/learning/phases.md` → Phase 6 (list "Open at closure"), `docs/progress/tracing.md`._
 
-## Status (branch `p6-tracing`, from `master` `f37747f`)
+## Status (started 2026-12-01; no plan approved yet)
 
-Plan approved by the owner 2026-11-27 (details, findings, verification: `docs/progress/tracing.md`).
+Already done before the phase became current (block D, 2026-11-22; details `docs/progress/rag.md`):
 
-- [x] **6.0 spike.** `src/instrumentation.ts` (`node --import`, off unless `OTEL_TRACES_EXPORTER` is set; sync `module.registerHooks()` via `import-in-the-middle/register-hooks.mjs`) + `src/types/import-in-the-middle.d.ts`; committed on `p6-tracing`. Live run 2026-11-28 (owner): HTTP/express/pg/redis spans in the API; amqplib publish → process in one worker trace (amqplib propagates through headers itself). Findings: `tracing.md` → 6.0
-- [x] 6.1 OTel Collector 0.166 + Tempo 3.1.1 in `observability/compose.yml`, Grafana datasource, Prometheus job `otel-collector`; OTLP via env (`npm run dev:otel` / `worker:otel`); `shutdownTracing` flush on shutdown; resource without `process.command_args` / `process.owner`; OTLP metrics/logs and pino log sending off by default; exit on flush timeout; direct dep `import-in-the-middle` (exporter stays transitive, owner 2026-11-28). Committed `c4b55cf`. Verified live 2026-11-28 (owner), post-review fixes re-run live the same day. Details `tracing.md` → 6.1
-- [x] 6.2 context through the outbox: migration `message_outbox.trace_context jsonb NULL` (+ CHECK object `NOT VALID`), written in the POST transaction (whitelist `traceparent`/`tracestate`, no baggage); relay publishes in the restored context (amqplib instrumentation injects headers); retry copies keep the trace without code (retry publish runs inside the `process` span); manual spans `outbox relay batch` (root + links), `review delivery` / `claim` / `generate` / `retry`; amqplib `consumeTimeoutMs` 150 s. Unit + integration (owner) + live run (owner) 2026-11-28. Details `tracing.md` → 6.2
-- [x] 6.3 `trace_id`/`span_id`/`trace_flags` in pino: own `mixin` (`traceLogFields`, `@opentelemetry/api` only) in `logger.ts`, `instrumentation-pino` `disableLogCorrelation` (owner, 2026-11-28: own mixin — testable, no dependency on ESM patching); `requestId` not propagated to the worker, `trace_id` is the join key (owner, 2026-11-28). Unit tests + offline probe 2026-11-28; live check done 2026-12-01 (owner: `verify:trace`, and in ES via 6B.1). Details `tracing.md` → 6.3
-- [x] 6.4 span data safety + noise (config in `instrumentation.ts`): leak found and fixed — JSON `SyntaxError` with the request body in span events (express middleware layers ignored, `instrumentation-router` off: Express 5 was traced twice); probes/scrapes untraced (`isUntracedRequest`); pg/redis `requireParentSpan`; pg `enhancedDatabaseReporting: false` pinned; SQL audit clean; keys only in headers (not captured). Owner 2026-11-28: `withSpan` keeps exception messages (same as logs/`last_error`); cache-invalidation worker untraced (accepted). Unit + offline probes 2026-11-28; `backend-reviewer` 2026-12-01 (no blockers; probe committed as `scripts/probe-span-safety.ts`, catches 4 config mutations; pg status message / request-handler exception documented as LAB caveats); live check pending (owner). Details `tracing.md` → 6.4
-- [ ] **6.5 — 6.5a done 2026-12-01 (owner run: sampled + unsampled pass, mutation caught); 6.5b: one k6 run, mode unknown, overhead not measured — closed as is (owner); 6.5c tail sampling not started — owner chose 6B first (2026-12-01), 6.5c stays an optional exercise (separate approval)** (`npm run verify:trace` [`-- --unsampled`]: two real processes, OTLP JSON into an in-script receiver instead of a Vitest in-memory exporter — auto-instrumentation doesn't apply under Vitest; details `tracing.md` → 6.5). Original wording: in-memory exporter test (one `trace_id` POST → outbox → publish → consume; `trace_id` in API and worker logs, `x-request-id` with it in the API log — `requestId` is not propagated, owner 2026-11-28); owner exercises: sampling 100% vs 10% under k6, tail sampling in the collector
-- [ ] **6B — in progress; details `tracing.md` → 6B.** Plan approved 2026-12-01:
-  - [x] 6B.0 discovery (ES 9.5.5 `basic`, `logs-otel@template`, ILM `logs` without delete, cert SANs, least-privilege API key)
-  - [x] 6B.1 shipping (`e46b265`): logs in `logs-generic.otel-default`, API + worker lines correlated by `trace_id` (owner live run)
-  - [ ] **6B.2 mappings/retention/noise — next.** Done, uncommitted: `/v1/metrics` out of the access log (`app.ts`). Pending: owner runs steps 0–1 (read-only discovery + 300-key demo); approval of step 2 (ILM `movies-logs` + `logs-otel@custom` with `flattened` client-keyed objects) and step 3 (collector: dataset `movies`, de-duplicate `service`/`environment`)
-  - [ ] 6B.3 Kibana data view, saved searches, error dashboard (ndjson export) · [ ] 6B.4 incident drill + runbook · [ ] 6B.5 (optional) dual-export traces
-  - Original scope: centralized logs in the owner's local **Elasticsearch/Kibana 9.5.5** (native, not compose): pino → OTLP logs → Collector → `elasticsearch` exporter → `logs-*` data stream; TLS via mounted `http_ca.crt` + `server_name_override: localhost`; least-privilege API key in `observability/.env`; `@custom` mappings, ILM, saved searches, error dashboard. Separate plan after 6.3
+- [x] Endpoints `POST /v1/knowledge-base/search`, `POST /v1/rag/answer`: Zod (question ≤ 1000 chars, `limit` ≤ 20), request-scoped `AbortSignal` (client disconnect + deadline + shutdown), typed errors → 400/499/502/503/504
+- [x] Per-stage metrics (embed, search, generate latency; tokens; skipped generations; retries)
+- [x] Prompt-injection hardening of the prompt blocks (structural, D6)
+- [x] Synchronous review (D4) → replaced by the async review in P5
 
-Decisions (owner, 2026-11-27): backend **Tempo** (Grafana already present; exemplars; drill in one UI); **OTel Collector** between app and backends; trace context in a new **outbox column** (message contract unchanged); **parent-child** (one trace API → worker incl. retries; span links = production alternative); OTel packages used directly become direct deps; commits after 6.0, 6.1, 6.2, 6.3–6.5; logs backend = local ES/Kibana. Dual-export traces to ES as well (owner, 2026-11-28): yes, as a 6B exercise (Tempo stays the primary trace backend). Owner, 2026-12-01: `npm run verify:trace` script added; 6.5b closed without overhead numbers; 6B before 6.5c; log shipping path A (SDK → OTLP → Collector → ES; `filelog` agent left for P9); Prometheus scrapes removed from the access log in `app.ts` (not in the collector).
+Open (phase scope + `rag.md` → Known issues / Not implemented):
 
-## Phase plan (moved verbatim from `docs/learning/phases.md`, 2026-11-27)
+- [ ] **Retrieval evaluation**: golden set → expected documents; recall@k, MRR; choose `minScore` (default 0, `rag.md` #2) and chunking params (chunks very short, #3); eval score tracked over time
+- [ ] **Ingestion via queue** (P5 infrastructure) with idempotent upserts (deterministic point IDs)
+- [ ] **Cost controls**: per-request token budget, rate limiting on billable endpoints (#14)
+- [ ] **RAG stage spans** (carried over from P6: no `withSpan` in `src/modules/rag`)
+- [ ] Alerts / Grafana panels / SLO for `rag_*` (#17)
+- [ ] Exercises: chunk size → re-index → re-run eval; Gemini 503 storm → behaviour and alerting; cancellation under load
 
-### Phase 6 — Distributed tracing and centralized logging
+**Decisions needed before a plan** (owner):
 
-**Why OpenTelemetry.** Once a request crosses API → PG/Redis → outbox → RabbitMQ → worker (and later RAG → Qdrant → Gemini), metrics say _that_ it is slow, traces say _where_. OTel is vendor-neutral; packages are already installed but not initialized.
+1. **Embeddings for the eval.** All Gemini calls are stubbed (owner, 2026-11-23) and `embedDocument` refuses; a retrieval eval without real vectors measures nothing. Options: (a) bounded live `embedContent` calls (billable, cheaper than generation); (b) local embedding model only for the eval (new dependency, vectors differ from production); (c) embed the golden set and corpus once, cache vectors on disk, eval runs offline and reproducibly afterwards. Assistant recommendation: (c) on top of a single approved (a) run.
+2. **Order of work.** Assistant proposal: RAG stage spans first (no billable calls, reuses P6 tooling) → retrieval eval (after decision 1) → ingestion via queue → cost controls.
 
-**Why Elasticsearch/Kibana.** Full-text and structured search over logs across all processes, correlated by `requestId`/`trace_id`. Metrics and traces are sampled/aggregated; logs carry the specific error details.
+## Phase plan (moved verbatim from `docs/learning/phases.md`, 2026-12-01)
 
-**Prerequisites.** P1 and P5 — owner decision (2026-11-17): tracing and centralized logs start only after RabbitMQ exists; phases are done in order.
+### Phase 7 — RAG in production
+
+**Why.** The RAG core exists and is unit-tested; what is missing is everything that makes it operable: an API, deadlines, typed errors, metrics, and a way to know if answers are good. Open issues are listed in `docs/progress/rag.md`.
+
+**Prerequisites.** P0, P1 (P6 recommended).
 
 **Scope.**
 
-- OTel SDK initialized before app imports (`--import`), auto-instrumentation for http/express/pg/redis; manual spans for outbox claim, cache lookup, RAG stages.
-- Context propagation through RabbitMQ message headers (manual inject/extract) — the key learning point.
-- OTel Collector → tracing backend (Jaeger or Tempo; choose at phase start). Sampling strategy (head vs tail).
-- `trace_id`/`span_id` in pino logs (`@opentelemetry/instrumentation-pino`, already installed).
-- Log shipping: stdout → Fluent Bit or OTel Collector → Elasticsearch; index template with explicit mappings (avoid mapping explosion), ILM retention.
-- Kibana: Discover saved searches, error dashboard.
+- ✅ (2026-11-22) `POST /v1/knowledge-base/search` and `POST /v1/rag/answer`: Zod validation (max question length), request-scoped `AbortSignal` tied to client disconnect + overall deadline + shutdown, typed errors → 400/499/502/503/504.
+- ◐ Per-stage metrics (embed, search, generate latency; tokens; skipped generations; retries) — done 2026-11-22; spans in P6.
+- **Retrieval evaluation**: golden set of questions → expected documents; recall@k, MRR; use it to choose `minScore` and chunking parameters.
+- ✅ (2026-11-22, D6) Prompt-injection hardening of the prompt blocks (delimiter neutralization for `<context>`/`<question>`/`<movie>`, single-line headers), documented threat model. Structural only; random boundaries and an injection eval set → P8.
+- Ingestion via queue (P5) with idempotent upserts (deterministic point IDs).
+- Cost controls: per-request token budget, rate limiting.
+- ✅ (2026-11-22, D4) Synchronous `POST /v1/movies/:id/review` (Gemini): measure latency, timeouts, 503 behavior — the evidence that motivates the async version in P5 (owner decision, 2026-11-19). Without live Gemini runs (owner, 2026-11-22) the evidence is the design (30 s deadline vs. retries/backoff, 503 mapping) plus mocked tests, not measurements.
 
-**Exercises.**
+**Exercises.** Change chunk size → re-index → re-run eval; Gemini 503 storm → behavior and alerting; cancellation under load.
 
-- Incident drill: alert fires (P1) → Grafana → exemplar/trace → logs in Kibana by `trace_id` → root cause. Write it up as a runbook.
-- Measure tracing overhead under load (P2 scenario) with sampling 100% vs 10%.
-- Verify no secrets, prompts or document bodies appear in logs/spans.
+**Expected outcomes.** RAG endpoints with SLOs and an eval report that justifies parameter choices.
 
-**Expected outcomes.** One trace spans API → broker → worker; every log line is searchable and correlatable.
-
-**Verification.** Automated check that a request's `x-request-id` and `trace_id` appear in logs of both API and worker; overhead numbers recorded.
+**Verification.** Unit + HTTP tests (mocked Gemini/Qdrant), opt-in integration run against real services (billable → approval), eval score tracked over time.
