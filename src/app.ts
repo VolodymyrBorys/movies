@@ -11,9 +11,12 @@ import { router as ragRoutes } from "./routes/rag.ts";
 import { router as reviewJobsRoutes } from "./routes/review-jobs.ts";
 import helmet from "helmet";
 
-// Probes hit every few seconds per pod; access-logging them only adds noise.
-// They are still counted in metrics (own `route` label) and failures are logged in the route.
-const PROBE_PATHS = new Set(["/healthz", "/readyz"]);
+// Probes and Prometheus scrapes hit every few seconds per pod; access-logging them only adds
+// noise (and, since 6B, documents in Elasticsearch). They are still counted in metrics (own
+// `route` label); probe failures are logged in the route, scrape failures show up as a
+// Prometheus `up == 0`. Same set as the untraced requests (isUntracedRequest, 6.4) minus the
+// worker's `/metrics`, which has no pino-http.
+const UNLOGGED_PATHS = new Set(["/healthz", "/readyz", "/v1/metrics"]);
 
 export const app = express();
 
@@ -24,7 +27,7 @@ app.use(
     logger,
     genReqId: () => randomUUID(),
     autoLogging: {
-      ignore: (req) => PROBE_PATHS.has((req.url ?? "").split("?")[0] ?? ""),
+      ignore: (req) => UNLOGGED_PATHS.has((req.url ?? "").split("?")[0] ?? ""),
     },
     customLogLevel(_req, res, err) {
       if (err || res.statusCode >= 500) return "error";

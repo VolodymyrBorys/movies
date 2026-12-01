@@ -3,7 +3,7 @@
 _Created: 2026-11-16 · Restructured: 2026-11-23 (index only; full pre-restructure copy: `docs/sessions/archive/learning-roadmap-2026-11-23.md`)._
 _Code is the source of truth. Phase plans are **plans**, not a description of what exists._
 
-**Current phase: P6 (tracing + centralized logging; 6.0–6.4 done, 6.5a e2e check done, 6.5b closed without overhead numbers; next 6.5c or 6B) — details in `docs/learning/current-phase.md`.** Order decided by the owner (2026-11-19): **C** (P3 CRUD + optimistic concurrency, done early) → **D** (P7 RAG endpoints + sync review, done) → **B** (P2 k6 baseline, partly done, rest deferred) → **P5** (done 2026-11-27) → **P6** (owner, 2026-11-27). **No live Gemini runs** (owner, 2026-11-22): Gemini-dependent behavior is verified with mocks only.
+**Current phase: P6 (tracing + centralized logging; 6.0–6.4 done, 6.5a e2e check done, 6.5b closed without overhead numbers; 6B: logs in local ES (6B.0–6B.1 done), next 6B.2) — details in `docs/learning/current-phase.md`.** Order decided by the owner (2026-11-19): **C** (P3 CRUD + optimistic concurrency, done early) → **D** (P7 RAG endpoints + sync review, done) → **B** (P2 k6 baseline, partly done, rest deferred) → **P5** (done 2026-11-27) → **P6** (owner, 2026-11-27). **No live Gemini runs** (owner, 2026-11-22): Gemini-dependent behavior is verified with mocks only.
 
 ## Where things live
 
@@ -40,7 +40,7 @@ Order and scope unchanged; details in `docs/learning/phases.md` (P6: `docs/learn
 | P3 PostgreSQL internals | ◐ block C done early (CRUD, ETag/If-Match, expand/contract NOT NULL) | rest of the phase not started |
 | P4 Redis | ⏳ | — |
 | P5 RabbitMQ and workers | ✅ done 2026-11-27 (PR #1): outbox relay, review consumer, retry/DLQ, metrics/alerts/dashboard, graceful shutdown; `docs/progress/messaging.md` | ⏸ live drills (P5.4 live run, 5.5f, P5.6 SIGTERM) and P5.7 exercises not run; P5.4b reconciliation proposed |
-| **P6 Tracing and centralized logging** | ◐ **current**: plan approved 2026-11-27 (Tempo + Collector; logs in local ES/Kibana 9.5.5); 6.0 SDK spike + 6.1 Collector 0.166 + Tempo 3.1.1 + 6.2 trace context through the outbox + 6.3 `trace_id`/`span_id` in pino done 2026-11-28; 6.4 span data safety/noise done 2026-12-01 (`docs/progress/tracing.md`) ; 6.5a e2e trace check (`npm run verify:trace`) done 2026-12-01 | 6.5b k6 run closed as is (mode unknown, overhead not measured) | next: 6.5c tail sampling (separate approval) or 6B |
+| **P6 Tracing and centralized logging** | ◐ **current**: plan approved 2026-11-27 (Tempo + Collector; logs in local ES/Kibana 9.5.5); 6.0 SDK spike + 6.1 Collector 0.166 + Tempo 3.1.1 + 6.2 trace context through the outbox + 6.3 `trace_id`/`span_id` in pino done 2026-11-28; 6.4 span data safety/noise done 2026-12-01 (`docs/progress/tracing.md`); 6.5a e2e trace check (`npm run verify:trace`) done 2026-12-01; 6B.0 discovery + 6B.1 pino logs → OTLP → Collector → local ES done 2026-12-01 | next: 6B.2 mappings/retention (plan awaits approval), 6B.3–6B.5; 6.5b closed without overhead numbers; 6.5c tail sampling optional |
 | P7 RAG in production | ◐ D0–D6 done (endpoints, errors, deadlines, metrics, delimiters) | retrieval eval, ingestion via queue, cost controls |
 | P8 Agents / MCP / evals | ⏳ | — |
 | P9 Containers and Kubernetes | ⏳ | — |
