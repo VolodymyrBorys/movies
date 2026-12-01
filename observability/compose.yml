@@ -99,8 +99,12 @@ services:
 
   # Tracing (P6.1): app on the host → collector (OTLP) → Tempo → Grafana (Explore → Tempo).
   otel-collector:
+    <<: *host-access
     image: otel/opentelemetry-collector-contrib:0.166.0
     command: ["--config=/etc/otelcol/config.yaml"]
+    # 6B: logs → the owner's local Elasticsearch on the host (native install, not compose).
+    environment:
+      ES_API_KEY: ${ES_API_KEY:?set ES_API_KEY in observability/.env (encoded API key, logs-*.otel-* create_doc + auto_configure)}
     ports:
       # OTLP/HTTP from the app on the host (the Node SDK uses http/protobuf). No auth/TLS:
       # localhost only. gRPC :4317 stays inside the compose network (unused for now).
@@ -111,6 +115,9 @@ services:
       - "13133" # health_check
     volumes:
       - ./otel-collector/config.yaml:/etc/otelcol/config.yaml:ro
+      # CA of the local Elasticsearch HTTP layer ($ES_HOME/config/certs/http_ca.crt). Public
+      # certificate, not a secret; the path is machine-specific, so it comes from .env.
+      - ${ES_CA_CERT:?set ES_CA_CERT in observability/.env (path to http_ca.crt)}:/etc/otelcol/es-http-ca.crt:ro
     depends_on:
       - tempo
     restart: unless-stopped
