@@ -1,3 +1,4 @@
+import type { IncomingMessage } from "node:http";
 import { getNodeAutoInstrumentations } from "@opentelemetry/auto-instrumentations-node";
 import {
   envDetector,
@@ -41,6 +42,23 @@ const processDetectorWithoutArgs: ResourceDetector = {
   },
 };
 
+// Scrapes and probes (P6.4): API `/v1/metrics`, worker `/metrics` (own node:http server),
+// `/healthz`, `/readyz`. Every 5–15 s each, no value as traces (metrics count them). Ignored
+// requests run with tracing suppressed, so the /readyz PG/Redis pings vanish too.
+// LAB: simplified — a slow /readyz is no longer visible in traces, only in metrics/logs.
+const UNTRACED_PATHS: ReadonlySet<string> = new Set([
+  "/v1/metrics",
+  "/metrics",
+  "/healthz",
+  "/readyz",
+]);
+
+/** `ignoreIncomingRequestHook` of instrumentation-http: path only, query string ignored. */
+export function isUntracedRequest(request: Pick<IncomingMessage, "url">): boolean {
+  const path = (request.url ?? "").split("?", 1)[0] ?? "";
+  return UNTRACED_PATHS.has(path);
+}
+
 const exporter = process.env.OTEL_TRACES_EXPORTER;
 
 if (exporter !== undefined && exporter !== "" && exporter !== "none") {
@@ -68,12 +86,48 @@ if (exporter !== undefined && exporter !== "" && exporter !== "none") {
         "@opentelemetry/instrumentation-fs": { enabled: false },
         "@opentelemetry/instrumentation-dns": { enabled: false },
         "@opentelemetry/instrumentation-net": { enabled: false },
+        "@opentelemetry/instrumentation-http": { ignoreIncomingRequestHook: isUntracedRequest },
+        // A span per middleware (helmet, pino-http, json parser, metrics) is noise; router and
+        // request-handler spans stay (error handlers, arity 4, are never wrapped). Also keeps the json parser's
+        // SyntaxError out of span events: V8's message can quote the request body
+        // (`"password=…" is not valid JSON`). Regex on the layer name (`middleware - <name>`)
+        // instead of `ignoreLayersType`: its enum lives in a transitive package.
+        "@opentelemetry/instrumentation-express": { ignoreLayers: [/^middleware - /] },
+        // Express 5 is built on the `router` package; instrumentation-router traces the same
+        // layers again (as `middleware - patched`, the express-wrapped handle) and records the
+        // json parser's SyntaxError itself — found by the 6.4 offline probe. Express spans
+        // cover routing.
+        "@opentelemetry/instrumentation-router": { enabled: false },
+        // requireParentSpan: no root trace per poll (relay claim, cache-invalidation worker,
+        // outbox backlog sampler every 10 s, startup pings; node-redis `connect` is not
+        // covered: one `redis-connect` root trace per process start). Queries inside a
+        // request / a manual span are traced as before. LAB: simplified — the cache-invalidation worker
+        // has no manual spans, so its DB/Redis work is no longer traced at all (metrics
+        // `outbox_*` cover it); the relay claim runs before the backdated batch span starts,
+        // so its pg span is gone too (its time is inside the batch span).
+        // enhancedDatabaseReporting false (the default, pinned): db.query.text is the
+        // parameterized SQL, bound values (titles, review text, last_error) stay out of the
+        // attributes. LAB: simplified — the span status message is the raw PG error text,
+        // which can quote an input value (`invalid input syntax for type uuid: "…"`); Zod
+        // validates input before SQL, so this is accepted (docs/progress/tracing.md → 6.4).
+        // Regression probe for this config: scripts/probe-span-safety.ts.
+        "@opentelemetry/instrumentation-pg": {
+          requireParentSpan: true,
+          enhancedDatabaseReporting: false,
+        },
         // Command name only: keys and values (cache payloads) stay out of spans.
-        "@opentelemetry/instrumentation-redis": { dbStatementSerializer: (cmdName) => cmdName },
-        // trace_id/span_id in log lines (mixin) stay on either way. Without disableLogSending
-        // the instrumentation also tees every line into an OTel log stream (parsed per line),
-        // pointless while no logs exporter is configured.
-        "@opentelemetry/instrumentation-pino": { disableLogSending: logSendingOff },
+        "@opentelemetry/instrumentation-redis": {
+          dbStatementSerializer: (cmdName) => cmdName,
+          requireParentSpan: true,
+        },
+        // trace_id/span_id in log lines come from the app's own mixin (traceLogFields in
+        // src/infrastructure/logger.ts, P6.3); the instrumentation's mixin (same keys) is off.
+        // Without disableLogSending the instrumentation also tees every line into an OTel log
+        // stream (parsed per line), pointless while no logs exporter is configured.
+        "@opentelemetry/instrumentation-pino": {
+          disableLogCorrelation: true,
+          disableLogSending: logSendingOff,
+        },
         // Default 60 s ends a still-running `<queue> process` span as ERROR "instrumentation
         // timeout". Must exceed the longest handler path: generationDeadlineMs 90 s +
         // RETRY_PUBLISH_TIMEOUT_MS 10 s + requeueDelayMs 5 s + DB writes. Literal on purpose:

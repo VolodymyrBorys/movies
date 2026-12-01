@@ -9,7 +9,10 @@ _Started 2026-11-27 · branch `p6-tracing` (from `master` `f37747f`) · Code is 
 | 6.0 spike: SDK bootstrap, does ESM patching work | done: live run 2026-11-28 (owner) — HTTP/express/pg/redis spans in the API, amqplib publish → process in the worker; results committed `8deabd3` |
 | 6.1 Collector + Tempo, OTLP, flush on shutdown | done 2026-11-28: traces of both processes in Tempo (owner); post-review fixes re-run live 2026-11-28 (owner, "OK", no details recorded); collector-down failure mode not exercised |
 | 6.2 trace context through the outbox, manual worker spans | done 2026-11-28: one trace API → outbox → relay → consumer (owner live run) |
-| 6.3–6.5, 6B | not started (see `current-phase.md`) |
+| 6.3 `trace_id`/`span_id` in pino | done 2026-11-28 (assistant: unit tests + offline probe); live check of API/worker log lines pending (owner) |
+| 6.4 span data safety, noise | done 2026-12-01 (assistant: unit tests + regression probe `scripts/probe-span-safety.ts`, `backend-reviewer`); live check in Tempo pending (owner) |
+| 6.5 | 6.5a e2e check done 2026-12-01 (`scripts/verify-trace-e2e.ts`, `npm run verify:trace`; owner: sampled + unsampled pass, mutation caught); 6.5b k6: one run, mode unknown, overhead not measured (closed as is, owner); 6.5c tail sampling not started |
+| 6B | not started (see `current-phase.md`) |
 
 ## 6.0 — SDK bootstrap (spike)
 
@@ -139,6 +142,90 @@ consumer reviews.generate process (amqplib, extracts headers)
 - Assistant (2026-11-28): `npx tsc -p .` 0; unit 441/441 (excl. `src/routes`, `metrics-server.test.ts`). New tests: capture/restore (whitelist drops baggage, malformed → ROOT, caller context ignored, NULL without propagator); relay publishes each row in its own context, loop context not leaked, batch span root + links + attributes, no span for an empty claim; handler spans parented on `review delivery`, outcome on it while the stand-in `process` span ends on settle, ERROR + exception event, retry span, no movie/review text in attributes. Mutations caught: no restore in publish; batch span parented on the active context; capture without whitelist. `backend-reviewer` pass: no blockers; fixed: outcome on an ended span, baggage, `consumeTimeoutMs`, two test nits; not changed: rows without context stay root publishes.
 - Owner (2026-11-28): `npm run test:integration` passed (before the review fixes; count not recorded; incl. jsonb round-trip through the claim, CHECK 23514, NULL column with tracing off); app DB migrated (not reported separately — implied: the relay claim selects the new column); live run `dev:otel` + `worker:otel` + review request → one trace in Tempo ("OK", no details recorded).
 - Not verified: retry chain through the real broker (stub generator succeeds → no retry in the live run); `seq_scan` unchanged by the `NOT VALID` CHECK; integration tests after the review fixes; `src/routes` tests.
+
+## 6.3 — `trace_id` / `span_id` in pino logs
+
+| File | Role |
+|---|---|
+| `src/infrastructure/logger.ts` | `traceLogFields()` = pino `mixin`: `trace_id`, `span_id`, `trace_flags` of `trace.getActiveSpan()` (`@opentelemetry/api` only), `{}` outside a span / for an invalid context |
+| `src/instrumentation.ts` | `instrumentation-pino` `disableLogCorrelation: true` (its identical mixin off); `disableLogSending` unchanged (6B) |
+| `src/infrastructure/logger.test.ts` | mixin wired into `logger` (without SDK); fields in a span / none outside; child span under a remote parent; ended but still active span keeps its ids; unsampled → `"00"`; invalid context → `{}`; child logger keeps `requestId`; explicit field wins, one key in the line |
+
+### Decisions
+
+- **Own mixin instead of the instrumentation's** (owner, 2026-11-28): same keys and format, but no dependency on the ESM patching of pino (the instrumentation's mixin exists only when import-in-the-middle wraps `pino()`; it supports `pino <11` — after an upgrade correlation would vanish silently) and unit-testable without the SDK. The instrumentation stays for log sending in 6B.
+- **`requestId` is not propagated to the worker** (owner, 2026-11-28): `trace_id` is the join key. API lines carry both (`x-request-id` → `trace_id` → worker lines); propagating `requestId` would need an outbox column or a message header (contract change) for no gain. 6.5 criterion adjusted accordingly.
+- **Unsampled spans are logged** with `trace_flags` `"00"`: the id still correlates log lines across processes; the trace itself is not in Tempo (relevant for 10 % sampling in 6.5).
+
+### Findings
+
+- `instrumentation-pino` 0.70 mixin (`dist/instrumentation.mjs:78-90`): only inside a valid active span, keys `trace_id`/`span_id`/`trace_flags`; combined with an existing user mixin. Offline probe (console exporter, our `logger.ts`) before the change: fields present inside a span, absent outside, also on child loggers.
+- **Explicit field wins, no duplicate key**: pino merges the call's object over the mixin result — `log.info({ trace_id: "x" })` writes one `trace_id: "x"`.
+- **pino-http "request completed"** is logged on the first of `res` `finish` / `close` (`pino-http/logger.js:198-199`); `instrumentation-http` 0.300 binds `request`/`response` to the server span's context (`dist/http.mjs:284-285`; `:255-256` is the ignored-request branch with tracing suppressed), so that line should carry the server span's ids — also when the span has already ended (ids stay valid; unit-tested). Not verified live (sandbox: no local port binding).
+- **6B invariant**: the instrumentation's log sending strips exactly `trace_id`/`span_id`/`trace_flags` from record attributes (`log-sending-utils.mjs:111`) and takes the trace context from `context.active()`; renaming our keys (e.g. ECS `trace.id`) would ship the ids again as plain attributes.
+- Format: the instrumentation writes `` `0${flags.toString(16)}` `` (`instrumentation.mjs:88`), ours `padStart(2, "0")` — same for flags < 0x10.
+- **Worker lines without `trace_id`** (expected, no active span): startup/shutdown, the cache-invalidation worker (no manual spans), relay errors before a non-empty claim (the batch span starts after the claim). Lines inside `review delivery` / `outbox relay batch` carry it.
+
+### Verification
+
+- Assistant (2026-11-28): `npx tsc -p .` 0; unit 450/450 (excl. `src/routes`, `metrics-server.test.ts`). Mutations caught (before the review fixes): mixin not wired (1 test), no validity check (1), no zero padding of `trace_flags` (3). `backend-reviewer` pass: no blockers; fixed: wrong `http.mjs` line reference (pointed at the ignored-request branch), `finish`/`close`, 6B key invariant documented, "identical format" wording, test for an ended-but-active span, comment on the wiring test; not changed: no supertest test of `req.log` (needs port binding; covered logically by the child-logger test). Offline probe after the change with SDK (`OTEL_TRACES_EXPORTER=console`): one `trace_id` per line inside a span, none outside; with our mixin removed → no `trace_id` (instrumentation's mixin really off); without SDK → no fields.
+- Owner (pending): `dev:otel` + `worker:otel` + review request → the API "request completed" line and the worker `review delivery` lines carry the same `trace_id` as the trace in Tempo.
+- Not verified: live log lines; `src/routes` tests.
+
+## 6.4 — Span data safety, noise
+
+All in `src/instrumentation.ts` (config only) + `isUntracedRequest()` exported for `src/instrumentation.test.ts`; `src/infrastructure/spans.ts` comment; regression probe `scripts/probe-span-safety.ts` (`node scripts/probe-span-safety.ts`, exit 0/1, no network/port; a script, not a Vitest test: under Vitest the loader hooks never patch express/pg and the checks would pass vacuously).
+
+| Source | What goes into spans | Decision |
+|---|---|---|
+| pg | `db.query.text` = SQL with `$n` placeholders; bound values only with `enhancedDatabaseReporting` (`instrumentation-pg/dist/utils.mjs:99-109`) | `enhancedDatabaseReporting: false` pinned. SQL audit: every `${…}` inside SQL is a compile-time constant (column lists, `CREATED_AT_UTC_SQL`, `ASC`/`DESC`, `>`/`<` from the validated `sort`); values always `$n`. Caveat (review): the `exception` event is sanitized (`utils.mjs:206-208`), but `setStatus({ message })` takes the raw PG error text (`instrumentation.mjs:243,260,352`), which can quote an input value (`invalid input syntax for type uuid: "…"`). LAB: accepted — Zod validates input before SQL; production would sanitize in a `SpanProcessor` |
+| redis | command name (`dbStatementSerializer`, 6.1) | unchanged |
+| undici (Qdrant; Gemini stubbed → no requests) | `url.full`/`url.path`/`url.query` (no redaction, `undici.mjs:99-105`), server address, user agent; headers only with `headersToSpanAttributes` (not set) | keys travel in headers (`api-key` in `qdrant-client.js:50`, `x-goog-api-key` in `@google/genai`) → not captured; paths hold collection/model names only. LAB: a `QDRANT_URL` with userinfo would land in `url.full` |
+| amqplib | `messaging.url` with the password replaced by `***` (`utils.mjs:12-13`), user name kept; on an unparsable URL `diag.error` logs it raw (only with `OTEL_LOG_LEVEL`) | unchanged, documented |
+| http (incoming) | `url.path`, `url.query` (e.g. `limit=abc`), route, status; bodies never | unchanged; default query redaction list (`sig`, `Signature`, …) |
+| express / router | `recordException` on a failing layer (`instrumentation-express/dist/instrumentation.mjs:142,164`) | **leak found**: V8's JSON `SyntaxError` can quote the body (`Unexpected token 'p', "password=hunter2" is not valid JSON`) → middleware layers ignored, `instrumentation-router` off (see Findings). `errorHandler` doesn't log malformed JSON, so logs were not affected. Still recorded: the request-handler span's exception when a route handler fails (Express 5 → `next(err)`, `instrumentation.mjs:132-145`) — `AppError` messages are fixed, PG/SDK messages are not (same caveat as `withSpan`) |
+| own `withSpan` | exception message + stack | kept (owner, 2026-11-28): same text as the logs (`err`) and `review_jobs.last_error`; Gemini SDK messages unsanitized in all three channels, unverifiable without live calls → sanitize in one place when real Gemini calls are enabled |
+
+Noise removed:
+
+- **Scrapes and probes**: http `ignoreIncomingRequestHook` = `isUntracedRequest` (`/v1/metrics`, `/metrics`, `/healthz`, `/readyz`, path only). An ignored request runs with tracing suppressed (`http.mjs:252-258`), so the `/readyz` PG/Redis pings vanish too. LAB: a slow `/readyz` is visible only in metrics/logs. Non-canonical forms that Express still routes to the probes (`/healthz/`, `/HEALTHZ`, `//healthz`, absolute-form) are traced — noise only, pinned in the unit test.
+- **Middleware spans**: express `ignoreLayers: [/^middleware - /]` (layer name, `utils.mjs:55-60`; `ignoreLayersType` would need the enum from the transitive `instrumentation-express`). Router and request-handler spans stay; the health router (mounted at the root) appears as `router - /healthz` in every request's trace.
+- **Root traces per poll**: pg + redis `requireParentSpan: true` (relay claim, cache-invalidation worker, outbox backlog sampler, startup pings). LAB: the cache-invalidation worker (no manual spans) is no longer traced at all (owner, 2026-11-28: accepted; `outbox_*` metrics cover it; trace context from movie mutations doesn't reach it anyway); the relay claim's pg span is gone (it runs before the backdated batch span starts; its time is inside that span). Not covered: node-redis `connect` creates its span without the `requireParentSpan` check (`instrumentation-redis/dist/v4-v5/instrumentation.mjs:206-230`) → one `redis-connect` root trace per process start (from code, not observed).
+
+### Findings
+
+- **Express 5 is traced twice**: Express 5 is built on the `router` package, and `@opentelemetry/instrumentation-router` (part of auto-instrumentations) creates its own layer spans — 12 × `middleware - patched` (the express-wrapped handle) per request — and recorded the JSON `SyntaxError` with the body itself. `ignoreLayers` on express alone did not stop the leak; found by the offline probe, fixed with `instrumentation-router` `enabled: false`.
+- **The server span ends on `response` `close`** (`http.mjs:289-292`), not `finish`: a fake socket that never closes leaves it unexported (probe artifact, fixed by destroying the socket after `finish`).
+- **The console exporter writes after `shutdown()` resolves** (sdk-trace 3.0, observed 2026-12-01): a probe that exits right after `shutdownTracing()` sees no spans; the probe waits until the collected count stops changing.
+
+### Verification
+
+- Assistant (2026-11-28): `npx tsc -p .` 0; unit 462/462 (excl. `src/routes`, `metrics-server.test.ts`; new: 12 `isUntracedRequest` cases). Offline probe with SDK (console exporter, real `app.ts`, `server.emit("request")` on a fake socket, no port): `/healthz`, `/v1/metrics` → no spans; `POST /v1/movies` with `password=hunter2` → 400, no `exception` event, `hunter2` absent from the output (before disabling `instrumentation-router`: present in `exception.message` + stack); `GET /nope`, `GET /v1/movies?limit=abc` → server span + router/request-handler spans, no middleware spans. pg probe (`127.0.0.1:1`): query outside a span → no spans; inside → `pg-pool.connect`/`pg.connect` under the parent. Mutations caught by the probes: `requireParentSpan: false` (pg spans outside a span appear), no `ignoreIncomingRequestHook` (`/healthz`, `/v1/metrics` spans appear).
+- `backend-reviewer` (2026-12-01): no blockers; option names, layer name format, `http.route` without `instrumentation-router`, node-redis 6 → `instrumentation-redis` key checked against the installed sources. Fixed: probe committed as `scripts/probe-span-safety.ts` (S1), pg status message + request-handler exception documented (C1, C2), comments (`errorHandler` never wrapped, `redis-connect`), non-canonical probe paths in the unit test. Not changed: `isUntracedRequest` not moved out of `instrumentation.ts` (test load time is not a problem).
+- Assistant (2026-12-01): `node scripts/probe-span-safety.ts` → all 15 checks pass (exactly 3 traces: POST, GET, manual parent). Mutations, each caught: express `ignoreLayers` removed (body in span + exception event + middleware spans), `instrumentation-router` enabled (same 3), `ignoreIncomingRequestHook` removed (probe server spans, 5 traces), pg `requireParentSpan: false` (4 traces, parentless pg spans).
+- Owner (pending): `dev:otel` + `worker:otel` + review request → in Tempo no `/v1/metrics`/`/metrics`/`/healthz`/`/readyz` traces, no root `pg.query`/`redis-*` traces from polls, no `middleware - *` spans, review trace still complete (API → relay batch → publish → process → review spans incl. their pg spans).
+- Not verified: redis `requireParentSpan` (no probe; same mechanism as pg); pg query span attributes with real values (probe connection fails before the query span; relies on `utils.mjs:99-109`); undici spans of Qdrant live; `src/routes` tests.
+
+## 6.5 — End-to-end verification, sampling
+
+Plan approved by the owner 2026-12-01 (incl. `npm run verify:trace`).
+
+**6.5a `scripts/verify-trace-e2e.ts`** (`npm run verify:trace`, `-- --unsampled`). Two real processes (`src/server.ts`, `src/worker.ts`) under `--import ./src/instrumentation.ts`, OTLP/HTTP **JSON** (`OTEL_EXPORTER_OTLP_PROTOCOL=http/json`, supported by NodeSDK `utils.mjs:47`; ids hex-encoded, `otlp-transformer` `JSON_ENCODER`) into a receiver inside the script on :4319. Flow: `/readyz` → `POST /v1/movies` → `POST /v1/movies/:id/review` (202, `x-request-id`) → start the worker (`REVIEW_GENERATOR=stub`) → poll the job until `succeeded` → SIGTERM worker, then API (spans flushed by `shutdownTracing`) → checks. Resources: same guards as integration tests (`applyIntegrationEnv`: `*_test` DB, Redis db 15, vhost `movies_test`); ports 3100/3102/4319; leaves one movie + job in the test DB.
+
+- Why not Vitest + in-memory exporter (the original 6.5 wording): the chain depends on auto-instrumentation (http server span, amqplib header inject/extract), which the loader hooks don't apply under Vitest (seen in 6.4) — the test would either pass vacuously or fake the propagation under test. The in-script receiver plays the in-memory exporter's role but behind the real OTLP exporter. Not the console exporter: it writes after `shutdown()` resolves (6.4 finding), so a process exit could cut spans.
+- Sampled checks: the API `request completed` line with the response's `x-request-id` has `trace_id` T; the worker `Review generated` line for the job has T, no worker line has `requestId`; `trace_flags` `01` in both; exactly one root in T (API server span `POST …`); no span in T with a missing parent; worker spans in T: `publish <exchange>`, `<queue> process`, `review delivery`, `review claim`, `review generate`; `outbox relay batch` is its own root with a link to T; clean exit (code 0) of both processes.
+- Unsampled (`parentbased_traceidratio`, ARG 0 in both processes): no span of T exported by either process; T with `trace_flags` `00` in both API and worker lines — the "don't sample" decision travels through the outbox and log correlation survives without a trace.
+- Assistant (2026-12-01): `npx tsc -p .` 0; OTLP JSON shape checked offline against `JsonTraceSerializer` (hex ids, no `parentSpanId` on roots, OTLP kind = SDK kind + 1 → server = 2, links with `traceId`). Not run: needs local ports, PG/Redis/RabbitMQ (owner).
+- Owner (2026-12-01): `npm run verify:trace` → all 15 checks pass (root `movies-api:POST /v1/movies/:id/review`, 0 orphans, all five worker spans in T, relay batch linked); `-- --unsampled` → all 9 pass (0 spans of T, `trace_flags` `00` in API and worker lines). Also the first live confirmation of 6.3: pino-http `request completed` and the worker's `Review generated` carry the same `trace_id`. Mutation (assistant edit, owner run): `captureTraceContext()` → `null` in the review POST transaction → 8 checks fail (worker `trace_id` ≠ T, all five worker spans and the relay link outside T; API side still passes); reverted, `git diff src/` empty.
+
+**6.5b sampling overhead under k6** (owner, 2026-12-01; closed as is by the owner — "the result is what it is, move on"). Planned: `k6:cached` 800 req/s × 2 min, modes off / r0 / r10 / r100, two interleaved rounds, plus API CPU/RSS/EL lag and collector span counts. Done: one warm-up (30 s) + one measured run; the `RUN_LABEL` lost the mode (`otel--r800-`: shell variables not expanded), so **the tracing mode of the run is unknown**; no Prometheus values recorded.
+
+| Run | p50 ms | p95 ms | p99 ms | max ms | failed | dropped |
+|---|---|---|---|---|---|---|
+| `2026-12-01T07-46-42-382Z-read-cached-otel--r800-.json` (mode unknown) | 0.55 | 1.05 | 3.17 | 71.94 | 0 | 0 |
+| P2.1 reference, no tracing (`2026-11-23T09-33-52-153Z-read-cached-r800.json`) | 0.52 | 0.94 | 1.78 | 52.08 | 0 | 0 |
+
+Not a measurement of tracing overhead: different day, single run, mode unknown, no same-session baseline (`baseline.md`: compare only same-rate runs on this laptop; noise between runs not quantified). Only safe statement: at 800 req/s the API stayed green (0 failed, 0 dropped). Overhead numbers (phase verification criterion) remain open; the hypotheses (r0 ≈ off, cost mostly CPU in r100, r10 closer to r0) are unverified. If repeated: export the variables or write the label literally (`-e RUN_LABEL=otel-r10-r800-a`). **6.5c tail sampling in the collector**: separate approval (infra).
 
 ## 6B — local Elasticsearch / Kibana (design notes, not started)
 

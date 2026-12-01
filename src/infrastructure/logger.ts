@@ -1,5 +1,37 @@
+import { trace, isSpanContextValid } from "@opentelemetry/api";
 import pino from "pino";
 import { config } from "../config/env.ts";
+
+export interface TraceLogFields {
+  trace_id?: string;
+  span_id?: string;
+  trace_flags?: string;
+}
+
+/**
+ * Log correlation (P6.3): ids of the active span, same keys as
+ * @opentelemetry/instrumentation-pino (its own mixin is off: `disableLogCorrelation` in
+ * src/instrumentation.ts). Own mixin instead of the instrumentation's: works without the
+ * ESM patching of pino (testable, no silent loss if patching breaks) and needs only the API.
+ * Without the SDK the API is a no-op → no active span → `{}`.
+ * Keep the keys: the instrumentation's log sending (6B) strips exactly `trace_id` /
+ * `span_id` / `trace_flags` from record attributes (it takes the context from
+ * `context.active()`); renamed keys would be shipped again as plain attributes.
+ * A span that has ended but is still the active context (e.g. pino-http logging on `close`)
+ * keeps its ids, so such lines are still correlated.
+ * Unsampled spans still have valid ids: `trace_id` is logged with `trace_flags` "00" (the
+ * trace is not in Tempo, the id still correlates log lines). A field passed explicitly to a
+ * log call wins over the mixin (pino merges the call's object after it).
+ */
+export function traceLogFields(): TraceLogFields {
+  const spanContext = trace.getActiveSpan()?.spanContext();
+  if (!spanContext || !isSpanContextValid(spanContext)) return {};
+  return {
+    trace_id: spanContext.traceId,
+    span_id: spanContext.spanId,
+    trace_flags: spanContext.traceFlags.toString(16).padStart(2, "0"),
+  };
+}
 
 // `.env` is loaded by `node --env-file-if-exists=.env` (npm run dev); see src/config/env.ts.
 export const logger = pino({
@@ -8,6 +40,7 @@ export const logger = pino({
     service: config.serviceName,
     environment: config.nodeEnv,
   },
+  mixin: traceLogFields,
   redact: {
     paths: [
       "req.headers.authorization",
