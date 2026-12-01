@@ -25,6 +25,8 @@ Open (phase scope + `rag.md` → Known issues / Not implemented):
 1. **Embeddings for the eval.** All Gemini calls are stubbed (owner, 2026-11-23) and `embedDocument` refuses; a retrieval eval without real vectors measures nothing. Options: (a) bounded live `embedContent` calls (billable, cheaper than generation); (b) local embedding model only for the eval (new dependency, vectors differ from production); (c) embed the golden set and corpus once, cache vectors on disk, eval runs offline and reproducibly afterwards. Assistant recommendation: (c) on top of a single approved (a) run.
 2. **Order of work.** Assistant proposal: RAG stage spans first (no billable calls, reuses P6 tooling) → retrieval eval (after decision 1) → ingestion via queue → cost controls.
 
+**Next task:** owner answers decisions 1–2 → assistant writes the plan for the first step (no implementation before approval).
+
 ## Phase plan (moved verbatim from `docs/learning/phases.md`, 2026-12-01)
 
 ### Phase 7 — RAG in production
