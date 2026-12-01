@@ -1,0 +1,73 @@
+# Read-only discovery for the OTel logs data stream (P6 6B.2).
+# Paste into Kibana -> Dev Tools; run a request with Ctrl/Cmd+Enter.
+# Nothing in this file changes the cluster.
+#
+# Shape of every request: METHOD <path>?<params>
+#   filter_path=...       trims the response only (optional; drop it to see everything)
+#   include_defaults=true adds settings that are not set explicitly
+#   q=field:value         Lucene query string; on a flattened field use a key path: attributes.req.query.p1:1
+# Reference: Elasticsearch REST API docs (endpoints), "Common options" (filter_path),
+# "Query string query" (q= syntax); Dev Tools autocompletes paths and params (Ctrl+Space).
+
+# --- Templates -------------------------------------------------------------
+
+# Which component templates the OTel logs template is built from (logs-otel@custom must be listed)
+GET _index_template/logs-otel@template?filter_path=**.composed_of,**.priority,**.index_patterns
+
+# How "attributes" is mapped (2026-12-01: passthrough, priority 20; dotted names reachable without the prefix)
+GET _component_template/otel@mappings?filter_path=**.attributes
+
+# Does logs-otel@custom exist yet (404 = not created)
+GET _component_template/logs-otel@custom
+
+# --- The data stream as it is -----------------------------------------------
+
+# Backing indices and the ILM policy each one uses
+GET _data_stream/logs-generic.otel-default?filter_path=data_streams.indices,data_streams.ilm_policy
+
+# All attributes.* fields in the mapping (2026-12-01: 28 fields)
+GET logs-generic.otel-default/_mapping/field/attributes.*?filter_path=**.full_name
+
+# Field type of req/res (2026-12-01: flattened)
+GET logs-generic.otel-default/_mapping/field/attributes.req,attributes.res
+
+# Dynamic templates in effect (complex_attributes: every object under attributes.* -> flattened)
+GET logs-generic.otel-default/_mapping?filter_path=**.dynamic_templates
+
+# Effective settings: field limit, behaviour past the limit, ILM policy
+GET logs-generic.otel-default/_settings?include_defaults=true&filter_path=**.index.mapping,**.index.lifecycle
+
+# ILM phase of every backing index
+GET logs-generic.otel-default/_ilm/explain?filter_path=indices.*.policy,indices.*.phase,indices.*.age
+
+# --- Mapping-explosion demo (step 1) ---------------------------------------
+# From a shell, with the API running via `npm run dev:otel`:
+#   curl -s -o /dev/null -w '%{http_code}\n' "localhost:3000/v1/movies?$(seq -f 'p%g=1' -s '&' 1 300)"
+# (2026-12-01: 200 -- Zod drops unknown query keys; the access line still carries req.query)
+
+# No new fields per query key (flattened): expect {}
+GET logs-generic.otel-default/_mapping/field/attributes.req.query.*?filter_path=**.full_name
+
+# The demo request itself (keyed search inside a flattened field)
+GET logs-generic.otel-default/_search?q=attributes.req.query.p300:1&size=1&filter_path=hits.total,hits.hits._ignored,hits.hits._source.attributes.res.statusCode
+
+# Documents with fields that were not indexed (2026-12-01: 0)
+GET logs-generic.otel-default/_search?q=_ignored:*&size=0&filter_path=hits.total
+
+# --- Everyday searches -------------------------------------------------------
+
+# Latest 5 lines
+GET logs-generic.otel-default/_search?size=5&sort=@timestamp:desc&filter_path=hits.hits._source.@timestamp,hits.hits._source.body,hits.hits._source.trace_id
+
+# All lines of one trace (API + worker), oldest first; replace the id
+GET logs-generic.otel-default/_search?q=trace_id:REPLACE_WITH_TRACE_ID&size=50&sort=@timestamp:asc&filter_path=hits.hits._source.@timestamp,hits.hits._source.body,hits.hits._source.resource.attributes.service.name
+
+# 5xx access lines (statusCode is a keyword inside flattened; the range compares strings,
+# which matches numeric order for 3-digit HTTP codes)
+GET logs-generic.otel-default/_search
+{
+  "size": 5,
+  "sort": [{ "@timestamp": "desc" }],
+  "query": { "range": { "attributes.res.statusCode": { "gte": "500", "lte": "599" } } },
+  "_source": ["@timestamp", "body", "trace_id", "attributes.req.url", "attributes.res.statusCode"]
+}
