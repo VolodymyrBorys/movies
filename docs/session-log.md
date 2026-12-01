@@ -24,7 +24,7 @@ Branch `p6-tracing`. Commits this session: `ba987e3` P6.4, `c5fbf1d` P6.5a, `bb3
 - Not verified: collector `validate` output / collector logs and `send_failed_log_records` (not reported in full); "write to another index → 403" (output cut off); `logs-keycheck.otel-default` deletion; 6.4 in Tempo; tracing overhead; `npm run test:integration` (not since 6.2 fixes); `src/routes` tests; `app.ts` change live.
 
 ### Known issues
-- ~~Mapping explosion vector via client-keyed `attributes.req.*`/`res.*`~~ — refuted 2026-12-01 (6B.2 step 0/1): built-in dynamic template maps them as `flattened`. Built-in ILM `logs` never deletes (6B.2 step 2 `movies-logs` pending owner run). `res.statusCode` is a keyword inside `flattened` (accepted, LAB).
+- ~~Mapping explosion vector via client-keyed `attributes.req.*`/`res.*`~~ — refuted 2026-12-01 (6B.2 step 0/1): built-in dynamic template maps them as `flattened`. Retention: ILM `movies-logs` (delete 7d) applied 2026-12-01 (6B.2 step 2). `res.statusCode` is a keyword inside `flattened` (accepted, LAB).
 - `redis-connect` root trace per process start (now observed in ES as `Redis connecting/ready` with a trace id).
 - Duplicated `service`/`environment` log attributes; `req.remoteAddress` kept (IP = personal data, LAB).
 - Carried over: SDK span/log drops silent without `OTEL_LOG_LEVEL`; unsanitized upstream messages in spans (LAB); `consumeTimeoutMs` literal; retry chain via real broker not verified live; `seq_scan` under `NOT VALID`; stale active review job; collector-down failure mode; `register()` hooks every module; P5 open items (`messaging.md`); git hygiene (stale `[branch "p2-k6-baseline"]`, local `p5-rabbitmq`/`p5-wrap-up`/stale `master`).

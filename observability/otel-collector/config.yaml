@@ -27,6 +27,28 @@ processors:
     send_batch_size: 1024
     timeout: 1s
 
+  # 6B.2 (logs pipeline only): own data stream. The elasticsearch exporter routes on
+  # data_stream.dataset (record > scope > resource) and in `otel` mapping mode always appends
+  # `.otel` → logs-movies.otel-default (README 0.166). Still matches logs-*.otel-* (API key,
+  # logs-otel@template → ILM movies-logs via logs-otel@custom).
+  resource/logs-dataset:
+    attributes:
+      - key: data_stream.dataset
+        value: movies
+        action: upsert
+
+  # 6B.2: the pino `base` adds `service` and `environment` to every line (kept on stdout).
+  # In OTLP they duplicate the resource: `service` = service.name; `environment` becomes the
+  # semconv resource attribute deployment.environment.name. Every record of one process
+  # carries the same value, so writing the resource from the log context is consistent.
+  # error_mode ignore: a failing statement is logged by the collector, the record still ships.
+  transform/logs-dedup:
+    error_mode: ignore
+    log_statements:
+      - set(resource.attributes["deployment.environment.name"], log.attributes["environment"]) where log.attributes["environment"] != nil
+      - delete_key(log.attributes, "environment")
+      - delete_key(log.attributes, "service")
+
 exporters:
   otlp_grpc/tempo:
     endpoint: tempo:4317
@@ -46,9 +68,10 @@ exporters:
       max_elapsed_time: 5m
 
   # 6B: logs → the owner's local Elasticsearch 9.5.5 on the host. mapping mode `otel` (the
-  # default since 0.122) → data stream logs-generic.otel-default, template logs-otel@template
-  # (pattern logs-*.otel-*, ILM policy `logs`; custom mappings/retention go into
-  # logs-otel@custom, 6B.2). Logs pipeline of this exporter is beta in 0.166.
+  # default since 0.122) → data stream logs-movies.otel-default (dataset set by
+  # resource/logs-dataset; without it logs-generic.otel-default), template logs-otel@template
+  # (pattern logs-*.otel-*; retention: ILM movies-logs via logs-otel@custom, applied from
+  # observability/elasticsearch/logs-setup.console, 6B.2). Logs pipeline is beta in 0.166.
   elasticsearch/logs:
     endpoint: https://host.docker.internal:9200
     # Encoded API key: create_doc + auto_configure on logs-*.otel-* only, no cluster
@@ -87,7 +110,7 @@ service:
       exporters: [otlp_grpc/tempo]
     logs:
       receivers: [otlp]
-      processors: [memory_limiter, batch]
+      processors: [memory_limiter, resource/logs-dataset, transform/logs-dedup, batch]
       exporters: [elasticsearch/logs]
   telemetry:
     logs:
