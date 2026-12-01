@@ -163,7 +163,11 @@ export class QdrantSearchService {
     signal?.throwIfAborted();
 
     // Stage "search" = Qdrant query + payload validation (embedding is timed on its own).
-    return timeStage({ stage: "search", operation: "retrieval" }, signal, async () => {
+    return timeStage({ stage: "search", operation: "retrieval" }, signal, async (span) => {
+      span.setAttributes({
+        "rag.search.limit": limit,
+        "rag.search.filtered": must.length > 0,
+      });
       let response: Awaited<ReturnType<QdrantClient["query"]>>;
       try {
         response = await raceWithSignal(
@@ -183,11 +187,13 @@ export class QdrantSearchService {
       }
 
       // 4. Convert Qdrant response into our domain result.
-      return response.points.map((point) => ({
+      const results = response.points.map((point) => ({
         id: point.id,
         score: point.score,
         payload: validatePayload(point.payload as Record<string, unknown> | null),
       }));
+      span.setAttribute("rag.search.results", results.length);
+      return results;
     });
   }
 }

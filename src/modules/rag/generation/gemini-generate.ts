@@ -1,7 +1,10 @@
 import { setTimeout as sleep } from "node:timers/promises";
 import type { GenerateContentResponseUsageMetadata } from "@google/genai";
+import { context as otelContext, SpanStatusCode, trace, type Span } from "@opentelemetry/api";
 import { getGeminiClient } from "../../../infrastructure/gemini/gemini.client.ts";
 import { logger } from "../../../infrastructure/logger.ts";
+import { tracer } from "../../../infrastructure/spans.ts";
+import { markRagSpanFailure } from "../rag-spans.ts";
 import {
   ragGenerationAttemptsTotal,
   ragTokensTotal,
@@ -52,6 +55,19 @@ function isRetryableError(error: unknown): boolean {
 
 function getErrorMessage(error: unknown): string {
   return error instanceof Error ? error.message : String(error);
+}
+
+/** Failed attempt that is a fault (not a cancellation): outcome as in the attempts metric. */
+function markAttemptError(
+  span: Span,
+  outcome: "timeout" | "retryable_error" | "error",
+  error: unknown,
+): void {
+  span.setAttribute("rag.outcome", outcome);
+  const status = getHttpStatus(error);
+  if (status !== undefined) span.setAttribute("rag.upstream.status", status);
+  span.recordException(error instanceof Error ? error : String(error));
+  span.setStatus({ code: SpanStatusCode.ERROR });
 }
 
 const log = logger.child({ component: "gemini-generation" });
@@ -116,6 +132,19 @@ async function runAttempts({
       ? AbortSignal.any([callerSignal, controller.signal])
       : controller.signal;
 
+    // One span per attempt (P7.1), child of `rag generate`; the backoff wait is outside it,
+    // so retries show up as gaps between sibling attempt spans.
+    const attemptSpan = tracer.startSpan("rag generate attempt", {
+      attributes: { "rag.operation": operation, "rag.attempt": attempt },
+    });
+    let attemptSpanEnded = false;
+    const endAttemptSpan = (): void => {
+      if (!attemptSpanEnded) {
+        attemptSpanEnded = true;
+        attemptSpan.end();
+      }
+    };
+
     try {
       log.debug(
         { operation, attempt, maxAttempts: MAX_ATTEMPTS },
@@ -124,16 +153,21 @@ async function runAttempts({
 
       const startedAt = Date.now();
 
-      const response = await getGeminiClient().models.generateContent({
-        model: GENERATION_MODEL,
-        contents: prompt,
-        config: {
-          systemInstruction,
-          temperature,
-          maxOutputTokens,
-          abortSignal: signal,
-        },
-      });
+      // Active during the SDK call so HTTP client spans (if instrumented) nest under it.
+      const response = await otelContext.with(
+        trace.setSpan(otelContext.active(), attemptSpan),
+        () =>
+          getGeminiClient().models.generateContent({
+            model: GENERATION_MODEL,
+            contents: prompt,
+            config: {
+              systemInstruction,
+              temperature,
+              maxOutputTokens,
+              abortSignal: signal,
+            },
+          }),
+      );
 
       // Any response is billed, even one with an empty answer.
       recordTokenUsage(operation, response.usageMetadata);
@@ -151,6 +185,7 @@ async function runAttempts({
       }
 
       ragGenerationAttemptsTotal.inc({ operation, outcome: "ok" });
+      attemptSpan.setAttribute("rag.outcome", "ok");
       log.debug({ operation, attempt, durationMs }, "Gemini generation completed");
 
       return { text, model: GENERATION_MODEL };
@@ -158,11 +193,13 @@ async function runAttempts({
       // Cancelled by the caller: never retry.
       if (callerSignal?.aborted) {
         ragGenerationAttemptsTotal.inc({ operation, outcome: "cancelled" });
+        markRagSpanFailure(attemptSpan, error, callerSignal);
         throw error;
       }
 
       if (controller.signal.aborted) {
         ragGenerationAttemptsTotal.inc({ operation, outcome: "timeout" });
+        markAttemptError(attemptSpan, "timeout", error);
         throw new RagUpstreamError(
           "generate",
           `Gemini request timed out after ${REQUEST_TIMEOUT_MS}ms`,
@@ -177,6 +214,7 @@ async function runAttempts({
         operation,
         outcome: retryable ? "retryable_error" : "error",
       });
+      markAttemptError(attemptSpan, retryable ? "retryable_error" : "error", error);
 
       if (!retryable || isLastAttempt) {
         throw toUpstreamError("generate", error);
@@ -186,6 +224,8 @@ async function runAttempts({
 
       const jitter = Math.floor(Math.random() * 250);
       const retryDelay = exponentialDelay + jitter;
+      attemptSpan.setAttribute("rag.retry_delay_ms", retryDelay);
+      endAttemptSpan();
 
       // Status + SDK message only; never the prompt, retrieved context or movie data.
       log.warn(
@@ -207,6 +247,7 @@ async function runAttempts({
       );
     } finally {
       clearTimeout(timeout);
+      endAttemptSpan();
     }
   }
 

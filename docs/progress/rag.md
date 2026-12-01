@@ -199,4 +199,4 @@ New (block D):
 - Ingestion via queue with deterministic point IDs (P5).
 - Agent tool wrapper for `KnowledgeBaseSearchService` (P8).
 - Tests for `qdrant-document.service.ts` / `qdrant-collection.service.ts`; opt-in integration run against real Qdrant/Gemini (billable → approval).
-- Tracing spans per stage (P6).
+- ~~Tracing spans per stage (P6)~~ — **done in P7.1 (2026-12-01)**: `rag answer` → `rag knowledge-base search` → `rag embed` / `rag search`; `rag generate` → `rag generate attempt` (one per attempt, backoff between them, `rag.upstream.status`, `rag.retry_delay_ms`). Attributes: counts, stage, operation, outcome (`ok`/`error`/`cancelled` + `rag.abort_reason`; attempts also `timeout`/`retryable_error`), never query/prompt/chunk/answer text. Cancelled → status UNSET, no exception event (a deadline is still ERROR on the HTTP server span via 504). Code `src/modules/rag/rag-spans.ts`, test `rag-spans.test.ts`.

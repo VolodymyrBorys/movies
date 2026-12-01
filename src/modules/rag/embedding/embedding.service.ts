@@ -36,9 +36,13 @@ export class EmbeddingService {
       throw new RagInputError("Text cannot be empty");
     }
 
-    return timeStage({ stage: "embed", operation: "retrieval" }, signal, () =>
-      this.requestEmbedding(text, taskType, signal),
-    );
+    return timeStage({ stage: "embed", operation: "retrieval" }, signal, (span) => {
+      span.setAttributes({
+        "rag.embed.task_type": taskType,
+        "rag.stub": this.geminiStub,
+      });
+      return this.requestEmbedding(text, taskType, signal);
+    });
   }
 
   private async requestEmbedding(
