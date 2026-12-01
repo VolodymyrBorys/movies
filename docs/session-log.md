@@ -3,34 +3,31 @@
 Last session only; rewritten on each save. Previous checkpoints: `docs/sessions/archive/` (history, not read at session start).
 "owner" = verified by the repository owner outside the assistant sandbox. Plan: `docs/learning-roadmap.md`, active phase: `docs/learning/current-phase.md`; per-topic details: `docs/progress/`.
 
-## 2026-11-28 (session 8) · P6.3 committed, P6.4 implemented (uncommitted)
+## 2026-12-01 (session 9) · P6.4 committed, P6.5a e2e trace check committed, 6.5b closed as is
 
-Branch `p6-tracing`. Commit this session: `d829a9c` P6.3 (not pushed; branch 1 ahead of `origin/p6-tracing`). **Uncommitted: P6.4** — `src/instrumentation.ts`, `src/instrumentation.test.ts` (new), `src/infrastructure/spans.ts` (comment), docs (`tracing.md` 6.4, `current-phase.md`, roadmap) + this save.
-Session-start note: the previous checkpoint's "Next step 1: git push" was already done (branch was in sync with origin).
+Branch `p6-tracing`. Commits this session: `ba987e3` P6.4, `c5fbf1d` P6.5a (not pushed; branch 3 ahead of `origin/p6-tracing`). Uncommitted: this save (6.5b notes in `tracing.md`, status lines, session 8 checkpoint archived to `docs/sessions/archive/2026-11.md`) + two k6 run files in `docs/perf/runs/` (`2026-12-01T07-4*-read-cached-otel-*`).
 
 ### Completed
-- 6.3 (`d829a9c`): own pino `mixin` `traceLogFields` (`trace_id`/`span_id`/`trace_flags`, `@opentelemetry/api` only) in `logger.ts`; `instrumentation-pino` `disableLogCorrelation`; `logger.test.ts`; `CLAUDE.md` Current state updated. `backend-reviewer` pass: no blockers; fixed wrong `http.mjs` line ref, `finish`/`close`, 6B key invariant, ended-span test. Details `tracing.md` → 6.3.
-- 6.4 (uncommitted): leak found — JSON `SyntaxError` with the request body in span `exception` events (express middleware layer + `instrumentation-router`, which traced Express 5 a second time) → express `ignoreLayers: [/^middleware - /]`, `instrumentation-router` off; probes/scrapes untraced (`isUntracedRequest`); pg/redis `requireParentSpan`; pg `enhancedDatabaseReporting: false` pinned; SQL interpolation audit clean; data-safety table per source. Details `tracing.md` → 6.4.
+- 6.4 (`ba987e3`): `backend-reviewer` — no blockers (option names, layer name format, `http.route` without `instrumentation-router`, node-redis 6 → `instrumentation-redis` checked against installed sources). Fixes: regression probe `scripts/probe-span-safety.ts` (`node scripts/probe-span-safety.ts`, no network/port, own child process under `--import`); LAB caveats documented — pg span status = raw PG error text (may quote input), request-handler span records route-handler exceptions; comment fixes; non-canonical probe paths pinned in the unit test. `CLAUDE.md` line for 6.4 added.
+- 6.5a (`c5fbf1d`): `scripts/verify-trace-e2e.ts`, `npm run verify:trace` [`-- --unsampled`] (owner-approved npm script) — real API + worker under `--import`, OTLP/HTTP JSON into an in-script receiver (instead of a Vitest in-memory exporter: auto-instrumentation doesn't apply under Vitest). `CLAUDE.md` line added.
+- 6.5b: owner ran one warm-up + one measured `k6:cached` run at 800 req/s; mode lost in `RUN_LABEL` → overhead not measured; closed as is by the owner. Recorded in `tracing.md` → 6.5b.
 
-### Decisions (owner, 2026-11-28)
-- 6.3: own mixin instead of the instrumentation's (testable, no dependency on ESM patching of pino).
-- 6.3: `requestId` not propagated to the worker; `trace_id` is the join key (6.5 criterion adjusted).
-- 6.4 A: `withSpan` keeps exception message + stack (same as logs / `last_error`); sanitize Gemini SDK messages in one place when real calls are enabled.
-- 6.4 B: cache-invalidation worker untraced after `requireParentSpan` (accepted, LAB).
+### Decisions (owner, 2026-12-01)
+- `npm run verify:trace` added to `package.json`.
+- 6.5b closed without overhead numbers ("the result is what it is, move on"); the phase criterion "overhead numbers recorded" stays open.
 
 ### Verification
-- Assistant: `npx tsc -p .` 0; unit 450/450 after 6.3, 462/462 after 6.4 (excl. `src/routes`, `metrics-server.test.ts`). 6.3: offline probe with SDK (one `trace_id` per line in a span, none outside, instrumentation mixin really off); mutations caught (mixin not wired, no validity check, no padding). 6.4: offline probes with SDK on the real `app.ts` (`server.emit("request")`, no port) and pg (`127.0.0.1:1`): no spans for `/healthz`/`/v1/metrics`, no `exception` event / no body text for malformed JSON, no middleware spans, no pg spans outside a parent; mutations caught (`requireParentSpan: false`, no ignore hook).
-- Owner: nothing this session.
-- Not verified: live log lines (6.3) and live Tempo view (6.4); redis `requireParentSpan`; pg query attributes with real values; Qdrant undici spans live; `npm run test:integration` (not run since the 6.2 review fixes); `src/routes` tests; `backend-reviewer` not run on 6.4.
+- Assistant: `npx tsc -p .` 0; unit 466/466 (excl. `src/routes`, `metrics-server.test.ts`); `probe-span-safety` 15/15, catches 4 config mutations (no `ignoreLayers`, router on, no ignore hook, pg `requireParentSpan: false`); OTLP JSON shape checked offline against `JsonTraceSerializer`.
+- Owner: `verify:trace` sampled 15/15, unsampled 9/9; mutation (`captureTraceContext()` → `null`) caught by 8 checks, reverted. First live confirmation of 6.3 (same `trace_id` in API `request completed` and worker `Review generated`).
+- Not verified: 6.4 live in Tempo; tracing overhead (6.5b); `npm run test:integration` (not run since the 6.2 review fixes); `src/routes` tests; redis `requireParentSpan`.
 
 ### Known issues
-- `recordException` stores unsanitized upstream SDK messages (accepted, see decision 6.4 A).
-- `consumeTimeoutMs` 150 s is a literal in `instrumentation.ts`, kept in sync with `generationDeadlineMs` by hand.
-- Carried over: retry chain through the real broker not verified live; `seq_scan` under `NOT VALID` not checked; stale active review job for an older movie version (not investigated); collector-down failure mode not exercised; SDK export failures silent without `OTEL_LOG_LEVEL`; `register()` hooks every module (overhead not measured); P5 open items (`messaging.md` → Summary → Open items); older git hygiene items (stale `[branch "p2-k6-baseline"]`, unconfirmed remote deletions, local `p5-rabbitmq`/`p5-wrap-up`/stale `master`).
+- Tracing overhead unmeasured; SDK span drops (BatchSpanProcessor queue) silent without `OTEL_LOG_LEVEL` — not checked under load.
+- `recordException` / pg status / request-handler exceptions carry unsanitized upstream messages (accepted LAB, sanitize when real Gemini calls are enabled).
+- `redis-connect` root trace per process start (from code, not observed).
+- Carried over: `consumeTimeoutMs` 150 s literal kept in sync by hand; retry chain through the real broker not verified live; `seq_scan` under `NOT VALID` not checked; stale active review job for an older movie version; collector-down failure mode not exercised; `register()` hooks every module; P5 open items (`messaging.md` → Summary → Open items); git hygiene items (stale `[branch "p2-k6-baseline"]`, local `p5-rabbitmq`/`p5-wrap-up`/stale `master`).
 
 ### Next steps
-1. Assistant: `backend-reviewer` on the 6.4 diff → fixes → propose the `CLAUDE.md` line for 6.4 (text below) → commit 6.4 on approval.
-2. Owner: `npm run test:integration` + `src/routes` tests; live `dev:otel` + `worker:otel` + review request: same `trace_id` in the API "request completed" line, worker `review delivery` lines and Tempo (6.3); no probe/`/metrics`/root poll traces, no `middleware - *` spans, review trace complete (6.4); `git push`.
-3. 6.5: in-memory exporter test (one `trace_id` POST → outbox → publish → consume; `trace_id` in API + worker logs), then sampling 100 % vs 10 % under k6 and tail sampling (owner exercises).
-
-Proposed `CLAUDE.md` addition (OTel bullet, after the P6.3 sentence; not yet applied): "P6.4: span noise/safety config in `instrumentation.ts`: probes and `/metrics` untraced (`isUntracedRequest`), express middleware layers ignored, `instrumentation-router` off (Express 5 was traced twice and leaked JSON parse errors with the body), pg/redis `requireParentSpan` (cache-invalidation worker untraced), pg bound values off."
+1. Assistant: commit this save (+ the two k6 run files, if the owner wants them kept).
+2. Owner: `git push`; `npm run test:integration` + `src/routes` tests; optional live Tempo look for 6.4 (no probe/`/metrics` traces, no `middleware - *` spans).
+3. Decide: 6.5c tail sampling in the collector (infra change → separate plan + approval) or go to 6B (centralized logs in local ES/Kibana 9.5.5, separate plan).

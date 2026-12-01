@@ -68,7 +68,7 @@ Originally verified by reading the code at `19744cd`; rows updated through `aa53
 - ~~Integration tests~~ — **written and passed 2026-11-17** (see 4.2).
 - RabbitMQ (P5, done 2026-11-27): config + connection, DB side, outbox relay, review consumer with retry/DLQ topology, worker metrics / alerts / dashboard, consumer drain on shutdown. Missing: recovery of jobs whose message was dead-lettered (stay `queued` forever; review finding 1, P5.4b proposed), chaos exercises (P5.7 not run), live alert drills.
 - ~~Prometheus server config, Grafana dashboards, alert rules, exporters~~ — **added 2026-11-17** (`observability/`); verification partly done (Phase 1 → Status).
-- ◐ Distributed tracing (P6.0–6.4 done, see 4.1): e2e trace check `npm run verify:trace` (6.5a, owner-run, 2026-12-01); missing sampling overhead + tail sampling (6.5b/c); live checks of 6.3/6.4 pending (owner). Elasticsearch/Kibana log shipping (6B) not started.
+- ◐ Distributed tracing (P6.0–6.4 done, see 4.1): e2e trace check `npm run verify:trace` (6.5a, owner-run, 2026-12-01); sampling overhead not measured (6.5b closed as is, owner, 2026-12-01); tail sampling (6.5c) not started; live checks of 6.3/6.4 pending (owner). Elasticsearch/Kibana log shipping (6B) not started.
 - ◐ k6 scenarios: smoke passed, cached reads run up to 1600 req/s (2026-11-23), cold written but not run (deferred); mixed/spike/soak missing.
 - AI agent, tool calling, MCP, agent evals.
 - Kubernetes manifests, Gateway API/Envoy, TLS.

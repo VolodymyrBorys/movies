@@ -11,7 +11,7 @@ _Started 2026-11-27 · branch `p6-tracing` (from `master` `f37747f`) · Code is 
 | 6.2 trace context through the outbox, manual worker spans | done 2026-11-28: one trace API → outbox → relay → consumer (owner live run) |
 | 6.3 `trace_id`/`span_id` in pino | done 2026-11-28 (assistant: unit tests + offline probe); live check of API/worker log lines pending (owner) |
 | 6.4 span data safety, noise | done 2026-12-01 (assistant: unit tests + regression probe `scripts/probe-span-safety.ts`, `backend-reviewer`); live check in Tempo pending (owner) |
-| 6.5 | 6.5a e2e check done 2026-12-01 (`scripts/verify-trace-e2e.ts`, `npm run verify:trace`; owner: sampled + unsampled pass, mutation caught); k6 sampling + tail sampling not started |
+| 6.5 | 6.5a e2e check done 2026-12-01 (`scripts/verify-trace-e2e.ts`, `npm run verify:trace`; owner: sampled + unsampled pass, mutation caught); 6.5b k6: one run, mode unknown, overhead not measured (closed as is, owner); 6.5c tail sampling not started |
 | 6B | not started (see `current-phase.md`) |
 
 ## 6.0 — SDK bootstrap (spike)
@@ -218,7 +218,14 @@ Plan approved by the owner 2026-12-01 (incl. `npm run verify:trace`).
 - Assistant (2026-12-01): `npx tsc -p .` 0; OTLP JSON shape checked offline against `JsonTraceSerializer` (hex ids, no `parentSpanId` on roots, OTLP kind = SDK kind + 1 → server = 2, links with `traceId`). Not run: needs local ports, PG/Redis/RabbitMQ (owner).
 - Owner (2026-12-01): `npm run verify:trace` → all 15 checks pass (root `movies-api:POST /v1/movies/:id/review`, 0 orphans, all five worker spans in T, relay batch linked); `-- --unsampled` → all 9 pass (0 spans of T, `trace_flags` `00` in API and worker lines). Also the first live confirmation of 6.3: pino-http `request completed` and the worker's `Review generated` carry the same `trace_id`. Mutation (assistant edit, owner run): `captureTraceContext()` → `null` in the review POST transaction → 8 checks fail (worker `trace_id` ≠ T, all five worker spans and the relay link outside T; API side still passes); reverted, `git diff src/` empty.
 
-**6.5b sampling overhead under k6** (owner, pending): `k6:cached` at a fixed rate, three runs — tracing off / 100 % / `parentbased_traceidratio` 0.1; p50/p95/p99, API CPU, collector `otelcol_exporter_sent_spans` / dropped. **6.5c tail sampling in the collector**: separate approval (infra).
+**6.5b sampling overhead under k6** (owner, 2026-12-01; closed as is by the owner — "the result is what it is, move on"). Planned: `k6:cached` 800 req/s × 2 min, modes off / r0 / r10 / r100, two interleaved rounds, plus API CPU/RSS/EL lag and collector span counts. Done: one warm-up (30 s) + one measured run; the `RUN_LABEL` lost the mode (`otel--r800-`: shell variables not expanded), so **the tracing mode of the run is unknown**; no Prometheus values recorded.
+
+| Run | p50 ms | p95 ms | p99 ms | max ms | failed | dropped |
+|---|---|---|---|---|---|---|
+| `2026-12-01T07-46-42-382Z-read-cached-otel--r800-.json` (mode unknown) | 0.55 | 1.05 | 3.17 | 71.94 | 0 | 0 |
+| P2.1 reference, no tracing (`2026-11-23T09-33-52-153Z-read-cached-r800.json`) | 0.52 | 0.94 | 1.78 | 52.08 | 0 | 0 |
+
+Not a measurement of tracing overhead: different day, single run, mode unknown, no same-session baseline (`baseline.md`: compare only same-rate runs on this laptop; noise between runs not quantified). Only safe statement: at 800 req/s the API stayed green (0 failed, 0 dropped). Overhead numbers (phase verification criterion) remain open; the hypotheses (r0 ≈ off, cost mostly CPU in r100, r10 closer to r0) are unverified. If repeated: export the variables or write the label literally (`-e RUN_LABEL=otel-r10-r800-a`). **6.5c tail sampling in the collector**: separate approval (infra).
 
 ## 6B — local Elasticsearch / Kibana (design notes, not started)
 
