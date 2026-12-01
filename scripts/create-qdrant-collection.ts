@@ -2,7 +2,7 @@
 import { qdrantCollectionService } from "../src/modules/rag/vector-store/qdrant-collection.service.ts";
 
 async function main(): Promise<void> {
-  await qdrantCollectionService.ensureTechnicalDocumentsCollection();
+  await qdrantCollectionService.ensureCollection();
 
   console.log("Qdrant collection is ready");
 }

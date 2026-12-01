@@ -3,7 +3,7 @@ import { qdrantCollectionService } from "../src/modules/rag/vector-store/qdrant-
 import { qdrantSearchService } from "../src/modules/rag/vector-store/qdrant-search.service.ts";
 
 async function main(): Promise<void> {
-  await qdrantCollectionService.ensureTechnicalDocumentsCollection();
+  await qdrantCollectionService.ensureCollection();
 
   const query = "How does PostgreSQL recover after a crash?";
 

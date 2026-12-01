@@ -20,9 +20,11 @@ vi.mock("../../../infrastructure/qdrant/qdrant.client.ts", () => ({
   }),
 }));
 
-vi.mock("../embedding/embedding.service.ts", () => ({
-  embeddingService: { embedQuery },
-}));
+// `profile` is the collection source (P7.2): the Gemini profile → "technical_documents".
+vi.mock("../embedding/embedding.service.ts", async () => {
+  const { EMBEDDING_PROFILES } = await import("../embedding/embedding-provider.ts");
+  return { embeddingService: { embedQuery, profile: EMBEDDING_PROFILES.gemini } };
+});
 
 const { QdrantSearchService } = await import("./qdrant-search.service.ts");
 const { RagInputError, RagUpstreamError } = await import("../rag.errors.ts");

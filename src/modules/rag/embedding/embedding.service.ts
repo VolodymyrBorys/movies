@@ -1,22 +1,43 @@
-import type { EmbedContentResponse } from "@google/genai";
-import { getGeminiClient } from "../../../infrastructure/gemini/gemini.client.ts";
-import {
-  RagInputError,
-  RagUpstreamError,
-  toUpstreamError,
-} from "../rag.errors.ts";
+import { ragConfig } from "../../../config/rag.ts";
+import { RagInputError } from "../rag.errors.ts";
 import { timeStage } from "../rag-metrics.ts";
-import { geminiStubEmbedding, type GeminiStubOptions } from "../gemini-stub.ts";
+import type { GeminiStubOptions } from "../gemini-stub.ts";
+import type {
+  EmbeddingProfile,
+  EmbeddingProvider,
+  EmbeddingTaskType,
+} from "./embedding-provider.ts";
+import { GeminiEmbeddingProvider } from "./gemini-embedding.provider.ts";
+import { OllamaEmbeddingProvider } from "./ollama-embedding.provider.ts";
 
-const MODEL = "gemini-embedding-001";
-const DIMENSIONS = 768;
+export interface EmbeddingServiceOptions extends GeminiStubOptions {
+  /** Explicit provider (tests, eval scripts); default: EMBEDDING_PROVIDER from config. */
+  provider?: EmbeddingProvider;
+}
+
+/**
+ * Provider selected by EMBEDDING_PROVIDER (P7.2; default ollama). Gemini keeps its stub
+ * (on by default, `geminiStub` applies to it only); Ollama is local and free, never stubbed.
+ * Without any RAG config, RAG is off (search fails with RagNotConfiguredError at Qdrant):
+ * the Gemini stub is used then, so importing RAG modules never makes a network call.
+ */
+function createConfiguredProvider(options: GeminiStubOptions): EmbeddingProvider {
+  if (!ragConfig || ragConfig.embedding.provider === "gemini") {
+    return new GeminiEmbeddingProvider(options);
+  }
+  return new OllamaEmbeddingProvider({ url: ragConfig.ollama.url });
+}
 
 export class EmbeddingService {
-  private readonly geminiStub: boolean;
+  private readonly provider: EmbeddingProvider;
 
-  /** LAB: Gemini stub on by default (gemini-stub.ts). */
-  constructor(options: GeminiStubOptions = {}) {
-    this.geminiStub = options.geminiStub ?? true;
+  constructor(options: EmbeddingServiceOptions = {}) {
+    this.provider = options.provider ?? createConfiguredProvider(options);
+  }
+
+  /** Model, dimensions and the Qdrant collection that holds this model's vectors. */
+  get profile(): EmbeddingProfile {
+    return this.provider.profile;
   }
 
   async embedDocument(text: string, signal?: AbortSignal): Promise<number[]> {
@@ -29,7 +50,7 @@ export class EmbeddingService {
 
   private async embed(
     text: string,
-    taskType: "RETRIEVAL_DOCUMENT" | "RETRIEVAL_QUERY",
+    taskType: EmbeddingTaskType,
     signal?: AbortSignal,
   ): Promise<number[]> {
     if (!text.trim()) {
@@ -39,61 +60,12 @@ export class EmbeddingService {
     return timeStage({ stage: "embed", operation: "retrieval" }, signal, (span) => {
       span.setAttributes({
         "rag.embed.task_type": taskType,
-        "rag.stub": this.geminiStub,
+        "rag.embed.provider": this.provider.profile.provider,
+        "rag.embed.model": this.provider.profile.model,
+        "rag.stub": this.provider.stub,
       });
-      return this.requestEmbedding(text, taskType, signal);
+      return this.provider.embed(text, taskType, signal);
     });
-  }
-
-  private async requestEmbedding(
-    text: string,
-    taskType: "RETRIEVAL_DOCUMENT" | "RETRIEVAL_QUERY",
-    signal?: AbortSignal,
-  ): Promise<number[]> {
-    if (this.geminiStub) {
-      // Document vectors are upserted into Qdrant: a stub vector there would silently
-      // corrupt the collection for later real runs, so ingestion refuses instead.
-      if (taskType === "RETRIEVAL_DOCUMENT") {
-        throw new Error(
-          "Gemini stub is on: refusing to embed documents (stub vectors would be written to Qdrant)",
-        );
-      }
-      signal?.throwIfAborted();
-      return geminiStubEmbedding(DIMENSIONS);
-    }
-
-    // Real implementation below: Gemini embedContent.
-    // Client-side cancellation only: Gemini may still bill a request already sent.
-    let response: EmbedContentResponse;
-    try {
-      response = await getGeminiClient().models.embedContent({
-        model: MODEL,
-        contents: text,
-        config: {
-          taskType,
-          outputDimensionality: DIMENSIONS,
-          ...(signal ? { abortSignal: signal } : {}),
-        },
-      });
-    } catch (error: unknown) {
-      throw toUpstreamError("embed", error, signal);
-    }
-
-    const vector = response.embeddings?.[0]?.values;
-
-    if (!vector || vector.length !== DIMENSIONS) {
-      throw new RagUpstreamError("embed", "Invalid embedding response", {
-        retryable: false,
-      });
-    }
-
-    if (!vector.every(Number.isFinite)) {
-      throw new RagUpstreamError("embed", "Embedding contains invalid values", {
-        retryable: false,
-      });
-    }
-
-    return vector;
   }
 }
 

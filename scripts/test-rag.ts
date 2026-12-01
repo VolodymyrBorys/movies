@@ -2,7 +2,7 @@ import { ragService } from "../src/modules/rag/rag-service.ts";
 import { qdrantCollectionService } from "../src/modules/rag/vector-store/qdrant-collection.service.ts";
 
 async function main(): Promise<void> {
-  await qdrantCollectionService.ensureTechnicalDocumentsCollection();
+  await qdrantCollectionService.ensureCollection();
 
   const result = await ragService.answer(
     {

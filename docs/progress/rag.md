@@ -70,6 +70,7 @@ Indexing (scripts only): document → chunking → embedDocument → QdrantDocum
 ### Configuration
 - **RAG config is separate from `env.ts`** (`src/config/rag.ts`): `env.ts` requires `PG_*` at import, RAG scripts shouldn't. No RAG variable set → `ragConfig = null`, API starts, clients throw `RagNotConfiguredError` on first use → 503. **Partial config fails fast** (e.g. key without URL is a mistake, not "off"). Error messages contain variable names only, never values.
 - Variables: `GEMINI_API_KEY`, `QDRANT_URL` (http/https), optional `QDRANT_API_KEY`, `QDRANT_TIMEOUT_MS` (default 5 s; the Qdrant client's own default is 300 s).
+- **Embedding provider switch (P7.2, 2026-12-01):** `EMBEDDING_PROVIDER=gemini|ollama` (default `ollama`, owner 2026-12-01; without any RAG config the Gemini stub is used, so imports/tests never call Ollama), `OLLAMA_URL` (default `http://127.0.0.1:11434`). `GEMINI_API_KEY` is required only for `gemini` (generation is stubbed, so an Ollama-only setup needs no key; `getGeminiClient()` then throws `RagNotConfiguredError`). Profiles in `embedding/embedding-provider.ts` (`EMBEDDING_PROFILES`): `gemini` → `gemini-embedding-001`, 768, collection `technical_documents`; `ollama` → `nomic-embed-text`, 768, collection `technical_documents_nomic`. Search, upsert and `ensureCollection()` take collection + dims from `embeddingService.profile`, so one model's vectors can't land in another model's collection; `ensureCollection()` also rejects an existing collection with other size/distance. Ollama provider: plain `fetch` to `/api/embed`, task prefixes `search_query:`/`search_document:` (≙ `taskType`), `truncate: false` (error instead of silent truncation), own 10 s timeout (hypothesis: cold model load) combined with the caller's signal, 404 (model not pulled)/400 → non-retryable, 5xx/429/connection refused → retryable, upstream error text bounded to 200 chars. The Gemini stub applies to the Gemini provider only; Ollama is never stubbed (local, free), so `embedDocument` works with it. Stage metrics have no provider label (span attributes `rag.embed.provider`/`rag.embed.model` do).
 - Clients are lazy, so importing a RAG module (tests, unrelated scripts) doesn't need config. Scripts load `.env` via `node --env-file-if-exists=.env`.
 
 ### Cancellation and deadlines
@@ -179,7 +180,8 @@ Numbering of the 2026-11-16 list is kept; resolved items are struck through.
 7. One invalid Qdrant point fails the whole search (`validatePayload` throws → 502).
 8. Empty Gemini response is not retried (→ 502); 408 not in retryable statuses (deliberate, revisit if seen).
 9. ~~Clients load `.env` themselves; `QDRANT_URL!` unvalidated~~ — **resolved (D0)**. Side effect: RAG scripts that import generation now need `PG_*` again (logger → `env.ts`) and also load `metrics.ts` (`collectDefaultMetrics`); effect on script exit not checked.
-10. 768 / collection name duplicated across files (see CLAUDE.md).
+10. ~~768 / collection name duplicated across files~~ — **resolved (P7.2)**: `EMBEDDING_PROFILES` is the only source.
+19. `QdrantDocumentService.upsertDocuments` upserts every batch twice (same points, so idempotent but wasteful) and uses random point IDs → fix with deterministic IDs in P7.4.
 11. ~~`console.*` in generation; no RAG metrics~~ — **resolved (D3)**. `console.*` remains only in `qdrant-collection.service.ts` (scripts). Service logs have no `requestId` (no request context until P6).
 
 New (block D):

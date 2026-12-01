@@ -13,7 +13,7 @@ import type {
   QdrantSearchResult,
 } from "./qdrant.types.ts";
 
-const COLLECTION_NAME = "technical_documents";
+// Collection = the embedding model's own (embeddingService.profile, P7.2).
 const DEFAULT_LIMIT = 5;
 const MAX_LIMIT = 50;
 
@@ -171,7 +171,7 @@ export class QdrantSearchService {
       let response: Awaited<ReturnType<QdrantClient["query"]>>;
       try {
         response = await raceWithSignal(
-          getQdrantClient().query(COLLECTION_NAME, {
+          getQdrantClient().query(embeddingService.profile.collection, {
             query: queryVector,
             limit,
             with_payload: true,

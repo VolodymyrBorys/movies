@@ -8,7 +8,7 @@ const { contextBuilderService } =
   await import("../src/modules/rag/context/context-builder.service.ts");
 
 async function main(): Promise<void> {
-  await qdrantCollectionService.ensureTechnicalDocumentsCollection();
+  await qdrantCollectionService.ensureCollection();
 
   const query = "How does PostgreSQL recover after a crash?";
 

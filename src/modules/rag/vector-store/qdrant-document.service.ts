@@ -7,8 +7,8 @@ import type {
   UpsertDocumentsResult,
 } from "./qdrant.types.ts";
 
-const COLLECTION_NAME = "technical_documents";
-const VECTOR_SIZE = 768;
+// Collection and vector size come from the embedding model that computes the vectors
+// (embeddingService.profile, P7.2): vectors of two models never share a collection.
 const BATCH_SIZE = 32;
 
 export interface QdrantDocumentInput {
@@ -64,12 +64,12 @@ export class QdrantDocumentService {
         }),
       );
 
-      await getQdrantClient().upsert(COLLECTION_NAME, {
+      await getQdrantClient().upsert(embeddingService.profile.collection, {
         wait: true,
         points,
       });
 
-      await getQdrantClient().upsert(COLLECTION_NAME, {
+      await getQdrantClient().upsert(embeddingService.profile.collection, {
         wait: true,
         points,
       });
@@ -106,9 +106,10 @@ export class QdrantDocumentService {
   }
 
   private validateVector(vector: number[]): void {
-    if (vector.length !== VECTOR_SIZE) {
+    const expected = embeddingService.profile.dimensions;
+    if (vector.length !== expected) {
       throw new Error(
-        `Invalid embedding dimensions: expected ${VECTOR_SIZE}, received ${vector.length}`,
+        `Invalid embedding dimensions: expected ${expected}, received ${vector.length}`,
       );
     }
 
