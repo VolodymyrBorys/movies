@@ -11,7 +11,8 @@ _Started 2026-11-27 · branch `p6-tracing` (from `master` `f37747f`) · Code is 
 | 6.2 trace context through the outbox, manual worker spans | done 2026-11-28: one trace API → outbox → relay → consumer (owner live run) |
 | 6.3 `trace_id`/`span_id` in pino | done 2026-11-28 (assistant: unit tests + offline probe); live check of API/worker log lines pending (owner) |
 | 6.4 span data safety, noise | done 2026-12-01 (assistant: unit tests + regression probe `scripts/probe-span-safety.ts`, `backend-reviewer`); live check in Tempo pending (owner) |
-| 6.5, 6B | not started (see `current-phase.md`) |
+| 6.5 | 6.5a e2e check done 2026-12-01 (`scripts/verify-trace-e2e.ts`, `npm run verify:trace`; owner: sampled + unsampled pass, mutation caught); k6 sampling + tail sampling not started |
+| 6B | not started (see `current-phase.md`) |
 
 ## 6.0 — SDK bootstrap (spike)
 
@@ -204,6 +205,20 @@ Noise removed:
 - Assistant (2026-12-01): `node scripts/probe-span-safety.ts` → all 15 checks pass (exactly 3 traces: POST, GET, manual parent). Mutations, each caught: express `ignoreLayers` removed (body in span + exception event + middleware spans), `instrumentation-router` enabled (same 3), `ignoreIncomingRequestHook` removed (probe server spans, 5 traces), pg `requireParentSpan: false` (4 traces, parentless pg spans).
 - Owner (pending): `dev:otel` + `worker:otel` + review request → in Tempo no `/v1/metrics`/`/metrics`/`/healthz`/`/readyz` traces, no root `pg.query`/`redis-*` traces from polls, no `middleware - *` spans, review trace still complete (API → relay batch → publish → process → review spans incl. their pg spans).
 - Not verified: redis `requireParentSpan` (no probe; same mechanism as pg); pg query span attributes with real values (probe connection fails before the query span; relies on `utils.mjs:99-109`); undici spans of Qdrant live; `src/routes` tests.
+
+## 6.5 — End-to-end verification, sampling
+
+Plan approved by the owner 2026-12-01 (incl. `npm run verify:trace`).
+
+**6.5a `scripts/verify-trace-e2e.ts`** (`npm run verify:trace`, `-- --unsampled`). Two real processes (`src/server.ts`, `src/worker.ts`) under `--import ./src/instrumentation.ts`, OTLP/HTTP **JSON** (`OTEL_EXPORTER_OTLP_PROTOCOL=http/json`, supported by NodeSDK `utils.mjs:47`; ids hex-encoded, `otlp-transformer` `JSON_ENCODER`) into a receiver inside the script on :4319. Flow: `/readyz` → `POST /v1/movies` → `POST /v1/movies/:id/review` (202, `x-request-id`) → start the worker (`REVIEW_GENERATOR=stub`) → poll the job until `succeeded` → SIGTERM worker, then API (spans flushed by `shutdownTracing`) → checks. Resources: same guards as integration tests (`applyIntegrationEnv`: `*_test` DB, Redis db 15, vhost `movies_test`); ports 3100/3102/4319; leaves one movie + job in the test DB.
+
+- Why not Vitest + in-memory exporter (the original 6.5 wording): the chain depends on auto-instrumentation (http server span, amqplib header inject/extract), which the loader hooks don't apply under Vitest (seen in 6.4) — the test would either pass vacuously or fake the propagation under test. The in-script receiver plays the in-memory exporter's role but behind the real OTLP exporter. Not the console exporter: it writes after `shutdown()` resolves (6.4 finding), so a process exit could cut spans.
+- Sampled checks: the API `request completed` line with the response's `x-request-id` has `trace_id` T; the worker `Review generated` line for the job has T, no worker line has `requestId`; `trace_flags` `01` in both; exactly one root in T (API server span `POST …`); no span in T with a missing parent; worker spans in T: `publish <exchange>`, `<queue> process`, `review delivery`, `review claim`, `review generate`; `outbox relay batch` is its own root with a link to T; clean exit (code 0) of both processes.
+- Unsampled (`parentbased_traceidratio`, ARG 0 in both processes): no span of T exported by either process; T with `trace_flags` `00` in both API and worker lines — the "don't sample" decision travels through the outbox and log correlation survives without a trace.
+- Assistant (2026-12-01): `npx tsc -p .` 0; OTLP JSON shape checked offline against `JsonTraceSerializer` (hex ids, no `parentSpanId` on roots, OTLP kind = SDK kind + 1 → server = 2, links with `traceId`). Not run: needs local ports, PG/Redis/RabbitMQ (owner).
+- Owner (2026-12-01): `npm run verify:trace` → all 15 checks pass (root `movies-api:POST /v1/movies/:id/review`, 0 orphans, all five worker spans in T, relay batch linked); `-- --unsampled` → all 9 pass (0 spans of T, `trace_flags` `00` in API and worker lines). Also the first live confirmation of 6.3: pino-http `request completed` and the worker's `Review generated` carry the same `trace_id`. Mutation (assistant edit, owner run): `captureTraceContext()` → `null` in the review POST transaction → 8 checks fail (worker `trace_id` ≠ T, all five worker spans and the relay link outside T; API side still passes); reverted, `git diff src/` empty.
+
+**6.5b sampling overhead under k6** (owner, pending): `k6:cached` at a fixed rate, three runs — tracing off / 100 % / `parentbased_traceidratio` 0.1; p50/p95/p99, API CPU, collector `otelcol_exporter_sent_spans` / dropped. **6.5c tail sampling in the collector**: separate approval (infra).
 
 ## 6B — local Elasticsearch / Kibana (design notes, not started)
 
