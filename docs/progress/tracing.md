@@ -10,7 +10,8 @@ _Started 2026-11-27 · branch `p6-tracing` (from `master` `f37747f`) · Code is 
 | 6.1 Collector + Tempo, OTLP, flush on shutdown | done 2026-11-28: traces of both processes in Tempo (owner); post-review fixes re-run live 2026-11-28 (owner, "OK", no details recorded); collector-down failure mode not exercised |
 | 6.2 trace context through the outbox, manual worker spans | done 2026-11-28: one trace API → outbox → relay → consumer (owner live run) |
 | 6.3 `trace_id`/`span_id` in pino | done 2026-11-28 (assistant: unit tests + offline probe); live check of API/worker log lines pending (owner) |
-| 6.4–6.5, 6B | not started (see `current-phase.md`) |
+| 6.4 span data safety, noise | done 2026-12-01 (assistant: unit tests + regression probe `scripts/probe-span-safety.ts`, `backend-reviewer`); live check in Tempo pending (owner) |
+| 6.5, 6B | not started (see `current-phase.md`) |
 
 ## 6.0 — SDK bootstrap (spike)
 
@@ -169,6 +170,40 @@ consumer reviews.generate process (amqplib, extracts headers)
 - Assistant (2026-11-28): `npx tsc -p .` 0; unit 450/450 (excl. `src/routes`, `metrics-server.test.ts`). Mutations caught (before the review fixes): mixin not wired (1 test), no validity check (1), no zero padding of `trace_flags` (3). `backend-reviewer` pass: no blockers; fixed: wrong `http.mjs` line reference (pointed at the ignored-request branch), `finish`/`close`, 6B key invariant documented, "identical format" wording, test for an ended-but-active span, comment on the wiring test; not changed: no supertest test of `req.log` (needs port binding; covered logically by the child-logger test). Offline probe after the change with SDK (`OTEL_TRACES_EXPORTER=console`): one `trace_id` per line inside a span, none outside; with our mixin removed → no `trace_id` (instrumentation's mixin really off); without SDK → no fields.
 - Owner (pending): `dev:otel` + `worker:otel` + review request → the API "request completed" line and the worker `review delivery` lines carry the same `trace_id` as the trace in Tempo.
 - Not verified: live log lines; `src/routes` tests.
+
+## 6.4 — Span data safety, noise
+
+All in `src/instrumentation.ts` (config only) + `isUntracedRequest()` exported for `src/instrumentation.test.ts`; `src/infrastructure/spans.ts` comment; regression probe `scripts/probe-span-safety.ts` (`node scripts/probe-span-safety.ts`, exit 0/1, no network/port; a script, not a Vitest test: under Vitest the loader hooks never patch express/pg and the checks would pass vacuously).
+
+| Source | What goes into spans | Decision |
+|---|---|---|
+| pg | `db.query.text` = SQL with `$n` placeholders; bound values only with `enhancedDatabaseReporting` (`instrumentation-pg/dist/utils.mjs:99-109`) | `enhancedDatabaseReporting: false` pinned. SQL audit: every `${…}` inside SQL is a compile-time constant (column lists, `CREATED_AT_UTC_SQL`, `ASC`/`DESC`, `>`/`<` from the validated `sort`); values always `$n`. Caveat (review): the `exception` event is sanitized (`utils.mjs:206-208`), but `setStatus({ message })` takes the raw PG error text (`instrumentation.mjs:243,260,352`), which can quote an input value (`invalid input syntax for type uuid: "…"`). LAB: accepted — Zod validates input before SQL; production would sanitize in a `SpanProcessor` |
+| redis | command name (`dbStatementSerializer`, 6.1) | unchanged |
+| undici (Qdrant; Gemini stubbed → no requests) | `url.full`/`url.path`/`url.query` (no redaction, `undici.mjs:99-105`), server address, user agent; headers only with `headersToSpanAttributes` (not set) | keys travel in headers (`api-key` in `qdrant-client.js:50`, `x-goog-api-key` in `@google/genai`) → not captured; paths hold collection/model names only. LAB: a `QDRANT_URL` with userinfo would land in `url.full` |
+| amqplib | `messaging.url` with the password replaced by `***` (`utils.mjs:12-13`), user name kept; on an unparsable URL `diag.error` logs it raw (only with `OTEL_LOG_LEVEL`) | unchanged, documented |
+| http (incoming) | `url.path`, `url.query` (e.g. `limit=abc`), route, status; bodies never | unchanged; default query redaction list (`sig`, `Signature`, …) |
+| express / router | `recordException` on a failing layer (`instrumentation-express/dist/instrumentation.mjs:142,164`) | **leak found**: V8's JSON `SyntaxError` can quote the body (`Unexpected token 'p', "password=hunter2" is not valid JSON`) → middleware layers ignored, `instrumentation-router` off (see Findings). `errorHandler` doesn't log malformed JSON, so logs were not affected. Still recorded: the request-handler span's exception when a route handler fails (Express 5 → `next(err)`, `instrumentation.mjs:132-145`) — `AppError` messages are fixed, PG/SDK messages are not (same caveat as `withSpan`) |
+| own `withSpan` | exception message + stack | kept (owner, 2026-11-28): same text as the logs (`err`) and `review_jobs.last_error`; Gemini SDK messages unsanitized in all three channels, unverifiable without live calls → sanitize in one place when real Gemini calls are enabled |
+
+Noise removed:
+
+- **Scrapes and probes**: http `ignoreIncomingRequestHook` = `isUntracedRequest` (`/v1/metrics`, `/metrics`, `/healthz`, `/readyz`, path only). An ignored request runs with tracing suppressed (`http.mjs:252-258`), so the `/readyz` PG/Redis pings vanish too. LAB: a slow `/readyz` is visible only in metrics/logs. Non-canonical forms that Express still routes to the probes (`/healthz/`, `/HEALTHZ`, `//healthz`, absolute-form) are traced — noise only, pinned in the unit test.
+- **Middleware spans**: express `ignoreLayers: [/^middleware - /]` (layer name, `utils.mjs:55-60`; `ignoreLayersType` would need the enum from the transitive `instrumentation-express`). Router and request-handler spans stay; the health router (mounted at the root) appears as `router - /healthz` in every request's trace.
+- **Root traces per poll**: pg + redis `requireParentSpan: true` (relay claim, cache-invalidation worker, outbox backlog sampler, startup pings). LAB: the cache-invalidation worker (no manual spans) is no longer traced at all (owner, 2026-11-28: accepted; `outbox_*` metrics cover it; trace context from movie mutations doesn't reach it anyway); the relay claim's pg span is gone (it runs before the backdated batch span starts; its time is inside that span). Not covered: node-redis `connect` creates its span without the `requireParentSpan` check (`instrumentation-redis/dist/v4-v5/instrumentation.mjs:206-230`) → one `redis-connect` root trace per process start (from code, not observed).
+
+### Findings
+
+- **Express 5 is traced twice**: Express 5 is built on the `router` package, and `@opentelemetry/instrumentation-router` (part of auto-instrumentations) creates its own layer spans — 12 × `middleware - patched` (the express-wrapped handle) per request — and recorded the JSON `SyntaxError` with the body itself. `ignoreLayers` on express alone did not stop the leak; found by the offline probe, fixed with `instrumentation-router` `enabled: false`.
+- **The server span ends on `response` `close`** (`http.mjs:289-292`), not `finish`: a fake socket that never closes leaves it unexported (probe artifact, fixed by destroying the socket after `finish`).
+- **The console exporter writes after `shutdown()` resolves** (sdk-trace 3.0, observed 2026-12-01): a probe that exits right after `shutdownTracing()` sees no spans; the probe waits until the collected count stops changing.
+
+### Verification
+
+- Assistant (2026-11-28): `npx tsc -p .` 0; unit 462/462 (excl. `src/routes`, `metrics-server.test.ts`; new: 12 `isUntracedRequest` cases). Offline probe with SDK (console exporter, real `app.ts`, `server.emit("request")` on a fake socket, no port): `/healthz`, `/v1/metrics` → no spans; `POST /v1/movies` with `password=hunter2` → 400, no `exception` event, `hunter2` absent from the output (before disabling `instrumentation-router`: present in `exception.message` + stack); `GET /nope`, `GET /v1/movies?limit=abc` → server span + router/request-handler spans, no middleware spans. pg probe (`127.0.0.1:1`): query outside a span → no spans; inside → `pg-pool.connect`/`pg.connect` under the parent. Mutations caught by the probes: `requireParentSpan: false` (pg spans outside a span appear), no `ignoreIncomingRequestHook` (`/healthz`, `/v1/metrics` spans appear).
+- `backend-reviewer` (2026-12-01): no blockers; option names, layer name format, `http.route` without `instrumentation-router`, node-redis 6 → `instrumentation-redis` key checked against the installed sources. Fixed: probe committed as `scripts/probe-span-safety.ts` (S1), pg status message + request-handler exception documented (C1, C2), comments (`errorHandler` never wrapped, `redis-connect`), non-canonical probe paths in the unit test. Not changed: `isUntracedRequest` not moved out of `instrumentation.ts` (test load time is not a problem).
+- Assistant (2026-12-01): `node scripts/probe-span-safety.ts` → all 15 checks pass (exactly 3 traces: POST, GET, manual parent). Mutations, each caught: express `ignoreLayers` removed (body in span + exception event + middleware spans), `instrumentation-router` enabled (same 3), `ignoreIncomingRequestHook` removed (probe server spans, 5 traces), pg `requireParentSpan: false` (4 traces, parentless pg spans).
+- Owner (pending): `dev:otel` + `worker:otel` + review request → in Tempo no `/v1/metrics`/`/metrics`/`/healthz`/`/readyz` traces, no root `pg.query`/`redis-*` traces from polls, no `middleware - *` spans, review trace still complete (API → relay batch → publish → process → review spans incl. their pg spans).
+- Not verified: redis `requireParentSpan` (no probe; same mechanism as pg); pg query span attributes with real values (probe connection fails before the query span; relies on `utils.mjs:99-109`); undici spans of Qdrant live; `src/routes` tests.
 
 ## 6B — local Elasticsearch / Kibana (design notes, not started)
 
