@@ -6,3 +6,5 @@ describe.md
 .claude/settings.local.json
 continue.md
 stop.md
+!.env.example
+.cache/
