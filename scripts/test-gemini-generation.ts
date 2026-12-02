@@ -12,7 +12,7 @@ async function main(): Promise<void> {
     // 1. Ensure collection exists
     console.time("Ensure collection");
 
-    await qdrantCollectionService.ensureTechnicalDocumentsCollection();
+    await qdrantCollectionService.ensureCollection();
 
     console.timeEnd("Ensure collection");
 

@@ -15,7 +15,7 @@ describe("loadRagConfig", () => {
     expect(loadRagConfig({ QDRANT_TIMEOUT_MS: "1000" })).toBeNull();
   });
 
-  it("applies defaults for a minimal section", () => {
+  it("applies defaults for a minimal section (Ollama embeddings)", () => {
     expect(loadRagConfig(full)).toEqual({
       gemini: { apiKey: "gemini-secret" },
       qdrant: {
@@ -23,7 +23,36 @@ describe("loadRagConfig", () => {
         apiKey: undefined,
         timeoutMs: 5_000,
       },
+      embedding: { provider: "ollama" },
+      ollama: { url: "http://127.0.0.1:11434" },
     });
+  });
+
+  it("needs only QDRANT_URL by default (no Gemini key)", () => {
+    const config = loadRagConfig({ QDRANT_URL: "http://localhost:6333" });
+
+    expect(config?.gemini).toBeNull();
+    expect(config?.embedding).toEqual({ provider: "ollama" });
+  });
+
+  it("reads OLLAMA_URL", () => {
+    const config = loadRagConfig({ ...full, OLLAMA_URL: "http://localhost:11434" });
+
+    expect(config?.ollama).toEqual({ url: "http://localhost:11434" });
+  });
+
+  it("selects Gemini embeddings with EMBEDDING_PROVIDER=gemini", () => {
+    const config = loadRagConfig({ ...full, EMBEDDING_PROVIDER: "gemini" });
+
+    expect(config?.embedding).toEqual({ provider: "gemini" });
+  });
+
+  it("keeps the Gemini key with ollama embeddings (generation)", () => {
+    const config = loadRagConfig(full);
+
+    expect(config?.gemini).toEqual({ apiKey: "gemini-secret" });
+    expect(Object.isFrozen(config?.embedding)).toBe(true);
+    expect(Object.isFrozen(config?.ollama)).toBe(true);
   });
 
   it("reads explicit values and returns a frozen config", () => {
@@ -46,8 +75,21 @@ describe("loadRagConfig", () => {
 
   it.each([
     ["only GEMINI_API_KEY", { GEMINI_API_KEY: "gemini-secret" }, "QDRANT_URL"],
-    ["only QDRANT_URL", { QDRANT_URL: "http://localhost:6333" }, "GEMINI_API_KEY"],
-    ["only QDRANT_API_KEY", { QDRANT_API_KEY: "qdrant-secret" }, "GEMINI_API_KEY"],
+    [
+      "EMBEDDING_PROVIDER=gemini without GEMINI_API_KEY",
+      { QDRANT_URL: "http://localhost:6333", EMBEDDING_PROVIDER: "gemini" },
+      "GEMINI_API_KEY",
+    ],
+    // Since P7.2 the Gemini key is checked only after the section parses (provider-specific).
+    ["only QDRANT_API_KEY", { QDRANT_API_KEY: "qdrant-secret" }, "QDRANT_URL"],
+    ["only EMBEDDING_PROVIDER", { EMBEDDING_PROVIDER: "ollama" }, "QDRANT_URL"],
+    ["only OLLAMA_URL", { OLLAMA_URL: "http://127.0.0.1:11434" }, "QDRANT_URL"],
+    [
+      "unknown EMBEDDING_PROVIDER",
+      { ...full, EMBEDDING_PROVIDER: "openai" },
+      "EMBEDDING_PROVIDER",
+    ],
+    ["non-http OLLAMA_URL", { ...full, OLLAMA_URL: "localhost:11434" }, "OLLAMA_URL"],
     ["empty GEMINI_API_KEY", { ...full, GEMINI_API_KEY: "" }, "GEMINI_API_KEY"],
     ["non-http QDRANT_URL", { ...full, QDRANT_URL: "grpc://localhost:6334" }, "QDRANT_URL"],
     ["invalid QDRANT_URL", { ...full, QDRANT_URL: "not a url" }, "QDRANT_URL"],

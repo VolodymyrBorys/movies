@@ -1,5 +1,6 @@
 // Run: node --env-file-if-exists=.env scripts/test-qdrant.ts
 import { getQdrantClient } from "../src/infrastructure/qdrant/qdrant.client.ts";
+import { embeddingService } from "../src/modules/rag/embedding/embedding.service.ts";
 import { qdrantCollectionService } from "../src/modules/rag/vector-store/qdrant-collection.service.ts";
 
 async function main(): Promise<void> {
@@ -13,10 +14,10 @@ async function main(): Promise<void> {
     console.log("Existing collections:", collections);
 
     // 2. Create collection if it does not exist
-    await qdrantCollectionService.ensureTechnicalDocumentsCollection();
+    await qdrantCollectionService.ensureCollection();
 
     // 3. Read collection information
-    const info = await qdrantClient.getCollection("technical_documents");
+    const info = await qdrantClient.getCollection(embeddingService.profile.collection);
 
     console.log("Collection info:", {
       status: info.status,

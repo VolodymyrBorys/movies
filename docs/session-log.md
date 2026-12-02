@@ -3,37 +3,34 @@
 Last session only; rewritten on each save. Previous checkpoints: `docs/sessions/archive/` (history, not read at session start).
 "owner" = verified by the repository owner outside the assistant sandbox. Plan: `docs/learning-roadmap.md`, active phase: `docs/learning/current-phase.md`; per-topic details: `docs/progress/`.
 
-## 2026-12-01 (session 9, final save) · P6.4, P6.5a, 6B.0–6B.1 done; 6B.2 planned
+## 2026-12-02 (session 12) · P7.3 retrieval eval built and run (choice of `minScore`/chunking still open)
 
-Branch `p6-tracing`. Commits this session: `ba987e3` P6.4, `c5fbf1d` P6.5a, `bb3b969` mid-session save (archived to `docs/sessions/archive/2026-12.md`), `e46b265` 6B.1, `0318b13` 6B.2 part (`src/app.ts` scrape exclusion) + this save. All pushed (local `origin/p6-tracing` matches `0318b13`; checked 2026-12-01 without `git fetch`). Untracked: two k6 files in `docs/perf/runs/` (`2026-12-01T07-4*-read-cached-otel-*`, labels without mode) — owner to keep or delete.
+Branch `p7-rag`. Commit `0c5bf60` (P7.3: chunker, eval core, `scripts/rag-eval.ts`, `eval/`, first 4 reports, `.gitignore`). Not pushed (`92b5803` and earlier pushed by the owner). This save's doc changes (and session 11's doc save) are uncommitted. Untracked: `.env.example` (owner commits), two k6 files in `docs/perf/runs/` (owner).
 
 ### Completed
-- 6.4 (`ba987e3`): `backend-reviewer` pass, regression probe `scripts/probe-span-safety.ts`, LAB caveats documented. `tracing.md` → 6.4.
-- 6.5a (`c5fbf1d`): `npm run verify:trace` [`-- --unsampled`]. 6.5b: one k6 run, mode lost, closed as is. `tracing.md` → 6.5.
-- 6B.0: ES discovery + least-privilege API key `movies-otel-collector`. 6B.1 (`e46b265`): collector `elasticsearch/logs` + logs pipeline, compose `ES_API_KEY`/`ES_CA_CERT`, `OTEL_LOGS_EXPORTER=otlp` in `:otel` scripts, logger provider flushed in `shutdownTracing`. `tracing.md` → 6B.0/6B.1.
-- 6B.2: plan written (`tracing.md` → 6B.2); `/v1/metrics` removed from the pino-http access log in `app.ts` (uncommitted).
+- Owner: full `npm test` passed after P7.2; `scripts/test-embed.ts` → 768 dims; `git push` of `p7-rag`; `.gitignore` `!.env.example` (leading space fixed by the assistant) + `.cache/`.
+- `.env.example` drafted by the assistant (write to the repo root blocked by permissions → scratchpad), copied by the owner.
+- P7.3: markdown chunker with offsets; eval core (golden-set schema, evidence → offsets, relevance, hit@k/recall@k/MRR, `minScore` sweep); `scripts/rag-eval.ts` (Ollama, disk cache, `--check`); corpus snapshot + golden set (47 + 10 negatives). Details and results: `docs/progress/rag.md` → Retrieval eval.
+- Finding: no chunker existed before (legacy `src/modules/ingestion/*.ts` are empty; test chunks hand-written) — root cause of `rag.md` #3.
 
-### Decisions (owner, 2026-12-01)
-- `verify:trace` npm script; 6.5b closed without overhead numbers; 6B before 6.5c (6.5c optional).
-- Logs path A (SDK → OTLP → Collector → ES); `filelog` agent for P9. API key `cluster: []`, `create_doc` + `auto_configure` on `logs-*.otel-*`.
-- Scrapes out of the access log in `app.ts`, not in the collector.
+### Decisions
+- Owner: corpus = frozen snapshot of the repo's docs (option A); eval cache in gitignored `.cache/`; chunk size in characters.
+- Assistant: labels = verbatim evidence quotes (chunking-independent, fail-fast); relevant = ≥ half overlap; exact in-memory cosine instead of Qdrant; context mirrors API (top 5, score ≥ minScore); counts not rates in the sweep.
 
 ### Verification
-- Assistant: `npx tsc -p .` 0; unit 470/470 (excl. `src/routes`, `metrics-server.test.ts`); `probe-span-safety` 15/15 + 4 config mutations caught; logger-provider shutdown mutation → 4 tests fail; offline log probe (console exporter): headers `[REDACTED]`, record `traceId` = active span, no duplicate `trace_id` attributes; offline access-log check (`/v1/metrics`, `/healthz` silent, `/nope` logged).
-- Owner: `verify:trace` sampled 15/15, unsampled 9/9, mutation (`trace_context` not written) → 8 fails; ES key checks (`_authenticate`, `GET /` 403, write 201), container → ES 401; 6B.1 live: `logs-generic.otel-default` (ILM `logs`), `otelcol_exporter_sent_log_records` 35, trace `16ff48d7…` holds API `request completed` + worker `Review generated`.
-- Not verified: collector `validate` output / collector logs and `send_failed_log_records` (not reported in full); "write to another index → 403" (output cut off); `logs-keycheck.otel-default` deletion; 6.4 in Tempo; tracing overhead; `npm run test:integration` (not since 6.2 fixes); `src/routes` tests; `app.ts` change live.
+- Assistant: `npx tsc -p .` 0; `vitest` excl. `src/routes/**`, `metrics-server.test.ts`: 530/530 (39 files; +23 new); `rag-eval.ts --check` for 400/0, 800/120, 1600/200 → all quotes resolved/reachable; run without Ollama → clean failure, no report.
+- Owner: 4 eval runs (t800-o120, t400-o0, t1600-o200, t800-o120-h). Best 800/120: hit@5 72.3%, hit@10 80.9%, MRR 0.562.
+- **Not verified:** mutation checks of chunker/eval; `src/routes` tests after P7.3 (no route changes); golden set reviewed by the owner; `.env.example` content after copy (assistant can't read `.env*`).
 
 ### Known issues
-- ~~Mapping explosion vector via client-keyed `attributes.req.*`/`res.*`~~ — refuted 2026-12-01 (6B.2 step 0/1): built-in dynamic template maps them as `flattened`. Retention: ILM `movies-logs` (delete 7d) applied 2026-12-01 (6B.2 step 2). `res.statusCode` is a keyword inside `flattened` (accepted, LAB).
-- `redis-connect` root trace per process start (now observed in ES as `Redis connecting/ready` with a trace id).
-- Duplicated `service`/`environment` log attributes; `req.remoteAddress` kept (IP = personal data, LAB).
-- Carried over: SDK span/log drops silent without `OTEL_LOG_LEVEL`; unsanitized upstream messages in spans (LAB); `consumeTimeoutMs` literal; retry chain via real broker not verified live; `seq_scan` under `NOT VALID`; stale active review job; collector-down failure mode; `register()` hooks every module; P5 open items (`messaging.md`); git hygiene (stale `[branch "p2-k6-baseline"]`, local `p5-rabbitmq`/`p5-wrap-up`/stale `master`).
-
-### Update 2026-12-01 (session 10, before a full save)
-- 6B.2 steps 0–3 done (`5a0c321`, `c806dce`); P6 closed with open items by the owner → P7 is current. Open P6 items: `phases.md` → Phase 6 "Open at closure" (first: collector `validate` for `c806dce`). P7 needs two owner decisions before a plan (`current-phase.md`). The steps below are superseded where they conflict.
+- nomic score ranges of answerable vs negative questions overlap (0.656–0.893 vs 0.567–0.736): no clean `minScore`; candidate 0.65 = hypothesis.
+- 6 questions missed by every config; 10-char chunks in every config — not analysed (`rag.md` #20).
+- Golden set assistant-written → lexical bias (`rag.md` #21).
+- Chunker not used by ingestion; `upsertDocuments` double upsert + random IDs → P7.4 (`rag.md` #19).
+- Carried over: Ollama 10 s API timeout / cold load vs 5 s search deadline unmeasured; changing `EMBEDDING_PROVIDER` without re-index → empty context; **collector config `c806dce` not validated**; P6 open items (`phases.md` → Phase 6); `p6-tracing` not merged to `master`; RAG trace in Tempo and integration tests after P7.1/P7.2 not run.
 
 ### Next steps
-1. Owner: `git push`; decide on the two k6 files; `DELETE _data_stream/logs-keycheck.otel-default` if not done.
-2. Owner: 6B.2 step 0 (three read-only Dev Tools requests) + step 1 (300-key demo) → send outputs; approve step 2 (ES objects) and step 3 (collector dataset + de-dup). Commands: `tracing.md` → 6B.2.
-3. Assistant: write `observability/elasticsearch/logs-setup.console` (syntax per step 0), collector changes; commit with the `app.ts` change; owner verifies step 4.
-4. Then 6B.3 Kibana views, 6B.4 drill + runbook, optional 6B.5; `CLAUDE.md` updates proposed in this save.
+1. Owner: commit `.env.example`; push `0c5bf60` + doc saves; optionally review `eval/golden-set.json`.
+2. Assistant: analyse the misses (`perQuestion` in `docs/eval/runs/*-t800-o120.json`) and the 10-char chunks; then propose `minScore` + chunking defaults (code change → approval) and close `rag.md` #2/#3.
+3. Then P7.5 cost controls (plan in `current-phase.md`).
+4. Owner, before any collector restart: `docker compose -f observability/compose.yml --env-file observability/.env run --rm otel-collector validate --config=/etc/otelcol/config.yaml`.

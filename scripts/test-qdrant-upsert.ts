@@ -1,9 +1,7 @@
 // Run: node --env-file-if-exists=.env scripts/test-qdrant-upsert.ts
 import { getQdrantClient } from "../src/infrastructure/qdrant/qdrant.client.ts";
-import {
-  qdrantCollectionService,
-  TECHNICAL_DOCUMENTS_COLLECTION,
-} from "../src/modules/rag/vector-store/qdrant-collection.service.ts";
+import { embeddingService } from "../src/modules/rag/embedding/embedding.service.ts";
+import { qdrantCollectionService } from "../src/modules/rag/vector-store/qdrant-collection.service.ts";
 import { qdrantDocumentService } from "../src/modules/rag/vector-store/qdrant-document.service.ts";
 
 const documents = [
@@ -52,7 +50,7 @@ const documents = [
 async function main(): Promise<void> {
   try {
     // 1. Ensure collection exists.
-    await qdrantCollectionService.ensureTechnicalDocumentsCollection();
+    await qdrantCollectionService.ensureCollection();
 
     // 2. Generate embeddings and upsert documents.
     console.log("Starting document indexing...");
@@ -66,7 +64,7 @@ async function main(): Promise<void> {
 
     // 3. Verify points in Qdrant.
     const retrieved = await getQdrantClient().retrieve(
-      TECHNICAL_DOCUMENTS_COLLECTION,
+      embeddingService.profile.collection,
       {
         ids: result.pointIds,
         with_payload: true,

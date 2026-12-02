@@ -1,6 +1,6 @@
 # RAG — progress
 
-_Last updated: 2026-11-22 (D6) · HEAD at writing: `bac6506` + D6 (branch `p7-prompt-delimiters`) · Code is the source of truth._
+_Last updated: 2026-12-02 (P7.3 retrieval eval, `0c5bf60`) · 2026-12-01 (P7.1 spans, P7.2 embedding provider, `92b5803`) · previous: 2026-11-22 (D6, `bac6506`) · Code is the source of truth._
 _Previous version (2026-11-16, `9c123e0`): core pipeline only, no HTTP. See git history of this file._
 
 ## Status
@@ -70,6 +70,7 @@ Indexing (scripts only): document → chunking → embedDocument → QdrantDocum
 ### Configuration
 - **RAG config is separate from `env.ts`** (`src/config/rag.ts`): `env.ts` requires `PG_*` at import, RAG scripts shouldn't. No RAG variable set → `ragConfig = null`, API starts, clients throw `RagNotConfiguredError` on first use → 503. **Partial config fails fast** (e.g. key without URL is a mistake, not "off"). Error messages contain variable names only, never values.
 - Variables: `GEMINI_API_KEY`, `QDRANT_URL` (http/https), optional `QDRANT_API_KEY`, `QDRANT_TIMEOUT_MS` (default 5 s; the Qdrant client's own default is 300 s).
+- **Embedding provider switch (P7.2, 2026-12-01):** `EMBEDDING_PROVIDER=gemini|ollama` (default `ollama`, owner 2026-12-01; without any RAG config the Gemini stub is used, so imports/tests never call Ollama), `OLLAMA_URL` (default `http://127.0.0.1:11434`). `GEMINI_API_KEY` is required only for `gemini` (generation is stubbed, so an Ollama-only setup needs no key; `getGeminiClient()` then throws `RagNotConfiguredError`). Profiles in `embedding/embedding-provider.ts` (`EMBEDDING_PROFILES`): `gemini` → `gemini-embedding-001`, 768, collection `technical_documents`; `ollama` → `nomic-embed-text`, 768, collection `technical_documents_nomic`. Search, upsert and `ensureCollection()` take collection + dims from `embeddingService.profile`, so one model's vectors can't land in another model's collection; `ensureCollection()` also rejects an existing collection with other size/distance. Ollama provider: plain `fetch` to `/api/embed`, task prefixes `search_query:`/`search_document:` (≙ `taskType`), `truncate: false` (error instead of silent truncation), own 10 s timeout (hypothesis: cold model load) combined with the caller's signal, 404 (model not pulled)/400 → non-retryable, 5xx/429/connection refused → retryable, upstream error text bounded to 200 chars. The Gemini stub applies to the Gemini provider only; Ollama is never stubbed (local, free), so `embedDocument` works with it. Stage metrics have no provider label (span attributes `rag.embed.provider`/`rag.embed.model` do).
 - Clients are lazy, so importing a RAG module (tests, unrelated scripts) doesn't need config. Scripts load `.env` via `node --env-file-if-exists=.env`.
 
 ### Cancellation and deadlines
@@ -135,6 +136,42 @@ Indexing (scripts only): document → chunking → embedDocument → QdrantDocum
 - `operation` exists so the cost of reviews is visible apart from RAG answers. All series pre-created at 0 (project rule).
 - Logs: pino child `component: "gemini-generation"`; attempt/status/SDK message/retry delay only — **never prompts, retrieved bodies or movie data**.
 
+## Retrieval eval (P7.3, 2026-12-02)
+
+Offline, local, no Gemini / Qdrant / PG / Redis: chunk a frozen corpus → embed with Ollama (`nomic-embed-text`) → exact cosine top-k in memory → metrics → report.
+
+| File | Role |
+|---|---|
+| `src/modules/rag/chunking/chunker.ts` | `chunkMarkdown(text, { targetChars, overlapChars })`: sections at ATX headings (not inside code fences, hard boundaries) → recursive split paragraphs → lines → sentences → words → hard cut → greedy packing; overlap = whole trailing pieces of the previous chunk of the same section; every chunk has `start`/`end` with `content === text.slice(start, end)` and its section `heading` |
+| `src/modules/rag/eval/retrieval-eval.ts` | Golden-set Zod schema, `resolveGoldenSet` (evidence quote → offsets), `isRelevant`, `cosineSimilarity`, `rankChunks`, `evaluateQuestion`, `rankingMetrics` (hit@k, recall@k, MRR), `sweepMinScore`, `chunkStats` |
+| `scripts/rag-eval.ts` | CLI `--target` (800) `--overlap` (120) `--heading-prefix` `--label` `--check`; embeddings cached in `.cache/rag-eval/<model>/<sha256(model, kind, text)>.json` (gitignored); report `docs/eval/runs/<ts>-<label>.{json,md}` with model, chunking, corpus + golden-set sha256, git sha/dirty, per-question top 5 |
+| `eval/corpus/*.md` | Frozen snapshot of `docs/progress/{messaging,observability,postgres,rag,tracing}.md` + `docs/perf/baseline.md` at `92b5803` (~165 KB); `documentId` = file name |
+| `eval/golden-set.json` | 47 answerable (20 `lexical`, 27 `paraphrase`) + 10 negatives (out-of-corpus topics) |
+
+Decisions (why):
+- **Labels are evidence quotes, not chunk ids**: a verbatim substring of a corpus document; resolved to offsets at run time. The same golden set works for any chunk size/overlap. Fail-fast if a quote is missing or occurs twice (corpus edited → broken label, never a silently lower recall); `--check` also fails if no chunk can be relevant to a quote.
+- **Relevant chunk** = overlap ≥ half of the quote, or ≥ half of a chunk shorter than the quote (one shared character at an overlap edge doesn't count). Bias: large chunks satisfy "half of the quote" more easily.
+- **Exact cosine in memory, not Qdrant**: deterministic, no writes, no re-index per configuration. Not measured: HNSW approximation (hypothesis: irrelevant at ~300 points).
+- **Mirrors the API**: context = top 5 (`DEFAULT_LIMIT` = `DEFAULT_MAX_CHUNKS` = 5) with `score ≥ minScore`; sweep 0 … 0.9 step 0.05; counts, not rates (one question ≈ 2 pp).
+- Sizes in characters (`// LAB:` no nomic tokenizer in Node). Eval embed timeout 60 s (cold model load), the API keeps its 10 s.
+- Corpus = the repo's own docs (owner, 2026-12-02): real technical text, no licensing question; frozen so labels don't drift with the docs.
+
+Results (owner runs 2026-12-02, reports in `docs/eval/runs/2026-12-02T09-2*`; corpus `abe14c41bc85`, golden set `75cab4538d5a`):
+
+| Run | chunks (median chars) | hit@1 | hit@5 | hit@10 | MRR@10 | paraphrase hit@5 |
+|---|---|---|---|---|---|---|
+| `t800-o120` | 301 (623) | 46.8% | **72.3%** | **80.9%** | **0.562** | 66.7% |
+| `t800-o120-h` (heading prefix) | 301 (623) | 44.7% | 72.3% | 76.6% | 0.551 | 66.7% |
+| `t1600-o200` | 174 (1016) | 38.3% | 61.7% | 76.6% | 0.494 | 59.3% |
+| `t400-o0` | 550 (317) | 34.0% | 57.4% | 68.1% | 0.444 | 40.7% |
+
+- Best: 800 / 120. Small chunks hurt paraphrases most; the heading prefix gives nothing.
+- **nomic cosine scales overlap**: top-1 of answerable 0.656–0.893, of negatives 0.567–0.736 → no threshold separates them. `t800-o120`: `minScore` ≤ 0.55 = same as 0 (all 10 negatives get context); **0.65** → 0/47 answerable empty, 33/34 hits kept, 7/10 negatives still with context; 0.70 → 3/10 negatives but 14/47 answerable empty. Candidate 0.65 = hypothesis (57 questions), not applied in code.
+- Missed in all four runs (no relevant chunk in top 10): `rag-partial-config`, `rag-client-disconnect`, `msg-version-changed`, `msg-broker-alarm`, `tr-baggage`, `tr-router-leak` — evidence mostly in markdown table rows / long paragraphs; cause (question wording vs. chunking/table embedding) not analysed yet.
+- Min chunk 10 chars in every run (likely heading-only sections) — not analysed.
+
+Verification: assistant — `npx tsc -p .` 0; unit 530/530 (39 files, excl. `src/routes`, `metrics-server.test.ts`; new `chunker.test.ts` 11, `retrieval-eval.test.ts` 12); `scripts/rag-eval.ts --check` for 400/0, 800/120, 1600/200 → all 47 quotes resolved and reachable; run without Ollama → `embed failed: fetch failed`, no report written. Owner — the four runs above. Not done: mutation checks; review of the golden set by the owner (questions written by the assistant after reading the corpus → lexical bias, also in "paraphrase").
+
 ## Bugs found and fixed
 
 - `8e0c876` (2026-11-16) — Qdrant query started even when cancelled during embedding, and a later Qdrant failure became an unhandled rejection (fatal in `server.ts`). Regression tests.
@@ -171,15 +208,16 @@ HTTP (supertest; need local port binding → run by the owner): `src/routes/rag.
 Numbering of the 2026-11-16 list is kept; resolved items are struck through.
 
 1. ~~No overall deadline~~ — **resolved (D1–D4)**: per-request deadline 5 s / 30 s; Qdrant client timeout 5 s (`QDRANT_TIMEOUT_MS`). Remaining: embedding has no timeout of its own (bounded by the caller's signal only — scripts have none); deadlines are unmeasured hypotheses.
-2. `minScore` default 0 → weak context still calls Gemini. Needs an eval set to pick a threshold.
-3. Chunks are very short (3 chunks ≈ 722 chars of context) — review chunking params.
+2. ◐ `minScore` default 0 → weak context still calls Gemini. Eval exists (P7.3): on nomic, 0 … 0.55 change nothing; candidate **0.65** (hypothesis, see "Retrieval eval"); default in code unchanged — needs owner approval.
+3. ◐ Chunks are very short (3 chunks ≈ 722 chars of context). Cause (2026-12-02): there was **no chunker** — `scripts/test-qdrant-upsert.ts` upserts hand-written one-sentence chunks; legacy `src/modules/ingestion/*.ts` are empty files. Chunker added (P7.3, best measured 800 / 120 chars); ingestion doesn't use it yet → P7.4.
 4. ~~No max length for `question`/`query`~~ — **resolved (D2/D3)**: 1000 chars, `limit` ≤ 20.
 5. ◐ **Prompt injection via delimiters — structural part resolved (D6):** `</context>`, `</movie>`, `</question>` in untrusted text are neutralized; header fields are single-line. Remaining (see "Prompt injection: threat model"): instructions inside data, Unicode look-alike tags, header-like lines inside chunk content.
 6. ~~Plain `Error` everywhere~~ — **resolved (D1)**: `RagInputError`, `RagUpstreamError{stage, retryable}`, HTTP mapping separate.
 7. One invalid Qdrant point fails the whole search (`validatePayload` throws → 502).
 8. Empty Gemini response is not retried (→ 502); 408 not in retryable statuses (deliberate, revisit if seen).
 9. ~~Clients load `.env` themselves; `QDRANT_URL!` unvalidated~~ — **resolved (D0)**. Side effect: RAG scripts that import generation now need `PG_*` again (logger → `env.ts`) and also load `metrics.ts` (`collectDefaultMetrics`); effect on script exit not checked.
-10. 768 / collection name duplicated across files (see CLAUDE.md).
+10. ~~768 / collection name duplicated across files~~ — **resolved (P7.2)**: `EMBEDDING_PROFILES` is the only source.
+19. `QdrantDocumentService.upsertDocuments` upserts every batch twice (same points, so idempotent but wasteful) and uses random point IDs → fix with deterministic IDs in P7.4.
 11. ~~`console.*` in generation; no RAG metrics~~ — **resolved (D3)**. `console.*` remains only in `qdrant-collection.service.ts` (scripts). Service logs have no `requestId` (no request context until P6).
 
 New (block D):
@@ -190,13 +228,15 @@ New (block D):
 15. Review allowed for any movie status (`draft`/`archived`) — no requirement given; open decision.
 16. Response casing is mixed across the API (movies snake_case, RAG/review camelCase) — pre-existing.
 17. No alerts or Grafana panels for `rag_*` yet; no SLO for RAG endpoints.
-18. `.env.example` should list the RAG variables (owner; the assistant can't read `.env*`).
+18. `.env.example` should list the RAG variables (owner; the assistant can't read or write `.env*` — permission settings). 2026-12-01: the assistant drafted the full file (all `src/config/*.ts` variables, placeholders only) in the session; the owner saves it. `.gitignore` line 3 ignores `.env.example` explicitly → replace with `!.env.example` to commit it (owner decision). 2026-12-02: `!.env.example` committed (`0c5bf60`); the owner copied the assistant's file to `.env.example`; **not committed** (the assistant can't read it to check it; owner commits).
+20. Six golden questions are missed by every chunking config (list in "Retrieval eval") — cause not analysed.
+21. Golden set written by the assistant after reading the corpus → likely lexical bias even in `paraphrase` questions; owner review pending.
 
 ## Not implemented
 
-- Retrieval quality evaluation (golden set, recall@k / MRR, `minScore`, chunking).
+- ◐ Retrieval quality evaluation — **eval done in P7.3 (2026-12-02)**, see "Retrieval eval"; open: choose and apply `minScore` + chunking defaults, analyse misses, eval against real Qdrant (optional).
 - Async review via RabbitMQ (P5): 202 + job, prefetch as rate limit, DLX on 503, persisted reviews.
 - Ingestion via queue with deterministic point IDs (P5).
 - Agent tool wrapper for `KnowledgeBaseSearchService` (P8).
 - Tests for `qdrant-document.service.ts` / `qdrant-collection.service.ts`; opt-in integration run against real Qdrant/Gemini (billable → approval).
-- Tracing spans per stage (P6).
+- ~~Tracing spans per stage (P6)~~ — **done in P7.1 (2026-12-01)**: `rag answer` → `rag knowledge-base search` → `rag embed` / `rag search`; `rag generate` → `rag generate attempt` (one per attempt, backoff between them, `rag.upstream.status`, `rag.retry_delay_ms`). Attributes: counts, stage, operation, outcome (`ok`/`error`/`cancelled` + `rag.abort_reason`; attempts also `timeout`/`retryable_error`), never query/prompt/chunk/answer text. Cancelled → status UNSET, no exception event (a deadline is still ERROR on the HTTP server span via 504). Code `src/modules/rag/rag-spans.ts`, test `rag-spans.test.ts`.

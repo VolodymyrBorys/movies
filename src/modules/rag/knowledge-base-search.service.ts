@@ -5,6 +5,7 @@ import type {
   KnowledgeBaseSearchResult,
 } from "./knowledge-base-search.types.ts";
 import { RagInputError } from "./rag.errors.ts";
+import { withRagSpan } from "./rag-spans.ts";
 import { qdrantSearchService } from "./vector-store/qdrant-search.service.ts";
 
 export class KnowledgeBaseSearchService {
@@ -18,21 +19,30 @@ export class KnowledgeBaseSearchService {
       throw new RagInputError("Search query cannot be empty");
     }
 
-    // 1. Retrieve relevant chunks from Qdrant (defaults + validation inside).
-    const searchResults = await qdrantSearchService.search(
-      query,
-      options.retrieval,
-      options.signal,
-    );
+    // Span (P7.1): counts only, never the query or chunk content.
+    return withRagSpan("rag knowledge-base search", {}, options.signal, async (span) => {
+      // 1. Retrieve relevant chunks from Qdrant (defaults + validation inside).
+      const searchResults = await qdrantSearchService.search(
+        query,
+        options.retrieval,
+        options.signal,
+      );
 
-    // 2. Build context from retrieved chunks (defaults + validation inside).
-    const context = contextBuilderService.build(searchResults, options.context);
+      // 2. Build context from retrieved chunks (defaults + validation inside).
+      const context = contextBuilderService.build(searchResults, options.context);
 
-    // 3. Return prepared context and retrieval metadata.
-    return {
-      context,
-      retrievedChunks: searchResults.length,
-    };
+      span.setAttributes({
+        "rag.retrieved_chunks": searchResults.length,
+        "rag.included_chunks": context.includedChunks,
+        "rag.context_length": context.text.length,
+      });
+
+      // 3. Return prepared context and retrieval metadata.
+      return {
+        context,
+        retrievedChunks: searchResults.length,
+      };
+    });
   }
 }
 

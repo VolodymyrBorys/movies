@@ -10,6 +10,9 @@ let client: GoogleGenAI | undefined;
 export function getGeminiClient(): GoogleGenAI {
   if (client) return client;
   if (!ragConfig) throw new RagNotConfiguredError();
+  if (!ragConfig.gemini) {
+    throw new RagNotConfiguredError("Gemini is not configured: set GEMINI_API_KEY");
+  }
 
   client = new GoogleGenAI({ apiKey: ragConfig.gemini.apiKey });
   return client;

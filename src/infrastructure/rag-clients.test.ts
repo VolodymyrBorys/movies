@@ -16,6 +16,8 @@ const RAG_KEYS = [
   "QDRANT_URL",
   "QDRANT_API_KEY",
   "QDRANT_TIMEOUT_MS",
+  "EMBEDDING_PROVIDER",
+  "OLLAMA_URL",
 ] as const;
 
 const config = {
@@ -50,6 +52,21 @@ describe("RAG clients without config", () => {
     expect(() => getQdrantClient()).toThrow(RagNotConfiguredError);
     expect(GoogleGenAI).not.toHaveBeenCalled();
     expect(QdrantClient).not.toHaveBeenCalled();
+  });
+});
+
+describe("RAG clients with Ollama embeddings and no Gemini key (P7.2)", () => {
+  it("Qdrant works; Gemini fails on first use with RagNotConfiguredError", async () => {
+    // EMBEDDING_PROVIDER omitted: ollama is the default.
+    const { getGeminiClient, getQdrantClient, RagNotConfiguredError } = await loadClients({
+      QDRANT_URL: "http://localhost:6333",
+    });
+
+    expect(() => getGeminiClient()).toThrow(RagNotConfiguredError);
+    expect(() => getGeminiClient()).toThrow("GEMINI_API_KEY");
+    expect(GoogleGenAI).not.toHaveBeenCalled();
+    getQdrantClient();
+    expect(QdrantClient).toHaveBeenCalledTimes(1);
   });
 });
 

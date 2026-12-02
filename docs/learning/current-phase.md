@@ -2,7 +2,7 @@
 
 _Read at session start. Active phase only; when it is finished, move this section back into `docs/learning/phases.md` (in phase order) and put the next phase here. Previous phase P6 (tracing + logs, closed with open items 2026-12-01): `docs/learning/phases.md` → Phase 6 (list "Open at closure"), `docs/progress/tracing.md`._
 
-## Status (started 2026-12-01; no plan approved yet)
+## Status (started 2026-12-01; plan approved 2026-12-01)
 
 Already done before the phase became current (block D, 2026-11-22; details `docs/progress/rag.md`):
 
@@ -13,17 +13,32 @@ Already done before the phase became current (block D, 2026-11-22; details `docs
 
 Open (phase scope + `rag.md` → Known issues / Not implemented):
 
-- [ ] **Retrieval evaluation**: golden set → expected documents; recall@k, MRR; choose `minScore` (default 0, `rag.md` #2) and chunking params (chunks very short, #3); eval score tracked over time
+- [ ] ◐ **Retrieval evaluation**: golden set → expected documents; recall@k, MRR; choose `minScore` (default 0, `rag.md` #2) and chunking params (chunks very short, #3); eval score tracked over time — eval built and run (P7.3), choice not applied yet
 - [ ] **Ingestion via queue** (P5 infrastructure) with idempotent upserts (deterministic point IDs)
 - [ ] **Cost controls**: per-request token budget, rate limiting on billable endpoints (#14)
-- [ ] **RAG stage spans** (carried over from P6: no `withSpan` in `src/modules/rag`)
+- [x] **RAG stage spans** (carried over from P6) → P7.1 below
 - [ ] Alerts / Grafana panels / SLO for `rag_*` (#17)
 - [ ] Exercises: chunk size → re-index → re-run eval; Gemini 503 storm → behaviour and alerting; cancellation under load
 
-**Decisions needed before a plan** (owner):
+### Decisions (owner, 2026-12-01)
 
-1. **Embeddings for the eval.** All Gemini calls are stubbed (owner, 2026-11-23) and `embedDocument` refuses; a retrieval eval without real vectors measures nothing. Options: (a) bounded live `embedContent` calls (billable, cheaper than generation); (b) local embedding model only for the eval (new dependency, vectors differ from production); (c) embed the golden set and corpus once, cache vectors on disk, eval runs offline and reproducibly afterwards. Assistant recommendation: (c) on top of a single approved (a) run.
-2. **Order of work.** Assistant proposal: RAG stage spans first (no billable calls, reuses P6 tooling) → retrieval eval (after decision 1) → ingestion via queue → cost controls.
+1. **No Gemini calls in P7** (billable or 503). Everything is done locally; if that had been impossible, the phase would have moved to P8.
+2. **Embeddings: Ollama + `nomic-embed-text`** (native install on the host, HTTP API `:11434`, no npm dependency). Gemini is **kept**: a provider switch selects which one is used (P7.2). Gemini stays stubbed by default (`gemini-stub.ts`).
+3. **Order:** P7.1 → P7.2 → P7.3 → P7.5 → P7.6 → P7.4.
+4. **Answer quality** (faithfulness, LLM-judge) needs an LLM → P8 evals.
+
+Constraint: thresholds (`minScore`) chosen on `nomic` don't transfer to Gemini vectors (different cosine scales); each embedding model gets its own collection — vectors of two models never share one.
+
+### Plan
+
+- [x] **P7.1 RAG stage spans** (2026-12-01; unit tests + span probe green; HTTP route tests and a live trace in Tempo: owner). Code: `src/modules/rag/rag-spans.ts` (`withRagSpan`, `markRagSpanFailure`), `timeStage`, `gemini-generate.ts` (attempt spans), `rag-service.ts`, `knowledge-base-search.service.ts`; test `rag-spans.test.ts`. With the Gemini stub there is no `rag generate` span (the stub returns before `generateWithRetries`); `rag answer` carries `rag.model=stub`. Span per stage in `timeStage` (`rag embed`/`rag search`/`rag generate`), per generation attempt (`rag generate attempt`), pipeline spans `rag answer` / `rag knowledge-base search`. Attributes: counts, stage, outcome, attempt, upstream status — never query, prompt, chunk text. Cancelled = status UNSET (not ERROR). Verify: unit tests with `installTestTracing()`, `scripts/probe-span-safety.ts`.
+- [x] **P7.2 Embedding provider switch** (2026-12-01; unit tests green; owner 2026-12-02: `scripts/test-embed.ts` → 768 dims, full `npm test` passed). Owner check: `nomic-embed-text` → 768 dims. Implemented: `src/modules/rag/embedding/{embedding-provider,gemini-embedding.provider,ollama-embedding.provider}.ts`; `EmbeddingService` picks the provider from `EMBEDDING_PROVIDER` (default `ollama`, owner; no RAG config → Gemini stub); owner: `technical_documents_nomic` created in Qdrant, `.env` switched; profiles (model/dims/collection) in one place (`EMBEDDING_PROFILES`); search/upsert/collection setup use `embeddingService.profile`; `GEMINI_API_KEY` required only for `EMBEDDING_PROVIDER=gemini`; Ollama: own 10 s timeout, `truncate: false`, 404/400 non-retryable, 5xx/connection retryable. Original scope: `EmbeddingProvider` interface, implementations `gemini` (current, stubbed by default) and `ollama` (`/api/embed`, `nomic-embed-text`, task prefixes `search_query:`/`search_document:` ↔ `taskType`); config `EMBEDDING_PROVIDER` + `OLLAMA_URL`; collection per model; same timeouts/abort/typed errors as Gemini. Gemini real calls still only via `{ geminiStub: false }` in code. Verify: unit tests (mocked HTTP), owner live run. Check at implementation: `nomic-embed-text` dimension (expected 768) and prefixes.
+- [ ] ◐ **P7.3 Retrieval eval** (2026-12-02, `0c5bf60`). Done: chunker (`src/modules/rag/chunking/`), eval core (`src/modules/rag/eval/`), `scripts/rag-eval.ts`, frozen corpus `eval/corpus/` (repo docs at `92b5803`, owner choice) + `eval/golden-set.json` (47 + 10 negatives, labels = evidence quotes); owner runs 400/0, 800/120, 800/120 + heading prefix, 1600/200 → best 800/120 (hit@5 72.3%, MRR 0.562); `minScore` candidate 0.65 (hypothesis). Results/decisions: `rag.md` → Retrieval eval. Open: (a) analyse the 6 questions missed by every config + 10-char chunks; (b) owner reviews/rewrites golden questions (assistant-written → lexical bias); (c) decide `minScore` + chunking defaults → apply in code (approval), close `rag.md` #2/#3. Original scope: Golden set (corpus + ~30–50 questions → expected `documentId`/chunks) in the repo; `scripts/rag-eval.ts`: (a) embed with an on-disk cache keyed by model + text hash (owner, needs Ollama), (b) offline scoring (in-memory cosine) → recall@k, MRR, empty-context rate per `minScore`; reports in `docs/eval/runs/`. Exercise: chunk size → re-index → re-run → choose `minScore` + chunking (`rag.md` #2, #3).
+- [ ] **P7.5 Cost controls.** Redis token bucket (own Lua script) on `POST /v1/rag/answer` and review POST → 429 + `Retry-After`; per-request token budget (estimate before the call, `// LAB:` chars/4) + `maxOutputTokens` cap.
+- [ ] **P7.6 Faults, alerts, SLO.** Fault-injecting fake generator for answers (latency, 503 probability/storm); `rag_*` alert rules + promtool tests, Grafana panels, SLO; exercises 503 storm and cancellation under load (k6, owner).
+- [ ] **P7.4 Ingestion via queue** (likely a migration → schema proposal first). `document.ingest.requested` via `message_outbox` → worker → chunk → embed → upsert with deterministic point IDs (uuid v5 of `documentId:chunkIndex`).
+
+**Next task:** P7.3 finish — analyse the misses (`perQuestion` in `docs/eval/runs/*-t800-o120.json`), then propose `minScore` + chunking defaults (owner approval) → P7.5 cost controls.
 
 ## Phase plan (moved verbatim from `docs/learning/phases.md`, 2026-12-01)
 
