@@ -54,6 +54,18 @@ done
 - `sleep 90` > list TTL (60 s + jitter): the previous run's keys expire, so repeating the same rate is cold again without `FLUSHDB`.
 - Valid only if cache hits stay ~0 during the window (query below).
 
+### P7.5 rate limit (proof, not a baseline)
+
+`POST /v1/rag/answer` above the limit from one client; the scenario computes the expected number of allowed requests from the token-bucket formula and fails if the count is off (details and preconditions in the header of `load/k6/rate-limit.ts`: RAG configured, Gemini stub, no answer POST for ≥ 60 s before a run, k6 `-e` limits = the API's env).
+```
+npm run k6:ratelimit -- -e RATE=5 -e DURATION=2m -e RUN_LABEL=ip
+# global bucket binds: API with RATE_LIMIT_RAG_ANSWER_PER_IP_PER_MIN=600, then (after ≥ 60 s)
+npm run k6:ratelimit -- -e RATE=5 -e DURATION=2m -e PER_IP_PER_MIN=600 -e RUN_LABEL=global
+```
+Pass: `rl_allowed` within the printed range (defaults: 30 ± 4 of 600; global run: 180 ± 11), all others 429 with `Retry-After`, `http_req_failed` 0 (200/429 are expected), p99 of 429s < 50 ms, dropped 0. Server side over the run window: `increase(rate_limit_decisions_total{route="rag_answer"}[…])` by `outcome` matches k6 (`limited_client` in the first run, `limited_global` in the second), `error` 0.
+
+Results (owner, 2026-12-02): `ip` → **pass**: 29 allowed (30 ± 4), 571 × 429, p99 of 429s 12.3 ms, failed 0, dropped 0 (`runs/2026-12-02T18-44-45-440Z-rate-limit-ip.json`). `global` → **fail** on `rl_allowed`: 28 allowed instead of 180 ± 11 (`runs/…18-47-32-922Z-rate-limit-global.json`); everything else green (p99 of 429s 11.1 ms). Diagnosis (assistant, from the numbers; Prometheus not checked): the API still ran with the per-IP default 10 (28 ≈ 8 + 120 s × 10/60 — the bucket held ~8 tokens because the run started 47 s after the previous one, < 60 s). Not a limiter defect. Scenario hardened: every response's `RateLimit-Limit` must equal `PER_IP_PER_MIN`. Re-run `global` (owner, API restarted as `RATE_LIMIT_RAG_ANSWER_PER_IP_PER_MIN=600 npm run dev:otel`) → **pass**: 180 allowed (180 ± 11), 421 × 429, p99 of 429s 7.7 ms, failed 0, checks 100% (incl. `RateLimit-Limit` = 600), dropped 0 (`runs/2026-12-02T18-58-20-639Z-rate-limit-global.json`). Prometheus `rate_limit_decisions_total` not compared.
+
 ### Repeatability
 
 Each rate near the knee: 3 runs (`RUN_LABEL=r400-1`, `-2`, `-3`). Agreed variance (hypothesis, revisit after the first runs): p95 within ±10% across runs.
