@@ -38,7 +38,7 @@ General engineering, security and workflow rules live in `~/.claude/CLAUDE.md`; 
 
 ## Redis
 
-- Cache only; PostgreSQL is the source of truth.
+- Cache, plus the rate limiter of the billable endpoints (P7.5, `src/infrastructure/rate-limiter.ts`); PostgreSQL is the source of truth. The limiter is fail-closed (503 `RATE_LIMIT_UNAVAILABLE` when Redis fails) on `POST /v1/rag/answer` and the review POST only; cache paths and readiness still tolerate Redis being down.
 - List cache uses a version key `movies:list:version`; understand it before changing invalidation.
 - Preserve command timeout and reconnect-with-jitter settings.
 - Don't turn cache failures into silently successful stale responses.
