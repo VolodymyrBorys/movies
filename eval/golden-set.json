@@ -27,7 +27,7 @@
     },
     {
       "id": "rag-client-disconnect",
-      "question": "What gets recorded when the caller hangs up before the answer is ready?",
+      "question": "Which status code is logged for a question request whose caller gives up and closes the connection before the answer is ready?",
       "style": "paraphrase",
       "relevant": [
         { "documentId": "rag", "evidence": "| signal: client disconnected | 499 | `CLIENT_CLOSED_REQUEST`" }
@@ -333,7 +333,7 @@
     {
       "id": "tr-baggage",
       "question": "Why does the stored trace context keep only traceparent and tracestate?",
-      "style": "lexical",
+      "style": "paraphrase",
       "relevant": [
         { "documentId": "tracing", "evidence": "without the whitelist, client-supplied `baggage` (up to ~8 KB, possibly PII) would be stored in `message_outbox`" }
       ]
@@ -348,7 +348,7 @@
     },
     {
       "id": "tr-router-leak",
-      "question": "How did a request body containing a password end up in tracing data, and how was that stopped?",
+      "question": "How did the body of a malformed JSON request end up in tracing data, and how was that stopped?",
       "style": "paraphrase",
       "relevant": [
         { "documentId": "tracing", "evidence": "fixed with `instrumentation-router` `enabled: false`" }

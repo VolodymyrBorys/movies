@@ -5,10 +5,14 @@
 //   node --env-file-if-exists=.env scripts/rag-eval.ts --target 800 --overlap 120
 //   node scripts/rag-eval.ts --check            # labels + chunk stats only, no embeddings
 // Options:
-//   --target <chars>    max chunk length (default 800)
-//   --overlap <chars>   overlap between chunks of one section (default 120)
+//   --target <chars>    max chunk length (default: DEFAULT_CHUNKING, 800)
+//   --overlap <chars>   overlap between chunks of one section (default: DEFAULT_CHUNKING, 120)
+//   --min-chars <chars> merge sections / extend section tails shorter than this
+//                       (default: DEFAULT_CHUNKING, 100; 0 = off)
+//   --table-rows <n>    table-aware chunking: max table rows per chunk (default 0 = off); a
+//                       table chunk is embedded as "<heading>\n\n<table header>\n<rows>"
 //   --heading-prefix    embed "<section heading>\n\n<chunk>" instead of the chunk alone
-//   --label <text>      report name suffix (default t<target>-o<overlap>[-h])
+//   --label <text>      report name suffix (default t<target>-o<overlap>[-m<min>][-r<rows>][-h])
 //   --check             validate the golden set against the chunked corpus and exit
 //
 // Side effects: reads eval/, writes .cache/rag-eval/ (gitignored) and docs/eval/runs/.
@@ -20,7 +24,7 @@ import { mkdir, readdir, readFile, writeFile } from "node:fs/promises";
 import path from "node:path";
 import { parseArgs } from "node:util";
 import { ragConfig } from "../src/config/rag.ts";
-import { chunkMarkdown } from "../src/modules/rag/chunking/chunker.ts";
+import { chunkMarkdown, DEFAULT_CHUNKING } from "../src/modules/rag/chunking/chunker.ts";
 import { EmbeddingService } from "../src/modules/rag/embedding/embedding.service.ts";
 import { OllamaEmbeddingProvider } from "../src/modules/rag/embedding/ollama-embedding.provider.ts";
 import {
@@ -53,6 +57,8 @@ const EVAL_EMBED_TIMEOUT_MS = 60_000;
 interface Args {
   target: number;
   overlap: number;
+  minChars: number;
+  tableRows: number;
   headingPrefix: boolean;
   label: string;
   check: boolean;
@@ -61,8 +67,10 @@ interface Args {
 function parseCli(): Args {
   const { values } = parseArgs({
     options: {
-      target: { type: "string", default: "800" },
-      overlap: { type: "string", default: "120" },
+      target: { type: "string", default: String(DEFAULT_CHUNKING.targetChars) },
+      overlap: { type: "string", default: String(DEFAULT_CHUNKING.overlapChars) },
+      "min-chars": { type: "string", default: String(DEFAULT_CHUNKING.minChars) },
+      "table-rows": { type: "string", default: "0" },
       "heading-prefix": { type: "boolean", default: false },
       label: { type: "string" },
       check: { type: "boolean", default: false },
@@ -71,13 +79,16 @@ function parseCli(): Args {
   });
   const target = Number(values.target);
   const overlap = Number(values.overlap);
+  const minChars = Number(values["min-chars"]);
+  const tableRows = Number(values["table-rows"]);
   const headingPrefix = values["heading-prefix"];
   const label =
-    values.label ?? `t${target}-o${overlap}${headingPrefix ? "-h" : ""}`;
+    values.label ??
+    `t${target}-o${overlap}${minChars > 0 ? `-m${minChars}` : ""}${tableRows > 0 ? `-r${tableRows}` : ""}${headingPrefix ? "-h" : ""}`;
   if (!/^[a-z0-9-]+$/i.test(label)) {
     throw new Error("--label: letters, digits and '-' only");
   }
-  return { target, overlap, headingPrefix, label, check: values.check };
+  return { target, overlap, minChars, tableRows, headingPrefix, label, check: values.check };
 }
 
 const sha256 = (data: string): string =>
@@ -111,16 +122,22 @@ function chunkCorpus(corpus: ReadonlyMap<string, string>, args: Args): ChunkWith
     for (const chunk of chunkMarkdown(text, {
       targetChars: args.target,
       overlapChars: args.overlap,
+      minChars: args.minChars,
+      tableRows: args.tableRows,
     })) {
       const prefixed =
-        args.headingPrefix && chunk.heading !== null && !chunk.content.startsWith("#");
+        (args.headingPrefix || chunk.tableHeader !== undefined) &&
+        chunk.heading !== null &&
+        !chunk.content.startsWith("#");
+      const body =
+        chunk.tableHeader === undefined ? chunk.content : `${chunk.tableHeader}\n${chunk.content}`;
       all.push({
         documentId,
         chunkIndex: chunk.chunkIndex,
         start: chunk.start,
         end: chunk.end,
         content: chunk.content,
-        embedText: prefixed ? `${chunk.heading}\n\n${chunk.content}` : chunk.content,
+        embedText: prefixed ? `${chunk.heading}\n\n${body}` : body,
       });
     }
   }
@@ -191,7 +208,7 @@ function markdownReport(report: Report): string {
   lines.push(
     `# Retrieval eval ${report.label} — ${report.createdAt}`,
     "",
-    `Model \`${report.embedding.model}\` (${report.embedding.dimensions} dims) · chunking target ${report.chunking.targetChars} / overlap ${report.chunking.overlapChars}${report.chunking.headingPrefix ? " / heading prefix" : ""} · git \`${report.git.sha}\`${report.git.dirty ? " (dirty)" : ""}`,
+    `Model \`${report.embedding.model}\` (${report.embedding.dimensions} dims) · chunking target ${report.chunking.targetChars} / overlap ${report.chunking.overlapChars}${report.chunking.minChars > 0 ? ` / min ${report.chunking.minChars}` : ""}${report.chunking.tableRows > 0 ? ` / table rows ${report.chunking.tableRows}` : ""}${report.chunking.headingPrefix ? " / heading prefix" : ""} · git \`${report.git.sha}\`${report.git.dirty ? " (dirty)" : ""}`,
     `Corpus ${report.corpus.documents} docs, sha256 \`${report.corpus.sha256.slice(0, 12)}\` · golden set ${report.goldenSet.answerable} answerable + ${report.goldenSet.negatives} negatives, sha256 \`${report.goldenSet.sha256.slice(0, 12)}\``,
     `Chunks ${report.chunkStats.count}: min ${report.chunkStats.minChars} / median ${report.chunkStats.medianChars} / mean ${report.chunkStats.meanChars} / max ${report.chunkStats.maxChars} chars`,
     "",
@@ -234,7 +251,13 @@ interface Report {
   label: string;
   git: { sha: string; dirty: boolean };
   embedding: { provider: string; model: string; dimensions: number };
-  chunking: { targetChars: number; overlapChars: number; headingPrefix: boolean };
+  chunking: {
+    targetChars: number;
+    overlapChars: number;
+    minChars: number;
+    tableRows: number;
+    headingPrefix: boolean;
+  };
   corpus: { documents: number; sha256: string };
   goldenSet: { sha256: string; answerable: number; negatives: number };
   chunkStats: ReturnType<typeof chunkStats>;
@@ -312,7 +335,13 @@ async function main(): Promise<void> {
     label: args.label,
     git: gitRevision(),
     embedding: { provider: profile.provider, model: profile.model, dimensions: profile.dimensions },
-    chunking: { targetChars: args.target, overlapChars: args.overlap, headingPrefix: args.headingPrefix },
+    chunking: {
+      targetChars: args.target,
+      overlapChars: args.overlap,
+      minChars: args.minChars,
+      tableRows: args.tableRows,
+      headingPrefix: args.headingPrefix,
+    },
     corpus: { documents: corpus.size, sha256: corpusHash(corpus) },
     goldenSet: {
       sha256: sha256(goldenRaw),

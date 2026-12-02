@@ -15,6 +15,12 @@ export interface EmbeddingProfile {
   readonly dimensions: number;
   /** Qdrant collection holding this model's vectors. */
   readonly collection: string;
+  /**
+   * Default context `minScore` (cosine) for this model's vectors; a caller's
+   * `context.minScore` overrides it. Chosen by the retrieval eval (P7.3,
+   * `docs/progress/rag.md` → Retrieval eval); 0 = not tuned (no filtering).
+   */
+  readonly minScore: number;
 }
 
 // The only place for model names, dimensions and collection names (was duplicated in
@@ -26,12 +32,19 @@ export const EMBEDDING_PROFILES: Readonly<Record<EmbeddingProviderName, Embeddin
       model: "gemini-embedding-001",
       dimensions: 768,
       collection: "technical_documents",
+      // Not measured: no live Gemini runs (owner, 2026-11-22); nomic's 0.65 doesn't transfer.
+      minScore: 0,
     }),
     ollama: Object.freeze({
       provider: "ollama",
       model: "nomic-embed-text",
       dimensions: 768,
       collection: "technical_documents_nomic",
+      // P7.3 eval (2026-12-02, 800/120, 57 questions): 0.65 keeps 33 of 34 top-5 hits, no
+      // answerable question gets an empty context, but 7 of 10 negatives still get context
+      // (scores of answerable and negative questions overlap). LAB: a hypothesis on a small
+      // golden set — production would re-check it on real queries.
+      minScore: 0.65,
     }),
   });
 

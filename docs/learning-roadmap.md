@@ -3,7 +3,7 @@
 _Created: 2026-11-16 · Restructured: 2026-11-23 (index only; full pre-restructure copy: `docs/sessions/archive/learning-roadmap-2026-11-23.md`)._
 _Code is the source of truth. Phase plans are **plans**, not a description of what exists._
 
-**Current phase: P7 (RAG in production; started 2026-12-01, plan approved 2026-12-01: local only, no Gemini calls, Ollama embeddings; P7.1–P7.2 done) — details in `docs/learning/current-phase.md`.** Order decided by the owner (2026-11-19): **C** (P3 CRUD + optimistic concurrency, done early) → **D** (P7 RAG endpoints + sync review, done) → **B** (P2 k6 baseline, partly done, rest deferred) → **P5** (done 2026-11-27) → **P6** (owner, 2026-11-27; closed with open items 2026-12-01) → **P7** (owner, 2026-12-01). **No live Gemini runs** (owner, 2026-11-22): Gemini-dependent behavior is verified with mocks only.
+**Current phase: P7 (RAG in production; started 2026-12-01, plan approved 2026-12-01: local only, no Gemini calls, Ollama embeddings; P7.1–P7.3 done) — details in `docs/learning/current-phase.md`.** Order decided by the owner (2026-11-19): **C** (P3 CRUD + optimistic concurrency, done early) → **D** (P7 RAG endpoints + sync review, done) → **B** (P2 k6 baseline, partly done, rest deferred) → **P5** (done 2026-11-27) → **P6** (owner, 2026-11-27; closed with open items 2026-12-01) → **P7** (owner, 2026-12-01). **No live Gemini runs** (owner, 2026-11-22): Gemini-dependent behavior is verified with mocks only.
 
 ## Where things live
 
@@ -41,7 +41,7 @@ Order and scope unchanged; details in `docs/learning/phases.md` (P7: `docs/learn
 | P4 Redis | ⏳ | — |
 | P5 RabbitMQ and workers | ✅ done 2026-11-27 (PR #1): outbox relay, review consumer, retry/DLQ, metrics/alerts/dashboard, graceful shutdown; `docs/progress/messaging.md` | ⏸ live drills (P5.4 live run, 5.5f, P5.6 SIGTERM) and P5.7 exercises not run; P5.4b reconciliation proposed |
 | P6 Tracing and centralized logging | ◐ **closed with open items 2026-12-01** (owner): one trace API → outbox → broker → worker (6.0–6.2), `trace_id` in pino (6.3), span safety + probe (6.4), `npm run verify:trace` (6.5a), logs in local ES correlated by `trace_id` (6B.0–6B.1), ILM `movies-logs` + collector dataset/de-dup (6B.2 steps 0–3); `docs/progress/tracing.md` | **risk: collector config `c806dce` not validated** (invalid OTTL would stop traces too); 6B.2 step 4 live check, 6B.3 Kibana views, 6B.4 drill + runbook, overhead numbers (6.5b), optional 6.5c/6B.5 — list in `phases.md` → Phase 6 "Open at closure" |
-| **P7 RAG in production** | ◐ **current** (2026-12-01): D0–D6 done earlier (endpoints, errors, deadlines, metrics, delimiters); P7.1 RAG spans, P7.2 embedding provider switch (Ollama default) | P7.3 retrieval eval → P7.5 cost controls → P7.6 faults/alerts/SLO → P7.4 ingestion via queue; answer-quality eval → P8 |
+| **P7 RAG in production** | ◐ **current** (2026-12-01): D0–D6 done earlier (endpoints, errors, deadlines, metrics, delimiters); P7.1 RAG spans, P7.2 embedding provider switch (Ollama default), P7.3 retrieval eval (chunking + `minScore` defaults applied 2026-12-02) | P7.5 cost controls → P7.6 faults/alerts/SLO → P7.4 ingestion via queue; answer-quality eval → P8 |
 | P8 Agents / MCP / evals | ⏳ | — |
 | P9 Containers and Kubernetes | ⏳ | — |
 | P10 Gateway API / Envoy / TLS | ⏳ | — |
