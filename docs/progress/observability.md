@@ -53,11 +53,11 @@ After editing rules: `curl -X POST http://localhost:9090/-/reload`.
 docker run --rm -v "$PWD/observability/prometheus:/p:ro" --entrypoint promtool \
   prom/prometheus:v3.4.0 check config /p/prometheus.yml
 docker run --rm -v "$PWD/observability/prometheus:/p:ro" --entrypoint promtool \
-  prom/prometheus:v3.4.0 check rules /p/rules/movies.rules.yml
+  prom/prometheus:v3.4.0 check rules /p/rules/movies.rules.yml /p/rules/slo.rules.yml /p/rules/rag.rules.yml
 
 # Rule unit tests (synthetic series, no running stack needed)
 docker run --rm -v "$PWD/observability/prometheus:/p:ro" --entrypoint promtool \
-  prom/prometheus:v3.4.0 test rules /p/tests/movies.rules.test.yml /p/tests/slo.rules.test.yml
+  prom/prometheus:v3.4.0 test rules /p/tests/movies.rules.test.yml /p/tests/slo.rules.test.yml /p/tests/rag.rules.test.yml
 
 # Or with a local promtool (Homebrew), from observability/prometheus:
 #   promtool check rules rules/*.rules.yml && promtool test rules tests/*.test.yml
@@ -323,6 +323,33 @@ The worker hasn't refreshed the `message_outbox` gauges for over a minute, so `M
 The relay gave up on rows after 20 attempts (state from PostgreSQL; survives restarts). For `review.requested` the job stays `queued` forever (review finding 1).
 1. `SELECT id, routing_key, attempts, last_error, dead_lettered_at FROM message_outbox WHERE dead_lettered_at IS NOT NULL AND published_at IS NULL ORDER BY dead_lettered_at DESC LIMIT 20;`
 2. Fix the cause (`last_error`, usually `unroutable`), then re-queue (SQL in `docs/progress/messaging.md` → P5.4 → Verification; safe: the consumer is idempotent).
+
+### RagGenerationFailing
+
+More than 10% of generations (per `job`, `operation`) fail **after** retries: `answer` → users get 503/502; `review` → jobs retry via TTL queues, then DLQ. Rules: `observability/prometheus/rules/rag.rules.yml` (P7.6).
+1. Which `operation`/`job`? `sum by (job, operation, outcome) (rate(rag_stage_duration_seconds_count{stage="generate"}[5m]))`.
+2. Attempt outcomes: `retryable_error` (429/5xx, network) vs `timeout` (60 s per attempt) vs `error` (4xx, empty response) — `sum by (outcome) (rate(rag_generation_attempts_total[5m]))`. Logs: `component=gemini-generation` (status + SDK message only).
+3. Fault exercise running? `RAG_ANSWER_GENERATOR=fault` in the API env → expected; real Gemini is never called in this lab (stub by default).
+4. Upstream outage: nothing to fix locally; answers fail fast after 3 attempts (≈ 3 s backoff). Reviews: check `ReviewQueueBacklog` / DLQ.
+
+### RagUpstreamRetries
+
+More than 20% of generation attempts (cancelled excluded) hit retryable upstream errors for 10 min — retries may still hide it from users, but latency grows (backoff 1 s + 2 s) and every attempt may be billed.
+1. Same queries as `RagGenerationFailing` steps 1–2; compare with the provider's status.
+2. 429 share high → quota: lower `RATE_LIMIT_*_GLOBAL_PER_MIN` so the limiter rejects before the provider does.
+
+### RateLimitGlobalExhausted
+
+The global bucket of a billable route (`rag_answer`, `movie_review`) rejects requests for 10+ min: clients within their own per-IP limit get 429.
+1. Demand or abuse? `sum by (route, outcome) (rate(rate_limit_decisions_total[5m]))`: many `limited_client` too → a few heavy IPs; only `limited_global` → many sources (or one source over many IPs — no auth in this lab, see P7.5 LAB notes).
+2. Budget decision, not a fix: raise `RATE_LIMIT_<ROUTE>_GLOBAL_PER_MIN` only if the spend is acceptable; restart the API (env at start, `node --env-file` does not override set variables).
+
+### RateLimiterUnavailable
+
+Limiter calls to Redis fail; the two billable routes answer 503 `RATE_LIMIT_UNAVAILABLE` (fail-closed, owner decision P7.5). Cache paths and readiness are unaffected.
+1. `RedisDown` / `CacheErrors` firing too? → Redis outage, see `RedisDown`.
+2. Only this alert: script problem → API logs (`RATE_LIMIT_UNAVAILABLE`, `err` cause: `NOSCRIPT` loop, `RateLimiterError: unexpected reply`, command timeout 1 s).
+3. Recovery is automatic when Redis answers again (client reconnects with jitter; the script reloads on `NOSCRIPT`).
 
 ---
 

@@ -1,0 +1,76 @@
+# Alert rules for RAG generation and the rate limiter of billable endpoints (P7.6).
+# Runbooks: docs/progress/observability.md. Tests: ../tests/rag.rules.test.yml.
+#
+# Both processes expose every series (the other's at 0): rules group by `job` and guard on
+# real traffic, so the zero copies never alert (0/0 = NaN → no alert).
+#
+# Generation metrics, as emitted by src/modules/rag/generation/gemini-generate.ts:
+#   rag_stage_duration_seconds_count{stage="generate", outcome=ok|error|cancelled}
+#     one per generation, AFTER retries — "error" = the caller got a failure.
+#   rag_generation_attempts_total{outcome=ok|retryable_error|error|timeout|cancelled}
+#     one per Gemini call; in a 503 storm EVERY attempt is retryable_error (the last one too).
+#
+# Thresholds are initial guesses (P7.6); the exercises (503 storm, cancellation) check them.
+
+groups:
+  - name: rag
+    rules:
+      - alert: RagGenerationFailing
+        # Cancelled generations are the caller's choice (deadline, disconnect), not failures.
+        expr: |
+          (
+            sum by (job, operation) (rate(rag_stage_duration_seconds_count{stage="generate", outcome="error"}[5m]))
+              /
+            sum by (job, operation) (rate(rag_stage_duration_seconds_count{stage="generate", outcome=~"ok|error"}[5m]))
+          ) > 0.1
+          and
+          sum by (job, operation) (rate(rag_stage_duration_seconds_count{stage="generate", outcome=~"ok|error"}[5m])) > 0.01
+        for: 5m
+        labels:
+          severity: critical
+        annotations:
+          summary: More than 10% of {{ $labels.operation }} generations fail after retries ({{ $labels.job }})
+          runbook_url: docs/progress/observability.md#raggenerationfailing
+
+      - alert: RagUpstreamRetries
+        # Upstream is flaky even if retries still hide it from users: warning, earlier signal.
+        expr: |
+          (
+            sum by (job, operation) (rate(rag_generation_attempts_total{outcome="retryable_error"}[5m]))
+              /
+            sum by (job, operation) (rate(rag_generation_attempts_total{outcome!="cancelled"}[5m]))
+          ) > 0.2
+          and
+          sum by (job, operation) (rate(rag_generation_attempts_total{outcome!="cancelled"}[5m])) > 0.01
+        for: 10m
+        labels:
+          severity: warning
+        annotations:
+          summary: More than 20% of {{ $labels.operation }} generation attempts hit retryable upstream errors ({{ $labels.job }})
+          runbook_url: docs/progress/observability.md#ragupstreamretries
+
+  - name: rate-limit
+    rules:
+      - alert: RateLimitGlobalExhausted
+        # The route's global budget is being hit continuously: clients that are within their
+        # own limit get 429. Either real demand outgrew the budget, or one source is spread
+        # over many IPs.
+        expr: |
+          sum by (route) (increase(rate_limit_decisions_total{job="movies-api", outcome="limited_global"}[5m])) > 0
+        for: 10m
+        labels:
+          severity: warning
+        annotations:
+          summary: Global rate limit of {{ $labels.route }} is being hit for 10+ minutes
+          runbook_url: docs/progress/observability.md#ratelimitglobalexhausted
+
+      - alert: RateLimiterUnavailable
+        # Fail-closed (owner decision P7.5): every limiter error is a 503 for a user.
+        expr: |
+          sum by (route) (increase(rate_limit_decisions_total{job="movies-api", outcome="error"}[5m])) > 0
+        for: 2m
+        labels:
+          severity: critical
+        annotations:
+          summary: Rate limiter unavailable on {{ $labels.route }} — requests get 503 (fail-closed)
+          runbook_url: docs/progress/observability.md#ratelimiterunavailable
