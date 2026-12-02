@@ -29,6 +29,10 @@ const { ragGenerationAttemptsTotal, ragStageDuration, ragTokensTotal } = await i
 );
 const { metricValue } = await import("../../../test/metric-value.ts");
 const { RagNotConfiguredError } = await import("../../../config/rag.ts");
+const { FaultGeminiClient, FAULT_MODEL, FAULT_ANSWER_TEXT } = await import(
+  "./fault-gemini.client.ts"
+);
+const { createGeminiGenerationService } = await import("./gemini-generation.service.ts");
 
 type SleepOptions = { signal?: AbortSignal } | undefined;
 type GenerateArgs = { model: string; contents: string; config: { abortSignal: AbortSignal } };
@@ -430,6 +434,64 @@ describe("GeminiGenerationService Gemini stub (default)", () => {
     await expect(
       new GeminiGenerationService().generate({ ...input, signal: controller.signal }),
     ).rejects.toThrow("deadline");
+    expect(generateContent).not.toHaveBeenCalled();
+  });
+});
+
+// P7.6: the fault client replaces only the SDK call; retries, metrics and the stub bypass
+// are the real code. Backoff and the fake latency share the mocked sleep (immediate).
+describe("GeminiGenerationService with the fault client (RAG_ANSWER_GENERATOR=fault)", () => {
+  const attempts = (outcome: string) =>
+    metricValue(ragGenerationAttemptsTotal, { operation: "answer", outcome });
+
+  beforeEach(() => {
+    generateContent.mockReset();
+    sleep.mockReset();
+    sleep.mockImplementation(async (_ms: number, _value: unknown, options: SleepOptions) => {
+      options?.signal?.throwIfAborted();
+    });
+    vi.spyOn(Math, "random").mockReturnValue(0);
+  });
+
+  it("answers through the real retry path with model 'fault', never the real client or stub", async () => {
+    const service = new GeminiGenerationService({
+      faultClient: new FaultGeminiClient({ latencyMs: 0, failureRate: 0 }),
+    });
+    const okBefore = await attempts("ok");
+    const promptTokensBefore = await metricValue(ragTokensTotal, { operation: "answer", type: "prompt" });
+
+    const result = await service.generate(input);
+
+    expect(result).toEqual({ answer: FAULT_ANSWER_TEXT, model: FAULT_MODEL });
+    expect(generateContent).not.toHaveBeenCalled();
+    expect((await attempts("ok")) - okBefore).toBe(1);
+    expect(
+      (await metricValue(ragTokensTotal, { operation: "answer", type: "prompt" })) - promptTokensBefore,
+    ).toBeGreaterThan(0);
+  });
+
+  it("a 503 storm: 3 retryable attempts with backoff, then a retryable generate error", async () => {
+    const service = new GeminiGenerationService({
+      faultClient: new FaultGeminiClient({ latencyMs: 0, failureRate: 1, random: () => 0 }),
+    });
+    const before = await attempts("retryable_error");
+
+    const error = await service.generate(input).catch((e: unknown) => e);
+
+    expect(error).toBeInstanceOf(RagUpstreamError);
+    expect(error).toMatchObject({ stage: "generate", retryable: true });
+    expect((await attempts("retryable_error")) - before).toBe(3);
+    // Backoff between attempts (1 s, 2 s) + the fake latency of each of the 3 attempts.
+    const backoffs = sleep.mock.calls.map(([ms]) => ms as number).filter((ms) => ms > 0);
+    expect(backoffs).toEqual([1_000, 2_000]);
+  });
+
+  it("factory: stub config keeps the stub, fault config uses the fault client", async () => {
+    const stub = createGeminiGenerationService({ kind: "stub" });
+    const fault = createGeminiGenerationService({ kind: "fault", latencyMs: 0, failureRate: 0 });
+
+    expect((await stub.generate(input)).model).toBe(GEMINI_STUB_MODEL);
+    expect((await fault.generate(input)).model).toBe(FAULT_MODEL);
     expect(generateContent).not.toHaveBeenCalled();
   });
 });

@@ -1,5 +1,9 @@
 import { setTimeout as sleep } from "node:timers/promises";
-import type { GenerateContentResponseUsageMetadata } from "@google/genai";
+import type {
+  GenerateContentParameters,
+  GenerateContentResponse,
+  GenerateContentResponseUsageMetadata,
+} from "@google/genai";
 import { context as otelContext, SpanStatusCode, trace, type Span } from "@opentelemetry/api";
 import { getGeminiClient } from "../../../infrastructure/gemini/gemini.client.ts";
 import { logger } from "../../../infrastructure/logger.ts";
@@ -30,6 +34,19 @@ const INITIAL_RETRY_DELAY_MS = 1_000;
 
 const RETRYABLE_STATUSES = new Set([429, 500, 502, 503, 504]);
 
+/**
+ * The part of the Gemini SDK client this module uses. `GoogleGenAI` satisfies it; the
+ * fault-injecting fake (P7.6, fault-gemini.client.ts) too — so retries, timeouts,
+ * cancellation, metrics and spans run unchanged against a fake upstream.
+ */
+export interface GenerateContentClient {
+  readonly models: {
+    generateContent(
+      params: GenerateContentParameters,
+    ): Promise<Pick<GenerateContentResponse, "text" | "usageMetadata">>;
+  };
+}
+
 export interface GeminiGenerateRequest {
   /** Metrics label: what the generation is for. */
   operation: RagGenerationOperation;
@@ -38,6 +55,8 @@ export interface GeminiGenerateRequest {
   temperature: number;
   maxOutputTokens: number;
   signal?: AbortSignal;
+  /** Default: the real client (getGeminiClient()). Never set from config to a real client. */
+  client?: GenerateContentClient;
 }
 
 export interface GeminiGenerateResult {
@@ -114,6 +133,7 @@ async function runAttempts({
   temperature,
   maxOutputTokens,
   signal: callerSignal,
+  client,
 }: GeminiGenerateRequest): Promise<GeminiGenerateResult> {
   // Retries are done here only: SDK @google/genai 3.x retries HTTP calls
   // solely when httpOptions.retryOptions is set, and our client doesn't set it.
@@ -157,7 +177,7 @@ async function runAttempts({
       const response = await otelContext.with(
         trace.setSpan(otelContext.active(), attemptSpan),
         () =>
-          getGeminiClient().models.generateContent({
+          (client ?? getGeminiClient()).models.generateContent({
             model: GENERATION_MODEL,
             contents: prompt,
             config: {
