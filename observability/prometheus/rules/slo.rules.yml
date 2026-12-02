@@ -1,11 +1,23 @@
-# SLOs for GET /v1/movies with multi-window, multi-burn-rate alerts
-# (Google SRE Workbook, ch. 5 "Alerting on SLOs").
+# SLOs for GET /v1/movies and POST /v1/rag/answer (P7.6) with multi-window, multi-burn-rate
+# alerts (Google SRE Workbook, ch. 5 "Alerting on SLOs").
 # Runbooks: docs/progress/observability.md#slos-and-burn-rate-alerts
 # Tests:    observability/prometheus/tests/slo.rules.test.yml
 #
 #   SLO                     SLI (good / total)                            target   window
 #   movies_list_availability  non-5xx responses / all responses             99.5%    30d
 #   movies_list_latency       requests <= 250 ms / all requests              99%      30d
+#   rag_answer_availability   non-5xx responses / all responses             99%      30d
+#   rag_answer_latency        non-429 requests <= 5 s / non-429 requests     95%      30d
+#
+# RAG answer (P7.6, owner decisions):
+# - Lower targets than the movies list: an answer depends on an external LLM (and on Ollama
+#   + Qdrant); generation alone may take seconds.
+# - 5 s = the largest HTTP histogram bucket (no bucket change, owner D3). With a real LLM
+#   5 s may be too tight → revisit (needs new buckets = a metric contract change).
+# - 429 (rate limited) is good for availability (deliberate rejection; RateLimitGlobalExhausted
+#   covers "too many rejected") and excluded from latency: a 429 is answered in ms before
+#   any work and would dilute slow answers. 503 from the limiter (fail-closed), from Gemini
+#   and 504 (deadline) are errors. Aborted requests (499) never reach HTTP metrics.
 #
 # - 4xx are client errors and count as good for availability.
 # - 250 ms (not 200) because 0.25 is a histogram bucket boundary: counting requests under
@@ -196,3 +208,182 @@ groups:
         annotations:
           summary: GET /v1/movies requests slower than 250 ms are consuming the latency error budget faster than it accrues (≥10% of 30d budget in 3d)
           runbook_url: docs/progress/observability.md#movieslistlatencybudgetburn
+
+  # --- POST /v1/rag/answer (P7.6) ---------------------------------------------------------
+  - name: slo-rag-answer-recording
+    rules:
+      # Availability error ratio = 5xx / all, with `or vector(0)`: 0 when no 5xx series exists,
+      # and 1 (not empty) when ONLY 5xx exist — e.g. the API started straight into a 503 storm
+      # and no successful answer was ever counted. `1 - good/total` (as used for the movies
+      # list above) is empty in that case, so a total outage would never alert. No traffic →
+      # x / empty → empty → no alert.
+      - record: slo:rag_answer_availability_errors:ratio_rate5m
+        expr: |
+          (
+            sum(rate(http_requests_total{job="movies-api", method="POST", route="/v1/rag/answer", status_code=~"5.."}[5m]))
+              or vector(0)
+          )
+            /
+          sum(rate(http_requests_total{job="movies-api", method="POST", route="/v1/rag/answer"}[5m]))
+      - record: slo:rag_answer_availability_errors:ratio_rate30m
+        expr: |
+          (
+            sum(rate(http_requests_total{job="movies-api", method="POST", route="/v1/rag/answer", status_code=~"5.."}[30m]))
+              or vector(0)
+          )
+            /
+          sum(rate(http_requests_total{job="movies-api", method="POST", route="/v1/rag/answer"}[30m]))
+      - record: slo:rag_answer_availability_errors:ratio_rate1h
+        expr: |
+          (
+            sum(rate(http_requests_total{job="movies-api", method="POST", route="/v1/rag/answer", status_code=~"5.."}[1h]))
+              or vector(0)
+          )
+            /
+          sum(rate(http_requests_total{job="movies-api", method="POST", route="/v1/rag/answer"}[1h]))
+      - record: slo:rag_answer_availability_errors:ratio_rate6h
+        expr: |
+          (
+            sum(rate(http_requests_total{job="movies-api", method="POST", route="/v1/rag/answer", status_code=~"5.."}[6h]))
+              or vector(0)
+          )
+            /
+          sum(rate(http_requests_total{job="movies-api", method="POST", route="/v1/rag/answer"}[6h]))
+      - record: slo:rag_answer_availability_errors:ratio_rate3d
+        expr: |
+          (
+            sum(rate(http_requests_total{job="movies-api", method="POST", route="/v1/rag/answer", status_code=~"5.."}[3d]))
+              or vector(0)
+          )
+            /
+          sum(rate(http_requests_total{job="movies-api", method="POST", route="/v1/rag/answer"}[3d]))
+
+      # Latency: non-429 requests <= 5 s / non-429 requests.
+      - record: slo:rag_answer_latency_errors:ratio_rate5m
+        expr: |
+          1 - (
+            sum(rate(http_request_duration_seconds_bucket{job="movies-api", method="POST", route="/v1/rag/answer", status_code!="429", le="5"}[5m]))
+              /
+            sum(rate(http_request_duration_seconds_count{job="movies-api", method="POST", route="/v1/rag/answer", status_code!="429"}[5m]))
+          )
+      - record: slo:rag_answer_latency_errors:ratio_rate30m
+        expr: |
+          1 - (
+            sum(rate(http_request_duration_seconds_bucket{job="movies-api", method="POST", route="/v1/rag/answer", status_code!="429", le="5"}[30m]))
+              /
+            sum(rate(http_request_duration_seconds_count{job="movies-api", method="POST", route="/v1/rag/answer", status_code!="429"}[30m]))
+          )
+      - record: slo:rag_answer_latency_errors:ratio_rate1h
+        expr: |
+          1 - (
+            sum(rate(http_request_duration_seconds_bucket{job="movies-api", method="POST", route="/v1/rag/answer", status_code!="429", le="5"}[1h]))
+              /
+            sum(rate(http_request_duration_seconds_count{job="movies-api", method="POST", route="/v1/rag/answer", status_code!="429"}[1h]))
+          )
+      - record: slo:rag_answer_latency_errors:ratio_rate6h
+        expr: |
+          1 - (
+            sum(rate(http_request_duration_seconds_bucket{job="movies-api", method="POST", route="/v1/rag/answer", status_code!="429", le="5"}[6h]))
+              /
+            sum(rate(http_request_duration_seconds_count{job="movies-api", method="POST", route="/v1/rag/answer", status_code!="429"}[6h]))
+          )
+      - record: slo:rag_answer_latency_errors:ratio_rate3d
+        expr: |
+          1 - (
+            sum(rate(http_request_duration_seconds_bucket{job="movies-api", method="POST", route="/v1/rag/answer", status_code!="429", le="5"}[3d]))
+              /
+            sum(rate(http_request_duration_seconds_count{job="movies-api", method="POST", route="/v1/rag/answer", status_code!="429"}[3d]))
+          )
+
+      # Minimum-traffic guard (all responses, 429 included: the guard asks "is anyone using
+      # it", not "how many got through").
+      - record: slo:rag_answer_requests:rate1h
+        expr: sum(rate(http_requests_total{job="movies-api", method="POST", route="/v1/rag/answer"}[1h]))
+      - record: slo:rag_answer_requests:rate6h
+        expr: sum(rate(http_requests_total{job="movies-api", method="POST", route="/v1/rag/answer"}[6h]))
+      - record: slo:rag_answer_requests:rate3d
+        expr: sum(rate(http_requests_total{job="movies-api", method="POST", route="/v1/rag/answer"}[3d]))
+
+  - name: slo-rag-answer-alerts
+    rules:
+      # Guards: >= 0.02 req/s for the fast windows (≥ 72 requests per 1h), >= 0.002 req/s for
+      # the 3d window (≥ ~520 requests). Lower than the movies list: answers are rate limited
+      # (default global 60/min) and rare. LAB: guesses; at lab traffic these alerts fire only in
+      # exercises with sustained load.
+      # Budgets: availability 0.01, latency 0.05.
+
+      - alert: RagAnswerAvailabilityBudgetBurnFast
+        expr: |
+          (
+            slo:rag_answer_availability_errors:ratio_rate1h > (14.4 * 0.01)
+            and
+            slo:rag_answer_availability_errors:ratio_rate5m > (14.4 * 0.01)
+            and
+            slo:rag_answer_requests:rate1h > 0.02
+          )
+          or
+          (
+            slo:rag_answer_availability_errors:ratio_rate6h > (6 * 0.01)
+            and
+            slo:rag_answer_availability_errors:ratio_rate30m > (6 * 0.01)
+            and
+            slo:rag_answer_requests:rate6h > 0.02
+          )
+        labels:
+          severity: critical
+          slo: rag_answer_availability
+        annotations:
+          summary: POST /v1/rag/answer 5xx are burning the availability error budget fast (≥2% of 30d budget in 1h or ≥5% in 6h)
+          runbook_url: docs/progress/observability.md#raganswerbudgetburn
+
+      - alert: RagAnswerAvailabilityBudgetBurnSlow
+        expr: |
+          slo:rag_answer_availability_errors:ratio_rate3d > (1 * 0.01)
+          and
+          slo:rag_answer_availability_errors:ratio_rate6h > (1 * 0.01)
+          and
+          slo:rag_answer_requests:rate3d > 0.002
+        labels:
+          severity: warning
+          slo: rag_answer_availability
+        annotations:
+          summary: POST /v1/rag/answer 5xx are consuming the availability error budget faster than it accrues (≥10% of 30d budget in 3d)
+          runbook_url: docs/progress/observability.md#raganswerbudgetburn
+
+      - alert: RagAnswerLatencyBudgetBurnFast
+        expr: |
+          (
+            slo:rag_answer_latency_errors:ratio_rate1h > (14.4 * 0.05)
+            and
+            slo:rag_answer_latency_errors:ratio_rate5m > (14.4 * 0.05)
+            and
+            slo:rag_answer_requests:rate1h > 0.02
+          )
+          or
+          (
+            slo:rag_answer_latency_errors:ratio_rate6h > (6 * 0.05)
+            and
+            slo:rag_answer_latency_errors:ratio_rate30m > (6 * 0.05)
+            and
+            slo:rag_answer_requests:rate6h > 0.02
+          )
+        labels:
+          severity: critical
+          slo: rag_answer_latency
+        annotations:
+          summary: POST /v1/rag/answer answers slower than 5 s are burning the latency error budget fast (≥2% of 30d budget in 1h or ≥5% in 6h)
+          runbook_url: docs/progress/observability.md#raganswerbudgetburn
+
+      - alert: RagAnswerLatencyBudgetBurnSlow
+        expr: |
+          slo:rag_answer_latency_errors:ratio_rate3d > (1 * 0.05)
+          and
+          slo:rag_answer_latency_errors:ratio_rate6h > (1 * 0.05)
+          and
+          slo:rag_answer_requests:rate3d > 0.002
+        labels:
+          severity: warning
+          slo: rag_answer_latency
+        annotations:
+          summary: POST /v1/rag/answer answers slower than 5 s are consuming the latency error budget faster than it accrues (≥10% of 30d budget in 3d)
+          runbook_url: docs/progress/observability.md#raganswerbudgetburn

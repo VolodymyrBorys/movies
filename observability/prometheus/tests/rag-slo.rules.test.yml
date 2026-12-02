@@ -1,0 +1,178 @@
+# Unit tests for the POST /v1/rag/answer SLO in slo.rules.yml (P7.6). From observability/prometheus:
+#   promtool test rules tests/rag-slo.rules.test.yml
+#
+# Series notation: 'a+bxN' = start at a, add b each interval, N more samples.
+# interval 1m → '+3' per sample = 3/min = 0.05 req/s (above the 0.02 fast-window guard).
+
+rule_files:
+  - ../rules/slo.rules.yml
+
+evaluation_interval: 1m
+
+tests:
+  - name: Availability fast burn fires when half of the answers are 503 (storm)
+    interval: 1m
+    input_series:
+      - series: 'http_requests_total{job="movies-api", method="POST", route="/v1/rag/answer", status_code="200"}'
+        values: "0+3x40"
+      - series: 'http_requests_total{job="movies-api", method="POST", route="/v1/rag/answer", status_code="503"}'
+        values: "0+3x40"
+    alert_rule_test:
+      - eval_time: 20m
+        alertname: RagAnswerAvailabilityBudgetBurnFast
+        exp_alerts:
+          - exp_labels:
+              severity: critical
+              slo: rag_answer_availability
+            exp_annotations:
+              summary: POST /v1/rag/answer 5xx are burning the availability error budget fast (≥2% of 30d budget in 1h or ≥5% in 6h)
+              runbook_url: docs/progress/observability.md#raganswerbudgetburn
+      - eval_time: 20m
+        alertname: RagAnswerLatencyBudgetBurnFast
+        exp_alerts: []
+
+  - name: 429 and 4xx are not availability errors
+    interval: 1m
+    input_series:
+      - series: 'http_requests_total{job="movies-api", method="POST", route="/v1/rag/answer", status_code="200"}'
+        values: "0+1x40"
+      - series: 'http_requests_total{job="movies-api", method="POST", route="/v1/rag/answer", status_code="429"}'
+        values: "0+20x40"
+      - series: 'http_requests_total{job="movies-api", method="POST", route="/v1/rag/answer", status_code="400"}'
+        values: "0+5x40"
+    alert_rule_test:
+      - eval_time: 30m
+        alertname: RagAnswerAvailabilityBudgetBurnFast
+        exp_alerts: []
+    promql_expr_test:
+      - expr: slo:rag_answer_availability_errors:ratio_rate5m
+        eval_time: 30m
+        exp_samples:
+          - labels: 'slo:rag_answer_availability_errors:ratio_rate5m'
+            value: 0
+
+  - name: Latency fast burn (6h/30m pair) fires when 2 of 3 answers take over 5 s
+    interval: 5m
+    input_series:
+      # 15 answers per 5 min (0.05 req/s), 5 of them under 5 s → latency error ratio 2/3:
+      # below the 1h/5m threshold (0.72), above the 6h/30m one (0.3). rate() divides by the
+      # whole window, so the 6h traffic guard needs ~6h of history.
+      - series: 'http_request_duration_seconds_count{job="movies-api", method="POST", route="/v1/rag/answer", status_code="200"}'
+        values: "0+15x80"
+      - series: 'http_request_duration_seconds_bucket{job="movies-api", method="POST", route="/v1/rag/answer", status_code="200", le="5"}'
+        values: "0+5x80"
+      - series: 'http_requests_total{job="movies-api", method="POST", route="/v1/rag/answer", status_code="200"}'
+        values: "0+15x80"
+    alert_rule_test:
+      - eval_time: 1h
+        alertname: RagAnswerLatencyBudgetBurnFast
+        exp_alerts: [] # 1h pair below threshold; 6h guard not met yet
+      - eval_time: 6h10m
+        alertname: RagAnswerLatencyBudgetBurnFast
+        exp_alerts:
+          - exp_labels:
+              severity: critical
+              slo: rag_answer_latency
+            exp_annotations:
+              summary: POST /v1/rag/answer answers slower than 5 s are burning the latency error budget fast (≥2% of 30d budget in 1h or ≥5% in 6h)
+              runbook_url: docs/progress/observability.md#raganswerbudgetburn
+
+  - name: Fast 429s do not dilute slow answers in the latency SLI
+    interval: 1m
+    input_series:
+      # Every served answer is slow (> 5 s); 10 fast 429s/min must not hide it
+      # (counted, they would make the ratio 2/12 ≈ 0.17 < 0.3).
+      - series: 'http_request_duration_seconds_count{job="movies-api", method="POST", route="/v1/rag/answer", status_code="200"}'
+        values: "0+2x40"
+      - series: 'http_request_duration_seconds_bucket{job="movies-api", method="POST", route="/v1/rag/answer", status_code="200", le="5"}'
+        values: "0x40"
+      - series: 'http_request_duration_seconds_count{job="movies-api", method="POST", route="/v1/rag/answer", status_code="429"}'
+        values: "0+10x40"
+      - series: 'http_request_duration_seconds_bucket{job="movies-api", method="POST", route="/v1/rag/answer", status_code="429", le="5"}'
+        values: "0+10x40"
+      - series: 'http_requests_total{job="movies-api", method="POST", route="/v1/rag/answer", status_code="200"}'
+        values: "0+2x40"
+      - series: 'http_requests_total{job="movies-api", method="POST", route="/v1/rag/answer", status_code="429"}'
+        values: "0+10x40"
+    alert_rule_test:
+      - eval_time: 30m
+        alertname: RagAnswerLatencyBudgetBurnFast
+        exp_alerts:
+          - exp_labels:
+              severity: critical
+              slo: rag_answer_latency
+            exp_annotations:
+              summary: POST /v1/rag/answer answers slower than 5 s are burning the latency error budget fast (≥2% of 30d budget in 1h or ≥5% in 6h)
+              runbook_url: docs/progress/observability.md#raganswerbudgetburn
+
+  - name: Total outage pages even when no successful answer was ever counted
+    interval: 1m
+    input_series:
+      # Only 503s exist (API started into a storm): the ratio must be 1, not empty.
+      - series: 'http_requests_total{job="movies-api", method="POST", route="/v1/rag/answer", status_code="503"}'
+        values: "0+3x40"
+    alert_rule_test:
+      # 30m: the 1h traffic guard needs > 72 requests (rate() divides by the whole hour).
+      - eval_time: 30m
+        alertname: RagAnswerAvailabilityBudgetBurnFast
+        exp_alerts:
+          - exp_labels:
+              severity: critical
+              slo: rag_answer_availability
+            exp_annotations:
+              summary: POST /v1/rag/answer 5xx are burning the availability error budget fast (≥2% of 30d budget in 1h or ≥5% in 6h)
+              runbook_url: docs/progress/observability.md#raganswerbudgetburn
+
+  - name: Fast answers plus many fast 429s raise no latency alert
+    interval: 1m
+    input_series:
+      # Counting 429s in the denominator but not in the bucket would read as 10/12 slow.
+      - series: 'http_request_duration_seconds_count{job="movies-api", method="POST", route="/v1/rag/answer", status_code="200"}'
+        values: "0+2x40"
+      - series: 'http_request_duration_seconds_bucket{job="movies-api", method="POST", route="/v1/rag/answer", status_code="200", le="5"}'
+        values: "0+2x40"
+      - series: 'http_request_duration_seconds_count{job="movies-api", method="POST", route="/v1/rag/answer", status_code="429"}'
+        values: "0+10x40"
+      - series: 'http_request_duration_seconds_bucket{job="movies-api", method="POST", route="/v1/rag/answer", status_code="429", le="5"}'
+        values: "0+10x40"
+      - series: 'http_requests_total{job="movies-api", method="POST", route="/v1/rag/answer", status_code="200"}'
+        values: "0+2x40"
+      - series: 'http_requests_total{job="movies-api", method="POST", route="/v1/rag/answer", status_code="429"}'
+        values: "0+10x40"
+    alert_rule_test:
+      - eval_time: 30m
+        alertname: RagAnswerLatencyBudgetBurnFast
+        exp_alerts: []
+
+  - name: No page at near-zero traffic even when every answer fails
+    interval: 1m
+    input_series:
+      # One 503 every 5 minutes = 0.0033 req/s < 0.02.
+      - series: 'http_requests_total{job="movies-api", method="POST", route="/v1/rag/answer", status_code="503"}'
+        values: "0x4 1x4 2x4 3x4 4x4 5x4 6x4 7x4 8x4 9x4 10x4 11x4 12x4"
+    alert_rule_test:
+      - eval_time: 60m
+        alertname: RagAnswerAvailabilityBudgetBurnFast
+        exp_alerts: []
+
+  - name: Availability slow burn fires at 3% errors over 3 days, fast burn does not
+    interval: 10m
+    input_series:
+      # Per 10 min: 58 ok + 2 errors → 3.3% (> 1% budget, < 6% fast threshold); 0.1 req/s.
+      - series: 'http_requests_total{job="movies-api", method="POST", route="/v1/rag/answer", status_code="200"}'
+        values: "0+58x450"
+      - series: 'http_requests_total{job="movies-api", method="POST", route="/v1/rag/answer", status_code="502"}'
+        values: "0+2x450"
+    alert_rule_test:
+      - eval_time: 72h
+        alertname: RagAnswerAvailabilityBudgetBurnSlow
+        exp_alerts:
+          - exp_labels:
+              severity: warning
+              slo: rag_answer_availability
+            exp_annotations:
+              summary: POST /v1/rag/answer 5xx are consuming the availability error budget faster than it accrues (≥10% of 30d budget in 3d)
+              runbook_url: docs/progress/observability.md#raganswerbudgetburn
+      - eval_time: 72h
+        alertname: RagAnswerAvailabilityBudgetBurnFast
+        exp_alerts: []

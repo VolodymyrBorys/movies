@@ -57,7 +57,7 @@ docker run --rm -v "$PWD/observability/prometheus:/p:ro" --entrypoint promtool \
 
 # Rule unit tests (synthetic series, no running stack needed)
 docker run --rm -v "$PWD/observability/prometheus:/p:ro" --entrypoint promtool \
-  prom/prometheus:v3.4.0 test rules /p/tests/movies.rules.test.yml /p/tests/slo.rules.test.yml /p/tests/rag.rules.test.yml
+  prom/prometheus:v3.4.0 test rules /p/tests/movies.rules.test.yml /p/tests/slo.rules.test.yml /p/tests/rag.rules.test.yml /p/tests/rag-slo.rules.test.yml
 
 # Or with a local promtool (Homebrew), from observability/prometheus:
 #   promtool check rules rules/*.rules.yml && promtool test rules tests/*.test.yml
@@ -169,6 +169,26 @@ in the header). Both SLOs cover `GET /v1/movies` only.
   burn. Below the guard the SLO alerts are silent; `MoviesApiDown` still covers a dead app.
 - Recording rules `slo:movies_list_{availability,latency}_errors:ratio_rate{5m,30m,1h,6h,3d}`
   and `slo:movies_list_requests:rate{1h,6h,3d}` can be graphed directly in Prometheus.
+- **Known gap (found 2026-12-02 in P7.6, not fixed):** the movies-list availability ratio is
+  `1 - good/total`, which is *empty* when no non-5xx series exists in the window (e.g. a fresh
+  process that fails every request) → the SLO alerts stay silent in a total outage
+  (`HighErrorRatio` and `MoviesApiDown` still fire). The RAG answer SLO uses
+  `(5xx or vector(0)) / total` instead; switching the movies list is a separate change.
+
+### POST /v1/rag/answer (P7.6)
+
+| SLO | Good event | Target (30d) | Error budget |
+|---|---|---|---|
+| `rag_answer_availability` | response is not 5xx (429/4xx good; limiter 503, upstream 503/502, deadline 504 are errors) | 99% | 1% |
+| `rag_answer_latency` | non-429 request ≤ 5 s (`le="5"`, the largest bucket; 429s excluded — answered before any work) | 95% | 5% |
+
+- Same windows and burn rates as above; alerts `RagAnswer{Availability,Latency}BudgetBurn{Fast,Slow}`.
+- Traffic guards lower than the movies list (answers are rate limited and rare): 0.02 req/s for
+  1h/6h, 0.002 req/s for 3d. `rate()` divides by the whole window, so a fresh series needs
+  > 72 requests in the last hour before a fast alert can fire — drills need sustained load.
+- 5 s is a placeholder until a real LLM is measured (owner D3: no bucket change now).
+- Tests: `observability/prometheus/tests/rag-slo.rules.test.yml` (incl. a total outage with
+  no successful answer ever counted, and fast 429s that must not hide slow answers).
 
 ---
 
@@ -200,6 +220,13 @@ budget too fast. Fast = page now; Slow = a ticket, the budget will run out befor
    round trip and up to the 1 s Redis command timeout per request.
 2. `pg_pool_connections{state="waiting"}`, event loop lag, PostgreSQL server connections.
 3. Same checks as [HighLatencyP99](#highlatencyp99).
+
+### RagAnswerBudgetBurn
+
+`RagAnswer{Availability,Latency}BudgetBurn{Fast,Slow}`: `POST /v1/rag/answer` fails (5xx) or is slower than 5 s too often for its SLO (section "SLOs and burn-rate alerts" → P7.6).
+1. Which status? `sum by (status_code) (rate(http_requests_total{route="/v1/rag/answer"}[5m]))`: 503 → upstream (`RagGenerationFailing`) or limiter (`RateLimiterUnavailable`); 504 → deadline (30 s); 502 → non-retryable upstream errors.
+2. Slow: `histogram_quantile(0.95, sum by (le, stage) (rate(rag_stage_duration_seconds_bucket{operation="answer"}[5m])))` — embed (Ollama cold load, up to its 10 s timeout), search, or generate (retries add 1 s + 2 s backoff).
+3. Fault exercise (`RAG_ANSWER_GENERATOR=fault`) running? Then expected.
 
 ### HighErrorRatio
 
