@@ -186,8 +186,30 @@ Results (owner runs 2026-12-02, reports in `docs/eval/runs/2026-12-02T09-2*`; co
 
 Verification: assistant — `npx tsc -p .` 0; unit 530/530 (39 files, excl. `src/routes`, `metrics-server.test.ts`; new `chunker.test.ts` 11, `retrieval-eval.test.ts` 12); `scripts/rag-eval.ts --check` for 400/0, 800/120, 1600/200 → all 47 quotes resolved and reachable; run without Ollama → `embed failed: fetch failed`, no report written. Owner — the four runs above. Not done: mutation checks; review of the golden set by the owner (questions written by the assistant after reading the corpus → lexical bias, also in "paraphrase").
 
+## Ingestion via queue (P7.4, in progress since 2026-12-03)
+
+Plan and step checklist: `docs/learning/current-phase.md` → P7.4. Decisions approved by the owner (2026-12-03):
+
+- **D1 claim check.** `documents` (PostgreSQL, `migrations/1796295357874_documents.sql`) holds the text; the broker message `document.ingest.requested` v1 carries only `{schemaVersion, documentId, version}` (`src/modules/documents/document-messages.ts`). Why: small messages/outbox rows, PG stays the source of truth, the collection can be rebuilt from it (re-index after chunking or profile changes). Cost: the consumer reads PG for every delivery.
+- **D2 producer = CLI** (`scripts/ingest-documents.ts`) over `documentsRepository.saveDocument`, no HTTP endpoint: without auth anyone could write into the knowledge base (poisoning / injection through retrieved content). An endpoint comes after auth (owner plans auth + an Angular frontend) and reuses the same repository function.
+- **D3 desired vs achieved state.** Pending while `version > indexed_version`; a redelivered message for an indexed version is acked as a no-op (idempotent consumer without a dedup table). Status is derived (indexed / failed via `failed_version` / indexing via lease / pending), not stored — CHECKs keep it consistent. Lease on the document row, as `review_jobs`.
+- **D4 upsert, then delete stale.** `QdrantDocumentService.replaceDocumentChunks` upserts all chunks (payload incl. `documentVersion`), then deletes `documentId = X AND documentVersion != v`. Search never sees the document missing; between the steps it may see a few old chunks. Needs the keyword payload index on `documentId` (`ensureCollection`).
+- **Point IDs** = uuid v5 of `documentId:chunkIndex` in a fixed namespace (`vector-store/point-id.ts`, own implementation checked against Python `uuid5`). Not versioned: chunk i of v+1 overwrites chunk i of v in place. Changing the namespace = new IDs for every point (full re-index, old points left behind).
+- **Producer idempotency.** One `INSERT … ON CONFLICT (source) DO UPDATE … WHERE force OR content_sha256 differs`: unchanged content → `unchanged`, no message; changed or `--force` → `version + 1`, previous failure/attempts cleared, outbox row in the same transaction. SHA-256 computed in the app (a generated column would need an IMMUTABLE expression; `convert_to` was not verified as such and a migration can't be fixed after creation). `source` = cwd-relative path; `../` paths refused (source must not depend on the working directory).
+
+Failure modes (designed; consumer not built yet):
+
+- Partial batch write: batch 1 of v+1 written, batch 2 fails → mixed chunks until the retry completes (`// LAB:` in `replaceDocumentChunks`; production: index into a fresh version and switch).
+- Crash between `replaceDocumentChunks` and marking `indexed_version` → redelivery rewrites the same IDs, state converges.
+- Delete of stale points fails → `RagUpstreamError(stage "index")`, retryable by status; old chunks stay until the retry.
+- Lease expiry while a worker still writes (GC pause, stopped process) could let a stale worker overwrite a newer version's points: Qdrant has no conditional writes, so the PG lease token can't fence them. Mitigation in the step 4 design: deadline (120 s) < lease (180 s) + abort check before every Qdrant write (`// LAB:`).
+- Embedding-profile switch: an already indexed version is a duplicate for the consumer → re-index with `--force` (no automatic detection via `indexed_collection` yet).
+
+Verification so far: unit tests `point-id.test.ts`, `qdrant-document.service.test.ts` (5 mutations caught), `qdrant-collection.service.test.ts`, `document-input.test.ts` (assistant, 2026-12-03); `documents.repository.int.test.ts` written, **not run** (owner); migration not applied/validated by the assistant (sandbox); `ingest-documents.ts --dry-run` on `eval/corpus` → 6 ok.
+
 ## Bugs found and fixed
 
+- `b367483` (2026-12-03) — `upsertDocuments` wrote every batch twice (pre-existing since the first Qdrant script); now one upsert per batch with deterministic IDs. Found while planning P7.4.
 - `8e0c876` (2026-11-16) — Qdrant query started even when cancelled during embedding, and a later Qdrant failure became an unhandled rejection (fatal in `server.ts`). Regression tests.
 - D6 mutation checks (2026-11-22, all caught, code restored): no neutralization of context / question / title / description, title not single-line, `source` not single-line, regex without `\b`, case-sensitive regex.
 - Block D: no production bugs found after the fact; behavior was proven by mutation checks during development (client getters, abort-reason precedence, `writableFinished`, wrap-after-abort, attempt/token metrics, review `operation` label, tokens per operation, `<movie>` block — all caught, code restored).
@@ -231,7 +253,7 @@ Numbering of the 2026-11-16 list is kept; resolved items are struck through.
 8. Empty Gemini response is not retried (→ 502); 408 not in retryable statuses (deliberate, revisit if seen).
 9. ~~Clients load `.env` themselves; `QDRANT_URL!` unvalidated~~ — **resolved (D0)**. Side effect: RAG scripts that import generation now need `PG_*` again (logger → `env.ts`) and also load `metrics.ts` (`collectDefaultMetrics`); effect on script exit not checked.
 10. ~~768 / collection name duplicated across files~~ — **resolved (P7.2)**: `EMBEDDING_PROFILES` is the only source.
-19. `QdrantDocumentService.upsertDocuments` upserts every batch twice (same points, so idempotent but wasteful) and uses random point IDs → fix with deterministic IDs in P7.4.
+19. ~~`QdrantDocumentService.upsertDocuments` upserts every batch twice and uses random point IDs~~ — **resolved 2026-12-03 (`b367483`)**. Residual: points written earlier by `scripts/test-qdrant-upsert.ts` keep their random IDs; re-running it adds the deterministic copies once (local `technical_documents_nomic` was filled once on 2026-12-03 by the owner).
 11. ~~`console.*` in generation; no RAG metrics~~ — **resolved (D3)**. `console.*` remains only in `qdrant-collection.service.ts` (scripts). Service logs have no `requestId` (no request context until P6).
 
 New (block D):
@@ -241,7 +263,7 @@ New (block D):
 14. ◐ ~~No rate limit~~ / per-client token budget on billable endpoints (`// LAB:`). Every answer/review POST is billed; review is not idempotent (no `Idempotency-Key`). P7.5 in progress (2026-12-02): Redis token-bucket limiter (`src/infrastructure/rate-limiter.ts`, design and failure modes in its header) wired to `POST /v1/rag/answer` and the review POST via `rateLimit()` (`src/utils/rate-limit.ts`: per-IP + global bucket, 429 + `Retry-After`, fail-closed 503 when Redis fails, decisions in its header); limits and metric in `docs/learning/current-phase.md` → P7.5. Proved with k6 (owner, 2026-12-02: allowed counts = token-bucket formula, `docs/perf/baseline.md` → P7.5). Open: per-request token budget (D4, deferred by the owner 2026-12-02), alert on `limited_global` / `error` (P7.6).
 15. Review allowed for any movie status (`draft`/`archived`) — no requirement given; open decision.
 16. Response casing is mixed across the API (movies snake_case, RAG/review camelCase) — pre-existing.
-17. ◐ No alerts or Grafana panels for `rag_*` yet; no SLO for RAG endpoints. P7.6 (2026-12-02): alerts `RagGenerationFailing`, `RagUpstreamRetries`, `RateLimit*` and the `POST /v1/rag/answer` SLO exist as promtool-tested rules (details, runbooks: `docs/progress/observability.md`); open: Grafana panels, drills with `RAG_ANSWER_GENERATOR=fault` (`docs/learning/current-phase.md` → P7.6).
+17. ◐ ~~No alerts or Grafana panels for `rag_*`; no SLO~~ — P7.6 closed 2026-12-03: promtool-tested alerts `RagGenerationFailing`, `RagUpstreamRetries`, `RateLimit*`, the `POST /v1/rag/answer` SLO, Grafana row "RAG answer & rate limiting (P7)" (details, runbooks: `docs/progress/observability.md`). Open: live drills (deferred by the owner), so no alert has been seen firing.
 18. `.env.example` should list the RAG variables (owner; the assistant can't read or write `.env*` — permission settings). 2026-12-01: the assistant drafted the full file (all `src/config/*.ts` variables, placeholders only) in the session; the owner saves it. `.gitignore` line 3 ignores `.env.example` explicitly → replace with `!.env.example` to commit it (owner decision). 2026-12-02: `!.env.example` committed (`0c5bf60`); the owner copied the assistant's file to `.env.example`; **not committed** (the assistant can't read it to check it; owner commits).
 20. Six golden questions are missed by every chunking config (list in "Retrieval eval"). Analysed 2026-12-02: dilution of one table row / bullet in multi-topic chunks (5/6) + 3 golden-set defects (fixed). Re-run + table-aware experiment (2026-12-02): `rag-client-disconnect` fixed only by table rows (not adopted); the rest are vocabulary/domain gaps, not chunking — open, out of P7 scope (query rewriting → P8, or another embedding model).
 21. Golden set written by the assistant after reading the corpus → likely lexical bias even in `paraphrase` questions; 3 defects fixed 2026-12-02; full owner review pending.
@@ -250,7 +272,7 @@ New (block D):
 
 - ◐ Retrieval quality evaluation — **eval done in P7.3 (2026-12-02)**, see "Retrieval eval"; open: choose and apply `minScore` + chunking defaults, analyse misses, eval against real Qdrant (optional).
 - Async review via RabbitMQ (P5): 202 + job, prefetch as rate limit, DLX on 503, persisted reviews.
-- Ingestion via queue with deterministic point IDs (P5).
+- ◐ Ingestion via queue with deterministic point IDs — P7.4 steps 1–3 done (2026-12-03, see "Ingestion via queue"); consumer (step 4), metrics (step 5), live run open.
 - Agent tool wrapper for `KnowledgeBaseSearchService` (P8).
-- Tests for `qdrant-document.service.ts` / `qdrant-collection.service.ts`; opt-in integration run against real Qdrant/Gemini (billable → approval).
+- ~~Tests for `qdrant-document.service.ts` / `qdrant-collection.service.ts`~~ (unit tests added 2026-12-03); opt-in integration run against real Qdrant/Gemini (billable → approval).
 - ~~Tracing spans per stage (P6)~~ — **done in P7.1 (2026-12-01)**: `rag answer` → `rag knowledge-base search` → `rag embed` / `rag search`; `rag generate` → `rag generate attempt` (one per attempt, backoff between them, `rag.upstream.status`, `rag.retry_delay_ms`). Attributes: counts, stage, operation, outcome (`ok`/`error`/`cancelled` + `rag.abort_reason`; attempts also `timeout`/`retryable_error`), never query/prompt/chunk/answer text. Cancelled → status UNSET, no exception event (a deadline is still ERROR on the HTTP server span via 504). Code `src/modules/rag/rag-spans.ts`, test `rag-spans.test.ts`.

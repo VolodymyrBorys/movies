@@ -189,6 +189,15 @@ in the header). Both SLOs cover `GET /v1/movies` only.
 - 5 s is a placeholder until a real LLM is measured (owner D3: no bucket change now).
 - Tests: `observability/prometheus/tests/rag-slo.rules.test.yml` (incl. a total outage with
   no successful answer ever counted, and fast 429s that must not hide slow answers).
+- Dashboard (2026-12-03): row "RAG answer & rate limiting (P7)" in `movies-api.json` — answer
+  status/s, SLO burn rate (5m/1h, lines 6 and 14.4), stage latency, generations + skipped,
+  attempts, rate-limit decisions; `job="movies-api"` only (review generation is the worker's).
+- Drills: `npm run k6:rag -- -e MODE=…` (`docs/perf/baseline.md` → P7.6, expected alerts per
+  mode). **Not run** (deferred by the owner, 2026-12-03) — no RAG alert seen firing yet.
+  Derived from the rules/code, to confirm in a drill: a deadline (504) ends generation as
+  `cancelled`, so `RagGenerationFailing` stays silent and only the SLO sees it; client
+  disconnects (499) never reach `http_requests_total` (recorded on `finish`, `rag.md` known
+  issue #13), so the SLO doesn't see them either.
 
 ---
 
