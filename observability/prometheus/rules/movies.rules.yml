@@ -152,6 +152,31 @@ groups:
           summary: reviews.generate.dlq holds {{ $value }} message(s)
           runbook_url: docs/progress/observability.md#reviewdeadletterqueuenotempty
 
+      - alert: DocumentIngestDeadLetterQueueNotEmpty
+        # P7.4. Only messages nobody can process land here: invalid body or version (handler)
+        # or the broker delivery-limit (crash loop). Given-up versions are acked, not
+        # dead-lettered → DocumentIngestFailures. State, not rate: stays until purged.
+        expr: rabbitmq_detailed_queue_messages{vhost="/", queue="documents.ingest.dlq"} > 0
+        labels:
+          severity: warning
+        annotations:
+          summary: documents.ingest.dlq holds {{ $value }} message(s)
+          runbook_url: docs/progress/observability.md#documentingestdeadletterqueuenotempty
+
+      - alert: DocumentIngestFailures
+        # P7.4. A document version was given up on (permanent error or attempts exhausted):
+        # acked with documents.failed_version set, so the DLQ never sees it. Fires on any such
+        # delivery in the last 15 minutes, then resolves by itself; the row keeps the state.
+        expr: |
+          sum by (job) (
+            increase(document_ingest_deliveries_total{job="movies-worker", outcome=~"failed|exhausted"}[15m])
+          ) > 0
+        labels:
+          severity: warning
+        annotations:
+          summary: Document ingestion gave up on {{ $value | humanize }} document version(s) in the last 15 minutes
+          runbook_url: docs/progress/observability.md#documentingestfailures
+
       - alert: ReviewQueueBacklog
         # Initial guess: 4 concurrent generations; revisit with P5.7 throughput numbers.
         expr: rabbitmq_detailed_queue_messages_ready{vhost="/", queue="reviews.generate"} > 50

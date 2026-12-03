@@ -341,6 +341,20 @@ More than 50 ready messages in `reviews.generate` for 10 minutes: consumers slow
 1. `review_deliveries_total` by outcome: mostly `lease_busy`/`retry_scheduled` → generator failing or slow (`review_generation_duration_seconds`); mostly `succeeded` → capacity (prefetch 4 per worker; more workers).
 2. Consumers present? (`ReviewConsumersMissing`).
 
+### DocumentIngestDeadLetterQueueNotEmpty
+
+`documents.ingest.dlq` holds messages (P7.4). Only undeliverable work lands here: `x-death[0].reason` = `rejected` (handler: unparsable body, or a version newer than the row → not written by our producer) or `delivery_limit` (worker crashed 10× before acking — e.g. OOM on a large document). Given-up versions never come here (→ DocumentIngestFailures).
+1. Inspect as for reviews (management UI → Get messages, "Nack message requeue true"); note `documentId`/`version`.
+2. Per document: `SELECT id, source, version, indexed_version, failed_version, attempts, locked_until, last_error FROM documents WHERE id = '<documentId>';` — `indexed_version ≥ version` = nothing to do; otherwise it is pending with nothing queued (no reconciliation): fix the cause, then `scripts/ingest-documents.ts --force <source>` (new version, new message).
+3. Purge once every message is accounted for (`rabbitmqctl purge_queue documents.ingest.dlq`).
+
+### DocumentIngestFailures
+
+The ingestion consumer gave up on a document version in the last 15 minutes (`document_ingest_deliveries_total{outcome="failed|exhausted"}`). The message was acked; the row has `failed_version = version`. Resolves by itself after 15 minutes.
+1. `SELECT source, version, failed_version, attempts, last_error FROM documents WHERE failed_version IS NOT NULL ORDER BY updated_at DESC LIMIT 20;`
+2. `failed` = permanent: `RagInputError` (chunking produced an empty chunk), non-retryable embed (Ollama 400/404: model not pulled — `ollama pull nomic-embed-text`; wrong dimensions = profile mismatch), Gemini stub refusal (worker started with `EMBEDDING_PROVIDER=gemini` should not consume at all — check the startup log). `exhausted` = 5 transient failures: Ollama/Qdrant down or slower than the 120 s deadline (`document_ingest_duration_seconds`, `rag_stage_duration_seconds{operation="ingest"}`).
+3. After the fix: `scripts/ingest-documents.ts --force <source>` (a new version clears `failed_version`).
+
 ### MessageOutboxBacklogTooOld
 
 Oldest unpublished `message_outbox` row is older than 2 minutes: the relay can't publish.

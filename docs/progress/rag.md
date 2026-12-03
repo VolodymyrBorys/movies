@@ -205,6 +205,12 @@ Plan and step checklist: `docs/learning/current-phase.md` → P7.4. Decisions ap
 - **E4 settings** (`DOCUMENT_INGEST_SETTINGS`): prefetch 2, maxAttempts 5, deadline 120 s, lease 180 s, requeue pause 5 s, drain 25 s + 5 s. Deadline/lease are hypotheses (step 6 measures a real document).
 - **E5 worker.** `documents.ingest` topology is declared on every (re)connect; the consumer starts only with RAG config and `EMBEDDING_PROVIDER=ollama` (else a startup warning, messages wait in the queue). The Gemini embedding stub's refusal is now `RagUpstreamError(retryable: false)` (was a plain `Error` → would have been retried 5×).
 
+**Observability (step 5, 2026-12-03):**
+
+- Metrics (worker): `document_ingest_deliveries_total{outcome}` (all 14 outcomes pre-created at 0, incl. `handler_threw` from the consumer), `document_ingest_duration_seconds{outcome=ok|error}` (chunk + embed + Qdrant of one claimed attempt; buckets to 120 s = deadline), `document_ingest_chunks_total` (only when the result was recorded). `rag_stage_duration_seconds`: document embeds are now `operation="ingest"` (were `retrieval` — would have moved the query-time embed latency), Qdrant writes are stage `index` / operation `ingest` (one per upsert batch + the stale delete). Existing dashboards/alerts filter on `operation`, unaffected.
+- Spans: `document ingest delivery` (attrs `document.id`, `document.version`, `document.ingest.outcome`) → `document ingest claim` (result, attempt), `document ingest index` (attempt, chunk count, collection; children `rag embed` per chunk, `rag index` per write), `document ingest retry` (queue, failed attempt, reason, published). Never content or `source` (a path may be sensitive).
+- Alerts (`movies.rules.yml`, tests in `movies.rules.test.yml`, 5 mutations caught): `DocumentIngestDeadLetterQueueNotEmpty` (warning, state), `DocumentIngestFailures` (warning: any `failed|exhausted` in 15 m — needed because given-up versions are acked, not dead-lettered). Runbooks in `docs/progress/observability.md`. Not added: consumers-missing (the consumer is absent by design without Ollama) and backlog alerts — revisit after step 6 numbers.
+
 Failure modes:
 
 - Partial batch write: batch 1 of v+1 written, batch 2 fails → mixed chunks until the retry completes (`// LAB:` in `replaceDocumentChunks`; production: index into a fresh version and switch).
@@ -284,7 +290,7 @@ New (block D):
 
 - ◐ Retrieval quality evaluation — **eval done in P7.3 (2026-12-02)**, see "Retrieval eval"; open: choose and apply `minScore` + chunking defaults, analyse misses, eval against real Qdrant (optional).
 - Async review via RabbitMQ (P5): 202 + job, prefetch as rate limit, DLX on 503, persisted reviews.
-- ◐ Ingestion via queue with deterministic point IDs — P7.4 steps 1–4 done (2026-12-03, see "Ingestion via queue"); metrics/spans/DLQ alert (step 5), live run (step 6) open.
+- ◐ Ingestion via queue with deterministic point IDs — P7.4 steps 1–5 done (2026-12-03, see "Ingestion via queue"); live run (step 6) open.
 - Agent tool wrapper for `KnowledgeBaseSearchService` (P8).
 - ~~Tests for `qdrant-document.service.ts` / `qdrant-collection.service.ts`~~ (unit tests added 2026-12-03); opt-in integration run against real Qdrant/Gemini (billable → approval).
 - ~~Tracing spans per stage (P6)~~ — **done in P7.1 (2026-12-01)**: `rag answer` → `rag knowledge-base search` → `rag embed` / `rag search`; `rag generate` → `rag generate attempt` (one per attempt, backoff between them, `rag.upstream.status`, `rag.retry_delay_ms`). Attributes: counts, stage, operation, outcome (`ok`/`error`/`cancelled` + `rag.abort_reason`; attempts also `timeout`/`retryable_error`), never query/prompt/chunk/answer text. Cancelled → status UNSET, no exception event (a deadline is still ERROR on the HTTP server span via 504). Code `src/modules/rag/rag-spans.ts`, test `rag-spans.test.ts`.

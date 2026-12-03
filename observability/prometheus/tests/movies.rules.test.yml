@@ -238,6 +238,62 @@ tests:
               summary: reviews.generate.dlq holds 2 message(s)
               runbook_url: docs/progress/observability.md#reviewdeadletterqueuenotempty
 
+  - name: DocumentIngestDeadLetterQueueNotEmpty fires on the first message, only for its DLQ
+    interval: 1m
+    input_series:
+      - series: 'rabbitmq_detailed_queue_messages{vhost="/", queue="documents.ingest.dlq"}'
+        values: "0 0 1 1"
+      # The review DLQ and the work queue never match this rule.
+      - series: 'rabbitmq_detailed_queue_messages{vhost="/", queue="reviews.generate.dlq"}'
+        values: "3 3 3 3"
+      - series: 'rabbitmq_detailed_queue_messages{vhost="/", queue="documents.ingest"}'
+        values: "7 7 7 7"
+    alert_rule_test:
+      - eval_time: 1m
+        alertname: DocumentIngestDeadLetterQueueNotEmpty
+        exp_alerts: []
+      - eval_time: 2m
+        alertname: DocumentIngestDeadLetterQueueNotEmpty
+        exp_alerts:
+          - exp_labels:
+              severity: warning
+              vhost: /
+              queue: documents.ingest.dlq
+            exp_annotations:
+              summary: documents.ingest.dlq holds 1 message(s)
+              runbook_url: docs/progress/observability.md#documentingestdeadletterqueuenotempty
+
+  - name: DocumentIngestFailures fires on failed/exhausted deliveries of the worker, then resolves
+    interval: 1m
+    input_series:
+      # Pre-created at 0; one failed delivery at 5m, one exhausted at 6m.
+      - series: 'document_ingest_deliveries_total{job="movies-worker", outcome="failed"}'
+        values: "0x4 1x30"
+      - series: 'document_ingest_deliveries_total{job="movies-worker", outcome="exhausted"}'
+        values: "0x5 1x30"
+      # Never alert on: other outcomes, the API's zero copy.
+      - series: 'document_ingest_deliveries_total{job="movies-worker", outcome="retry_scheduled"}'
+        values: "0+5x35"
+      - series: 'document_ingest_deliveries_total{job="movies-api", outcome="failed"}'
+        values: "0+1x35"
+    alert_rule_test:
+      - eval_time: 4m
+        alertname: DocumentIngestFailures
+        exp_alerts: []
+      - eval_time: 10m
+        alertname: DocumentIngestFailures
+        exp_alerts:
+          - exp_labels:
+              severity: warning
+              job: movies-worker
+            exp_annotations:
+              summary: Document ingestion gave up on 2 document version(s) in the last 15 minutes
+              runbook_url: docs/progress/observability.md#documentingestfailures
+      # 15m window has passed both increments.
+      - eval_time: 25m
+        alertname: DocumentIngestFailures
+        exp_alerts: []
+
   - name: ReviewQueueBacklog fires after 10m above 50 ready messages
     interval: 1m
     input_series:

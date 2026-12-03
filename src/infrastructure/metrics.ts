@@ -188,7 +188,7 @@ for (const outcome of ["ok", "error"] as const) reviewGenerationDuration.zero({ 
 // Stage values mirror RagStage in src/modules/rag/rag.errors.ts (kept literal here so
 // infrastructure doesn't import modules).
 
-export type RagMetricStage = "embed" | "search" | "generate";
+export type RagMetricStage = "embed" | "search" | "generate" | "index";
 /** cancelled = the caller's signal aborted (deadline, client disconnect or shutdown). */
 export type RagStageOutcome = "ok" | "error" | "cancelled";
 export type RagGenerationAttemptOutcome =
@@ -200,8 +200,12 @@ export type RagGenerationAttemptOutcome =
 export type RagTokenType = "prompt" | "output" | "thoughts";
 /** What a Gemini generation is for, so the cost of movie reviews is visible apart from RAG. */
 export type RagGenerationOperation = "answer" | "review";
-/** retrieval = embed/search stages (shared by search and answer); generate = answer | review. */
-export type RagStageOperation = "retrieval" | RagGenerationOperation;
+/**
+ * retrieval = query embed/search (shared by search and answer); generate = answer | review;
+ * ingest = document embed + Qdrant writes (`index`) of queue ingestion (P7.4), kept apart so
+ * ingestion load doesn't move the query-time embed latency.
+ */
+export type RagStageOperation = "retrieval" | "ingest" | RagGenerationOperation;
 
 const RAG_STAGE_OUTCOMES = ["ok", "error", "cancelled"] as const satisfies readonly RagStageOutcome[];
 const RAG_GENERATION_OPERATIONS = ["answer", "review"] as const satisfies readonly RagGenerationOperation[];
@@ -209,6 +213,8 @@ const RAG_GENERATION_OPERATIONS = ["answer", "review"] as const satisfies readon
 const RAG_STAGE_SERIES = [
   ["embed", "retrieval"],
   ["search", "retrieval"],
+  ["embed", "ingest"],
+  ["index", "ingest"],
   ["generate", "answer"],
   ["generate", "review"],
 ] as const satisfies ReadonlyArray<readonly [RagMetricStage, RagStageOperation]>;
@@ -220,7 +226,7 @@ const RAG_STAGE_SERIES = [
  */
 export const ragStageDuration = new Histogram({
   name: "rag_stage_duration_seconds",
-  help: "Duration of RAG pipeline stages (embed, search, generate) by operation and outcome",
+  help: "Duration of RAG pipeline stages (embed, search, generate, index) by operation and outcome",
   labelNames: ["stage", "operation", "outcome"] as const,
   buckets: [0.05, 0.1, 0.25, 0.5, 1, 2.5, 5, 10, 20, 30, 60],
   registers: [metricsRegistry],
@@ -268,6 +274,60 @@ for (const operation of RAG_GENERATION_OPERATIONS) {
     ragTokensTotal.inc({ operation, type }, 0);
   }
 }
+
+// --- Document ingestion (P7.4, worker) -------------------------------------
+
+/**
+ * One per `document.ingest.requested` delivery. failed / exhausted are acked (the version is
+ * marked failed in PostgreSQL), so they never reach the DLQ: alert on this counter.
+ * `handler_threw` is recorded by the consumer (bug path), never returned by the handler.
+ */
+export const DOCUMENT_INGEST_OUTCOMES = [
+  "indexed",
+  "superseded",
+  "duplicate",
+  "document_missing",
+  "invalid_message",
+  "failed",
+  "exhausted",
+  "retry_scheduled",
+  "lease_busy",
+  "lease_lost",
+  "infrastructure_retry",
+  "requeued",
+  "shutdown_released",
+  "handler_threw",
+] as const;
+export type DocumentIngestDeliveryOutcome = (typeof DOCUMENT_INGEST_OUTCOMES)[number];
+
+export const documentIngestDeliveriesTotal = new Counter({
+  name: "document_ingest_deliveries_total",
+  help: "document.ingest.requested deliveries handled by the ingestion consumer, by outcome",
+  labelNames: ["outcome"] as const,
+  registers: [metricsRegistry],
+});
+
+/**
+ * Chunk + embed + Qdrant writes of one document version (one claimed attempt). Buckets to
+ * 120 s = the handler deadline (a hypothesis until step 6 measures a real document).
+ */
+export const documentIngestDuration = new Histogram({
+  name: "document_ingest_duration_seconds",
+  help: "Indexing duration of one document version by outcome",
+  labelNames: ["outcome"] as const,
+  buckets: [0.1, 0.25, 0.5, 1, 2.5, 5, 10, 20, 30, 60, 120],
+  registers: [metricsRegistry],
+});
+
+export const documentIngestChunksTotal = new Counter({
+  name: "document_ingest_chunks_total",
+  help: "Chunks written to Qdrant by completed document indexing runs",
+  registers: [metricsRegistry],
+});
+
+for (const outcome of DOCUMENT_INGEST_OUTCOMES) documentIngestDeliveriesTotal.inc({ outcome }, 0);
+for (const outcome of ["ok", "error"] as const) documentIngestDuration.zero({ outcome });
+documentIngestChunksTotal.inc(0);
 
 // Rate limiting of billable endpoints (P7.5). `limited_global` wins when both buckets are
 // short: an exhausted global budget is the signal to alert on. `error` = limiter unavailable

@@ -10,6 +10,8 @@ vi.mock("../../../infrastructure/gemini/gemini.client.ts", () => ({
 const { EmbeddingService } = await import("./embedding.service.ts");
 const { RagInputError, RagUpstreamError } = await import("../rag.errors.ts");
 const { RagNotConfiguredError } = await import("../../../config/rag.ts");
+const { ragStageDuration } = await import("../../../infrastructure/metrics.ts");
+const { metricValue } = await import("../../../test/metric-value.ts");
 
 type EmbedArgs = {
   model: string;
@@ -51,6 +53,19 @@ describe("EmbeddingService", () => {
     await service.embedDocument("document text");
 
     expect(lastConfig()).toMatchObject({ taskType: "RETRIEVAL_DOCUMENT" });
+  });
+
+  it("times document embeds as operation ingest, query embeds as retrieval (P7.4 step 5)", async () => {
+    const count = (operation: string) =>
+      metricValue(ragStageDuration, { stage: "embed", operation, outcome: "ok" }, "_count");
+    const ingest = await count("ingest");
+    const retrieval = await count("retrieval");
+
+    await service.embedDocument("document text");
+    await service.embedQuery("question");
+
+    expect(await count("ingest")).toBe(ingest + 1);
+    expect(await count("retrieval")).toBe(retrieval + 1);
   });
 
   it("omits abortSignal when no signal is given (exactOptionalPropertyTypes)", async () => {

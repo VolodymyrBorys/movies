@@ -4,7 +4,7 @@ import { config } from "./config/env.ts";
 import { rabbitMqConfig, RabbitMqNotConfiguredError } from "./config/rabbitmq.ts";
 import { ragConfig } from "./config/rag.ts";
 import { logger as rootLogger } from "./infrastructure/logger.ts";
-import { metricsRegistry } from "./infrastructure/metrics.ts";
+import { documentIngestDeliveriesTotal, metricsRegistry } from "./infrastructure/metrics.ts";
 import { startMetricsServer, type MetricsServer } from "./infrastructure/metrics-server.ts";
 import { PG } from "./infrastructure/postgres.ts";
 import { connectRabbitMq } from "./infrastructure/rabbitmq.ts";
@@ -105,6 +105,7 @@ const documentConsumer = documentIngestionEnabled
         failedAttemptHeader: "x-document-failed-attempt",
         prefetch: DOCUMENT_INGEST_SETTINGS.prefetch,
         requeueDelayMs: DOCUMENT_INGEST_SETTINGS.requeueDelayMs,
+        onHandlerThrew: () => documentIngestDeliveriesTotal.inc({ outcome: "handler_threw" }),
       },
     )
   : null;

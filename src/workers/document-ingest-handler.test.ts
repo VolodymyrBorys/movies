@@ -1,5 +1,14 @@
 import pino from "pino";
-import { afterEach, describe, expect, it, vi } from "vitest";
+import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
+import { SpanStatusCode } from "@opentelemetry/api";
+import {
+  DOCUMENT_INGEST_OUTCOMES,
+  documentIngestChunksTotal,
+  documentIngestDeliveriesTotal,
+  documentIngestDuration,
+} from "../infrastructure/metrics.ts";
+import { metricValue } from "../test/metric-value.ts";
+import { installTestTracing, type TestTracing } from "../test/otel-test-context.ts";
 import type { QueueDelivery } from "../messaging/queue-consumer.ts";
 import { DOCUMENT_RETRY_TIERS, type RetryTier } from "../messaging/topology.ts";
 import type {
@@ -317,5 +326,94 @@ describe("handleDocumentIngestDelivery", () => {
       await run();
       expect(delivery.actions.filter((action) => !action.startsWith("retry:"))).toHaveLength(1);
     }
+  });
+});
+
+describe("document ingest metrics (P7.4 step 5)", () => {
+  it("pre-creates every outcome at 0", async () => {
+    const { values } = await documentIngestDeliveriesTotal.get();
+    const outcomes = new Set(values.map((value) => value.labels.outcome));
+    for (const outcome of DOCUMENT_INGEST_OUTCOMES) expect(outcomes.has(outcome)).toBe(true);
+  });
+
+  it("counts the returned outcome once per delivery", async () => {
+    const before = await metricValue(documentIngestDeliveriesTotal, { outcome: "failed" });
+    const { run } = setup({ index: new RagInputError("bad") });
+
+    await run();
+
+    expect(await metricValue(documentIngestDeliveriesTotal, { outcome: "failed" })).toBe(before + 1);
+  });
+
+  it("counts written chunks only when the index result was recorded", async () => {
+    const before = await metricValue(documentIngestChunksTotal, {});
+    await setup({ index: { ...INDEXED, chunkCount: 3 } }).run();
+    await setup({ index: { ...INDEXED, chunkCount: 5 }, complete: false }).run();
+
+    expect(await metricValue(documentIngestChunksTotal, {})).toBe(before + 3);
+  });
+
+  it("times indexing by outcome; no timing without a claim", async () => {
+    const count = (outcome: string) => metricValue(documentIngestDuration, { outcome }, "_count");
+    const ok = await count("ok");
+    const error = await count("error");
+
+    await setup().run();
+    await setup({ index: new Error("fetch failed") }).run();
+    await setup({ claim: { kind: "missing" } }).run();
+
+    expect(await count("ok")).toBe(ok + 1);
+    expect(await count("error")).toBe(error + 1);
+  });
+});
+
+describe("document ingest spans (P7.4 step 5)", () => {
+  let tracing: TestTracing;
+  beforeAll(() => {
+    tracing = installTestTracing();
+  });
+  afterAll(() => tracing.teardown());
+  beforeEach(() => tracing.reset());
+
+  const byName = (name: string) => tracing.spans().find((span) => span.name === name);
+
+  it("records claim and index under the delivery span; ids and counts only, never the text", async () => {
+    await setup().run();
+
+    const deliverySpan = byName("document ingest delivery");
+    expect(deliverySpan?.attributes).toEqual({
+      "document.id": DOCUMENT_ID,
+      "document.version": 2,
+      "document.ingest.outcome": "indexed",
+    });
+    const deliveryId = deliverySpan?.spanContext().spanId;
+    expect(byName("document ingest claim")?.parentSpanContext?.spanId).toBe(deliveryId);
+    expect(byName("document ingest claim")?.attributes).toEqual({
+      "document.ingest.claim.result": "claimed",
+      "document.ingest.attempt": 1,
+    });
+    expect(byName("document ingest index")?.parentSpanContext?.spanId).toBe(deliveryId);
+    expect(byName("document ingest index")?.attributes).toEqual({
+      "document.ingest.attempt": 1,
+      "document.ingest.chunks": 1,
+      "document.ingest.collection": "technical_documents_nomic",
+    });
+
+    const values = tracing.spans().flatMap((span) => Object.values(span.attributes).map(String));
+    expect(values.some((value) => value.includes("First paragraph"))).toBe(false);
+    expect(values).not.toContain("docs/a.md");
+  });
+
+  it("marks a failed index run ERROR and records the retry publish", async () => {
+    await setup({ index: new Error("fetch failed") }).run();
+
+    expect(byName("document ingest index")?.status.code).toBe(SpanStatusCode.ERROR);
+    expect(byName("document ingest retry")?.attributes).toEqual({
+      "document.ingest.retry.queue": TIER_10S?.queue,
+      "document.ingest.retry.failed_attempt": 1,
+      "document.ingest.retry.reason": "retry_scheduled",
+      "document.ingest.retry.published": true,
+    });
+    expect(byName("document ingest delivery")?.attributes["document.ingest.outcome"]).toBe("retry_scheduled");
   });
 });

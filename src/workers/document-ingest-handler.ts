@@ -1,4 +1,12 @@
 import type { Logger } from "pino";
+import {
+  documentIngestChunksTotal,
+  documentIngestDeliveriesTotal,
+  documentIngestDuration,
+  type DocumentIngestDeliveryOutcome,
+} from "../infrastructure/metrics.ts";
+import { withSpan } from "../infrastructure/spans.ts";
+import type { Span } from "@opentelemetry/api";
 import type { QueueDelivery } from "../messaging/queue-consumer.ts";
 import { DOCUMENT_RETRY_TIERS, retryTierIn, type RetryTier } from "../messaging/topology.ts";
 import type {
@@ -62,24 +70,10 @@ export const DOCUMENT_INGEST_SETTINGS = Object.freeze({
  * indexed = chunks written, row updated; duplicate = version already indexed or given up on;
  * document_missing = row gone; invalid_message = unparsable body or a version the row never
  * had (DLQ); failed = permanent error; exhausted = attempts used up; requeued = retry publish
- * failed → nack(requeue=true). Metrics (step 5) count these.
+ * failed → nack(requeue=true). The list lives in metrics.ts (`document_ingest_deliveries_total`
+ * labels); `handler_threw` is recorded by the consumer, never returned.
  */
-export const DOCUMENT_INGEST_OUTCOMES = [
-  "indexed",
-  "superseded",
-  "duplicate",
-  "document_missing",
-  "invalid_message",
-  "failed",
-  "exhausted",
-  "retry_scheduled",
-  "lease_busy",
-  "lease_lost",
-  "infrastructure_retry",
-  "requeued",
-  "shutdown_released",
-] as const;
-export type DocumentIngestOutcome = (typeof DOCUMENT_INGEST_OUTCOMES)[number];
+export type DocumentIngestOutcome = Exclude<DocumentIngestDeliveryOutcome, "handler_threw">;
 
 export type DocumentIndexer = Pick<QdrantDocumentService, "replaceDocumentChunks">;
 
@@ -105,9 +99,25 @@ function isPermanent(error: unknown): boolean {
   return false;
 }
 
+/** Handles one delivery and counts its outcome (a throw is counted by the consumer). */
 export async function handleDocumentIngestDelivery(
   delivery: QueueDelivery,
   deps: DocumentIngestHandlerDeps,
+): Promise<DocumentIngestOutcome> {
+  // Own span, not the amqplib `<queue> process` span: that one ends inside ack/nack, before
+  // the outcome is known (as reviews). Attributes: ids, version, counts — never the text.
+  return withSpan("document ingest delivery", {}, async (span) => {
+    const outcome = await processDocumentIngestDelivery(delivery, deps, span);
+    documentIngestDeliveriesTotal.inc({ outcome });
+    span.setAttribute("document.ingest.outcome", outcome);
+    return outcome;
+  });
+}
+
+async function processDocumentIngestDelivery(
+  delivery: QueueDelivery,
+  deps: DocumentIngestHandlerDeps,
+  span: Span,
 ): Promise<DocumentIngestOutcome> {
   const settings = deps.settings ?? DOCUMENT_INGEST_SETTINGS;
   const parsed = parseDocumentIngestRequestedMessage(delivery.content);
@@ -122,6 +132,7 @@ export async function handleDocumentIngestDelivery(
   }
 
   const { documentId, version } = parsed.message;
+  span.setAttributes({ "document.id": documentId, "document.version": version });
   const log = deps.logger.child({ documentId, version, messageId: delivery.messageId });
 
   /** Retry copy → ack, or requeue when the copy can't be published. */
@@ -131,7 +142,24 @@ export async function handleDocumentIngestDelivery(
     outcome: DocumentIngestOutcome,
     context: Record<string, unknown>,
   ): Promise<DocumentIngestOutcome> => {
-    if (await delivery.publishRetry(tier, failedAttempt)) {
+    // The retry copy's `publish` span (amqplib) is a child of this one: the next delivery
+    // continues the same trace.
+    const published = await withSpan(
+      "document ingest retry",
+      {
+        attributes: {
+          "document.ingest.retry.queue": tier.queue,
+          "document.ingest.retry.failed_attempt": failedAttempt,
+          "document.ingest.retry.reason": outcome,
+        },
+      },
+      async (retrySpan) => {
+        const ok = await delivery.publishRetry(tier, failedAttempt);
+        retrySpan.setAttribute("document.ingest.retry.published", ok);
+        return ok;
+      },
+    );
+    if (published) {
       delivery.ack();
       log.warn({ ...context, result: outcome, retryQueue: tier.queue }, "Document ingest retry scheduled");
       return outcome;
@@ -147,10 +175,15 @@ export async function handleDocumentIngestDelivery(
 
   let claim: DocumentClaimResult;
   try {
-    claim = await deps.documents.claim(documentId, version, {
-      workerId: deps.workerId,
-      leaseSeconds: settings.leaseSeconds,
-      maxAttempts: settings.maxAttempts,
+    claim = await withSpan("document ingest claim", {}, async (claimSpan) => {
+      const result = await deps.documents.claim(documentId, version, {
+        workerId: deps.workerId,
+        leaseSeconds: settings.leaseSeconds,
+        maxAttempts: settings.maxAttempts,
+      });
+      claimSpan.setAttribute("document.ingest.claim.result", result.kind);
+      if ("attempts" in result) claimSpan.setAttribute("document.ingest.attempt", result.attempts);
+      return result;
     });
   } catch (error) {
     // PostgreSQL unavailable: nothing was written, so no attempt is counted.
@@ -202,20 +235,32 @@ export async function handleDocumentIngestDelivery(
 
   try {
     let result: ReplaceDocumentChunksResult;
+    const endIndexing = documentIngestDuration.startTimer();
     try {
       const deadline = AbortSignal.timeout(settings.deadlineMs);
       const signal =
         deps.shutdownSignal === undefined ? deadline : AbortSignal.any([deadline, deps.shutdownSignal]);
-      // Pure and synchronous; a chunker error (bad options) is a bug → transient path.
-      const chunks = chunkMarkdown(claim.content, DEFAULT_CHUNKING).map(({ chunkIndex, content }) => ({
-        chunkIndex,
-        content,
-      }));
-      result = await deps.indexer.replaceDocumentChunks(
-        { documentId, documentVersion: version, source: claim.source, chunks },
-        signal,
+      // Children: `rag embed` per chunk and `rag index` per Qdrant write (operation ingest).
+      result = await withSpan(
+        "document ingest index",
+        { attributes: { "document.ingest.attempt": attempts } },
+        async (indexSpan) => {
+          // Pure and synchronous; a chunker error (bad options) is a bug → transient path.
+          const chunks = chunkMarkdown(claim.content, DEFAULT_CHUNKING).map(
+            ({ chunkIndex, content }) => ({ chunkIndex, content }),
+          );
+          indexSpan.setAttribute("document.ingest.chunks", chunks.length);
+          const indexed = await deps.indexer.replaceDocumentChunks(
+            { documentId, documentVersion: version, source: claim.source, chunks },
+            signal,
+          );
+          indexSpan.setAttribute("document.ingest.collection", indexed.collection);
+          return indexed;
+        },
       );
+      endIndexing({ outcome: "ok" });
     } catch (error) {
+      endIndexing({ outcome: "error" });
       // Any failure after the shutdown abort counts as the abort (as reviews, P5.6).
       if (deps.shutdownSignal?.aborted === true) return await releaseForShutdown(error);
       return await handleIndexError(error);
@@ -228,6 +273,7 @@ export async function handleDocumentIngestDelivery(
     });
     delivery.ack();
     if (recorded) {
+      documentIngestChunksTotal.inc(result.chunkCount);
       log.info(
         { attempts, chunks: result.chunkCount, collection: result.collection, result: "indexed" },
         "Document indexed",
