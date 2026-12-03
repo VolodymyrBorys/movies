@@ -10,6 +10,7 @@
     "worker": "SERVICE_NAME=movies-worker node --env-file-if-exists=.env src/worker.ts",
     "dev:otel": "OTEL_TRACES_EXPORTER=otlp OTEL_LOGS_EXPORTER=otlp OTEL_EXPORTER_OTLP_PROTOCOL=http/protobuf OTEL_EXPORTER_OTLP_ENDPOINT=http://localhost:4318 node --env-file-if-exists=.env --import ./src/instrumentation.ts --watch src/server.ts",
     "worker:otel": "SERVICE_NAME=movies-worker OTEL_TRACES_EXPORTER=otlp OTEL_LOGS_EXPORTER=otlp OTEL_EXPORTER_OTLP_PROTOCOL=http/protobuf OTEL_EXPORTER_OTLP_ENDPOINT=http://localhost:4318 node --env-file-if-exists=.env --import ./src/instrumentation.ts src/worker.ts",
+    "ingest:documents": "SERVICE_NAME=movies-cli node --env-file-if-exists=.env scripts/ingest-documents.ts",
     "verify:trace": "node --env-file-if-exists=.env scripts/verify-trace-e2e.ts",
     "migrate:up": "node --env-file-if-exists=.env scripts/migrate.ts up",
     "migrate:down": "node --env-file-if-exists=.env scripts/migrate.ts down",

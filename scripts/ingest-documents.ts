@@ -2,9 +2,9 @@
 // `document.ingest.requested` in message_outbox — the worker's outbox relay publishes it,
 // the ingestion consumer chunks, embeds and indexes it. Nothing is embedded or indexed here.
 //
-// Run (owner; writes PostgreSQL):
-//   node --env-file-if-exists=.env scripts/ingest-documents.ts eval/corpus
-//   node --env-file-if-exists=.env scripts/ingest-documents.ts docs/progress/rag.md --force
+// Run (owner; writes PostgreSQL) — the npm script sets SERVICE_NAME=movies-cli for the logs:
+//   npm run ingest:documents -- eval/corpus
+//   npm run ingest:documents -- docs/progress/rag.md --force
 // Arguments: files (any text file) and/or directories (*.md, recursively).
 // Options:
 //   --force    new version even for unchanged content: re-index after a chunking or

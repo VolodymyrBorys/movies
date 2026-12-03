@@ -60,6 +60,10 @@ describe("loadConfig", () => {
     expect(config.worker.metricsPort).toBe(9500);
   });
 
+  it("accepts movies-cli for CLI scripts", () => {
+    expect(loadConfig({ ...required, SERVICE_NAME: "movies-cli" }).serviceName).toBe("movies-cli");
+  });
+
   it("rejects an unknown SERVICE_NAME (it becomes a metric label)", () => {
     expect(() => loadConfig({ ...required, SERVICE_NAME: "anything-else" })).toThrow(
       /SERVICE_NAME/,
