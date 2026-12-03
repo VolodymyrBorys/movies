@@ -100,6 +100,23 @@ Server-side checks over the run window (`measuredFrom .. finishedAt` in the summ
 
 Results (owner, 2026-12-03): only `healthy`, three failed runs, all on preconditions (empty collection, then the Gemini stub instead of the fault client) — details in `docs/learning/current-phase.md` → P7.6. The remaining drills are **deferred** (owner); the alert expectations above are unobserved.
 
+### P7.4 Ollama contention (search during ingestion; measurement, not a baseline)
+
+`load/k6/search-contention.ts` (`npm run k6:contention`): `POST /v1/knowledge-base/search` at 2/s in a `baseline` window (0–60 s, no ingestion) and a `contention` window (90–180 s) while the owner's loop re-ingests `eval/corpus` with `--force` (command and preconditions in the script header: worker with `EMBEDDING_PROVIDER=ollama`, API with RAG config). A probe of the worker's `document_ingest_chunks_total` every 5 s proves the windows: no growth in `baseline`, growth in ≥ 80% of `contention` probes. Latency and 504 are reported, not thresholds.
+
+Results (owner, 2026-12-03, `runs/2026-12-03T13-12-40-717Z-search-contention.json`; worker prefetch 2, up to 32 concurrent embeds per document):
+
+| Window | n | med | p95 | p99 | max | failed | 504 | ingest-active probes |
+| --- | --- | --- | --- | --- | --- | --- | --- | --- |
+| baseline | 120 | 34.9 ms | 42.1 ms | 365.5 ms | 942.8 ms | 0% | 0 | 0% |
+| contention | 180 | 77.9 ms | 911.0 ms | 1072.0 ms | 1105.4 ms | 0% | 0 | 72.2% |
+
+- Run status: **fail** on the control `ingest_active{window:contention}` (72.2% < 80%) — the loop slept 10 s between ~12 s rounds, so ~¼ of the window had no ingestion. The latency numbers are valid but diluted (contention effect understated). Loop changed to `sleep 1` (not re-run).
+- **Contention confirmed for latency:** p95 42 → 911 ms (~22×), median ~2×; search waits behind ingest embeds in Ollama's queue.
+- **Deadline not reached at this load:** max 1.1 s vs the 5 s search deadline, 0 × 504. Not proven for higher search rates, larger documents or higher prefetch.
+- Baseline tail (p99 365 ms, max 943 ms with no ingestion) is unexplained; hypothesis: Ollama model (re)load after `keep_alive` expiry on the first requests. Not checked.
+- No change to ingestion concurrency (owner decision pending); options in `docs/progress/rag.md` → Ingestion via queue.
+
 ### Repeatability
 
 Each rate near the knee: 3 runs (`RUN_LABEL=r400-1`, `-2`, `-3`). Agreed variance (hypothesis, revisit after the first runs): p95 within ±10% across runs.

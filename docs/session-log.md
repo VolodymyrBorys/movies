@@ -5,7 +5,7 @@ Last session only; rewritten on each save. Previous checkpoints: `docs/sessions/
 
 ## 2026-12-03 (session 16) · P7.4 closed (consumer, observability, live run)
 
-Branch `p7-rag`. Commits: `5ffa8c8` (step 4 consumer), `e4465a0` (step 5 metrics/spans/alerts), `75faf63` (`movies-cli` service name for the producer CLI); closing docs = this save. Not pushed (owner). Untracked, owner's: k6 summaries in `docs/perf/runs/` (`2026-12-01T07-4*`, `2026-12-03T10-*`).
+Branch `p7-rag`. Commits: `5ffa8c8` (step 4 consumer), `e4465a0` (step 5 metrics/spans/alerts), `75faf63` (`movies-cli` service name for the producer CLI); closing docs = this save. Not pushed (owner). The 6 untracked k6 summaries deleted (owner's permission).
 
 ### Completed
 - Session start: session-15 checkpoint consistent with git (`ac17a3a`).
@@ -21,15 +21,15 @@ Branch `p7-rag`. Commits: `5ffa8c8` (step 4 consumer), `e4465a0` (step 5 metrics
 ### Verification
 - Assistant: `npx tsc -p .` 0; vitest excl. `src/routes/**`, `metrics-server.test.ts` → 677/677; handler mutations 7/7, alert mutations 5/5 caught; `promtool check rules` + `test rules` (4 files) SUCCESS; `probe-span-safety` pass; `ingest:documents --dry-run eval/corpus` 6 ok.
 - Owner: live run above (logs, SQL, Qdrant counts, worker `/metrics`).
-- **Not verified / not reported:** `npm run test:integration` incl. `documents.repository.int.test.ts` and `document-ingestion.repository.int.test.ts`; payload index creation; new alerts not loaded/seen firing; route tests not re-run; no broker integration test for the document topology; no Grafana panels for ingestion.
+- Owner (after the save): `npm run test:integration` run (reported as passed, count not recorded), Prometheus reloaded, branch pushed; k6 Ollama contention run (`docs/perf/baseline.md` → P7.4 Ollama contention).
+- **Not verified / not reported:** payload index creation; new alerts not loaded/seen firing; route tests not re-run; no broker integration test for the document topology; no Grafana panels for ingestion.
 
 ### Known issues
-- Ollama contention (hypothesis): ingestion sends up to 32 concurrent embeds (0.61 s per call = queueing); query-time embeds of search/answer share that queue and may hit the 5 s search deadline during an ingest.
+- Ollama contention (measured): search p95 42 → 911 ms during ingestion at 2 req/s, 0 × 504; the run's overlap control failed (72% < 80%, loop fixed, not re-run); ingestion concurrency not bounded.
 - Fencing by lease only (`// LAB:` in the handler); no reconciliation of pending documents after a DLQ'd message (fix: `--force`).
 - Live collection holds the 5 random-ID points of `scripts/test-qdrant-upsert.ts`.
 - Carried over: `minScore` 0.65 hypothesis; golden set not reviewed (`rag.md` #21); movies-list SLO silent in a total outage; **collector config `c806dce` not validated**; P6 open items; `p6-tracing` not merged to `master`; P5 and P7.6 live drills deferred.
 
 ### Next steps
-1. Owner: `npm run test:integration`; `curl -X POST localhost:9090/-/reload`; `git push`; decide on the untracked k6 files.
-2. Owner decides: run P7 exercises / P7.6 drills (optionally measure Ollama contention: k6 search during an ingest) or close P7 with open items and move on (P8 needs answer-quality eval).
-3. Owner, before any collector restart: `docker compose -f observability/compose.yml --env-file observability/.env run --rm otel-collector validate --config=/etc/otelcol/config.yaml`.
+1. Owner decides: run P7 exercises / P7.6 drills (optionally measure Ollama contention: k6 search during an ingest) or close P7 with open items and move on (P8 needs answer-quality eval).
+2. Owner, before any collector restart: `docker compose -f observability/compose.yml --env-file observability/.env run --rm otel-collector validate --config=/etc/otelcol/config.yaml`.
