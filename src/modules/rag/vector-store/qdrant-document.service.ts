@@ -1,14 +1,19 @@
-import { randomUUID } from "node:crypto";
 import { embeddingService } from "../embedding/embedding.service.ts";
 import { getQdrantClient } from "../../../infrastructure/qdrant/qdrant.client.ts";
 import type { Schemas } from "@qdrant/js-client-rest";
+import { RagInputError, RagUpstreamError, toUpstreamError } from "../rag.errors.ts";
+import { pointIdFor } from "./point-id.ts";
 import type {
   QdrantDocumentPayload,
+  QdrantIndexedChunkPayload,
   UpsertDocumentsResult,
 } from "./qdrant.types.ts";
 
 // Collection and vector size come from the embedding model that computes the vectors
 // (embeddingService.profile, P7.2): vectors of two models never share a collection.
+//
+// Point IDs are deterministic (pointIdFor(documentId, chunkIndex), P7.4): writing the same
+// chunk twice overwrites one point — upserts are idempotent.
 const BATCH_SIZE = 32;
 
 export interface QdrantDocumentInput {
@@ -18,11 +23,33 @@ export interface QdrantDocumentInput {
   chunkIndex: number;
 }
 
+export interface DocumentChunkInput {
+  chunkIndex: number;
+  content: string;
+}
+
+export interface ReplaceDocumentChunksInput {
+  /** documents.id (uuid). */
+  documentId: string;
+  /** documents.version being indexed; stored in every point's payload. */
+  documentVersion: number;
+  source: string;
+  /** All chunks of this version, chunkIndex 0..n-1. */
+  chunks: readonly DocumentChunkInput[];
+}
+
+export interface ReplaceDocumentChunksResult {
+  collection: string;
+  chunkCount: number;
+  pointIds: string[];
+}
+
 export class QdrantDocumentService {
   async upsertDocument(document: QdrantDocumentInput): Promise<void> {
     await this.upsertDocuments([document]);
   }
 
+  /** Direct upsert of hand-made chunks (scripts). Queue ingestion uses replaceDocumentChunks. */
   async upsertDocuments(
     documents: QdrantDocumentInput[],
   ): Promise<UpsertDocumentsResult> {
@@ -57,17 +84,12 @@ export class QdrantDocumentService {
           };
 
           return {
-            id: randomUUID(),
+            id: pointIdFor(document.documentId, document.chunkIndex),
             vector,
             payload,
           };
         }),
       );
-
-      await getQdrantClient().upsert(embeddingService.profile.collection, {
-        wait: true,
-        points,
-      });
 
       await getQdrantClient().upsert(embeddingService.profile.collection, {
         wait: true,
@@ -83,6 +105,111 @@ export class QdrantDocumentService {
       pointIds,
       batchSize: BATCH_SIZE,
     };
+  }
+
+  /**
+   * Makes the collection hold exactly the given chunks for this document (P7.4):
+   *   1. upsert every chunk (deterministic IDs: chunk i of the previous version is
+   *      overwritten in place),
+   *   2. delete this document's points whose documentVersion is not this version — the
+   *      chunks the new version no longer has.
+   * Upsert first, delete second: search never sees the document missing, at worst (between
+   * the two steps) a few extra old chunks. Safe to repeat (redelivery): same IDs, same
+   * delete.
+   *
+   * LAB: simplified — not atomic across batches: if batch 2 fails, batch 1 already holds
+   * the new version, mixed with old chunks until a retry completes. Production with very
+   * large documents would index into a fresh version and switch an alias/filter instead.
+   *
+   * Errors: invalid input → RagInputError (permanent); embedding/Qdrant failures →
+   * RagUpstreamError with `retryable`; a cancelled `signal` rethrows as is.
+   */
+  async replaceDocumentChunks(
+    input: ReplaceDocumentChunksInput,
+    signal?: AbortSignal,
+  ): Promise<ReplaceDocumentChunksResult> {
+    this.validateReplaceInput(input);
+
+    const { documentId, documentVersion, source, chunks } = input;
+    const { collection } = embeddingService.profile;
+    const pointIds: string[] = [];
+
+    for (let offset = 0; offset < chunks.length; offset += BATCH_SIZE) {
+      const batch = chunks.slice(offset, offset + BATCH_SIZE);
+      const indexedAt = new Date().toISOString();
+
+      // Embedding errors arrive typed (RagUpstreamError "embed") from the provider.
+      const points: Schemas["PointStruct"][] = await Promise.all(
+        batch.map(async (chunk): Promise<Schemas["PointStruct"]> => {
+          const vector = await embeddingService.embedDocument(chunk.content, signal);
+          this.validateVector(vector);
+
+          const payload: QdrantIndexedChunkPayload = {
+            documentId,
+            documentVersion,
+            content: chunk.content,
+            source,
+            chunkIndex: chunk.chunkIndex,
+            indexedAt,
+          };
+
+          return { id: pointIdFor(documentId, chunk.chunkIndex), vector, payload };
+        }),
+      );
+
+      // The Qdrant client has no per-request AbortSignal: check before each write.
+      signal?.throwIfAborted();
+      try {
+        await getQdrantClient().upsert(collection, { wait: true, points });
+      } catch (error: unknown) {
+        throw toUpstreamError("index", error, signal);
+      }
+
+      pointIds.push(...points.map((point) => String(point.id)));
+    }
+
+    signal?.throwIfAborted();
+    try {
+      // Needs the payload index on documentId (QdrantCollectionService.ensureCollection),
+      // otherwise Qdrant scans the whole collection for the filter.
+      await getQdrantClient().delete(collection, {
+        wait: true,
+        filter: {
+          must: [{ key: "documentId", match: { value: documentId } }],
+          must_not: [{ key: "documentVersion", match: { value: documentVersion } }],
+        },
+      });
+    } catch (error: unknown) {
+      throw toUpstreamError("index", error, signal);
+    }
+
+    return { collection, chunkCount: chunks.length, pointIds };
+  }
+
+  private validateReplaceInput(input: ReplaceDocumentChunksInput): void {
+    if (!input.documentId.trim()) {
+      throw new RagInputError("documentId cannot be empty");
+    }
+    if (!input.source.trim()) {
+      throw new RagInputError("source cannot be empty");
+    }
+    if (!Number.isInteger(input.documentVersion) || input.documentVersion < 1) {
+      throw new RagInputError("documentVersion must be a positive integer");
+    }
+    if (input.chunks.length === 0) {
+      // Zero chunks would delete every point of the document and index nothing.
+      throw new RagInputError("A document needs at least one chunk");
+    }
+    // 0..n-1 in order: anything else means the caller lost or duplicated a chunk, and the
+    // stale delete would keep a wrong set of points.
+    for (const [position, chunk] of input.chunks.entries()) {
+      if (chunk.chunkIndex !== position) {
+        throw new RagInputError(`Chunk at position ${position} has chunkIndex ${chunk.chunkIndex}`);
+      }
+      if (!chunk.content.trim()) {
+        throw new RagInputError(`Chunk ${position} has empty content`);
+      }
+    }
   }
 
   private validateDocuments(documents: QdrantDocumentInput[]): void {
@@ -107,14 +234,20 @@ export class QdrantDocumentService {
 
   private validateVector(vector: number[]): void {
     const expected = embeddingService.profile.dimensions;
+    // Permanent: the model answers like this every time (wrong profile/model), retrying
+    // can't help.
     if (vector.length !== expected) {
-      throw new Error(
+      throw new RagUpstreamError(
+        "embed",
         `Invalid embedding dimensions: expected ${expected}, received ${vector.length}`,
+        { retryable: false },
       );
     }
 
     if (!vector.every(Number.isFinite)) {
-      throw new Error("Embedding contains invalid numeric values");
+      throw new RagUpstreamError("embed", "Embedding contains invalid numeric values", {
+        retryable: false,
+      });
     }
   }
 }

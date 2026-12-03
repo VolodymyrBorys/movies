@@ -7,7 +7,9 @@ import { RagNotConfiguredError } from "../../config/rag.ts";
 // rethrow whatever the SDK threw (often a bare AbortError) and the caller decides by
 // `signal.reason` (deadline vs client disconnect vs shutdown).
 
-export type RagStage = "embed" | "search" | "generate";
+// "index" = writes to Qdrant during ingestion (P7.4); errors only so far — the stage metric
+// (RagMetricStage in infrastructure/metrics.ts) has no "index" series yet.
+export type RagStage = "embed" | "search" | "generate" | "index";
 
 /** Invalid input that reached a service (normally stopped earlier by Zod). */
 export class RagInputError extends Error {
