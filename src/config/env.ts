@@ -22,7 +22,7 @@ const LOG_LEVELS = [
   "silent",
 ] as const;
 
-const SERVICE_NAMES = ["movies-api", "movies-worker"] as const;
+const SERVICE_NAMES = ["movies-api", "movies-worker", "movies-cli"] as const;
 
 // Must stay below the 15 s forced-exit timer in server.ts (delay counts toward it).
 const MAX_SHUTDOWN_DELAY_MS = 10_000;
@@ -46,7 +46,8 @@ const EnvSchema = z
       .default("development"),
 
     // Which process this is: `service` in logs and metrics. An enum, not free text: the value
-    // becomes a metric label. `npm run worker` sets movies-worker.
+    // becomes a metric label. `npm run worker` sets movies-worker; CLI scripts that write
+    // data (`npm run ingest:documents`) set movies-cli so their logs aren't taken for the API's.
     SERVICE_NAME: z.enum(SERVICE_NAMES).default("movies-api"),
     PORT: port.default(3000),
     // Worker process only (P5.5): its /metrics endpoint (the worker has no API server).

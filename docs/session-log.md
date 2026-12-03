@@ -3,35 +3,38 @@
 Last session only; rewritten on each save. Previous checkpoints: `docs/sessions/archive/` (history, not read at session start).
 "owner" = verified by the repository owner outside the assistant sandbox. Plan: `docs/learning-roadmap.md`, active phase: `docs/learning/current-phase.md`; per-topic details: `docs/progress/`.
 
-## 2026-12-03 (session 15) · P7.6 closed (panels, k6 drills scenario; live drills deferred); P7.4 steps 1–3 (documents table, Qdrant writes, producer)
+## 2026-12-03 (session 16) · P7.4 closed (consumer, observability, live run); Ollama contention measured
 
-Branch `p7-rag`. Commits: `7db7aac` (P7.6 step 4 panels), `820f3bd` (P7.6 step 6 k6 drills, P7.6 closed), `b367483` (P7.4 steps 1–2), `61a76af` (P7.4 step 3). Not pushed: everything after `13a180d` (`c5cc0ff` … `61a76af`, 8 commits). **Uncommitted:** this doc save. Untracked, owner's: k6 summaries `docs/perf/runs/2026-12-01T07-4*` (P6.5b) and `2026-12-03T10-*` (today's failed `healthy`/rate-limit runs) — owner decides.
+Branch `p7-rag`. Commits: `5ffa8c8` (step 4 consumer), `e4465a0` (step 5 metrics/spans/alerts), `75faf63` (`movies-cli` service name for the producer CLI), `bfa9779` (close P7.4 docs), `faa2885` (k6 contention scenario + results); final docs = this save. Pushed by the owner up to `bfa9779`; `faa2885` and this save not pushed.
 
 ### Completed
-- Session start: session-14 checkpoint "step 3 uncommitted" already outdated (`fcb3fe3`).
-- P7.6 step 4: Grafana row "RAG answer & rate limiting (P7)" in `movies-api.json` (6 panels).
-- P7.6 step 6: `load/k6/rag-answer.ts` (`npm run k6:rag`, modes healthy/flaky/storm/deadline/cancel, `abortOnFail` on the first unexpected response), expected alerts + PromQL in `docs/perf/baseline.md` → P7.6; `rate-limit.ts` `PRE_VUS` max(10, 2×RATE), header corrected. P7.6 closed by the owner with live drills deferred.
-- Owner runs found: local `technical_documents_nomic` was empty → owner ran `scripts/test-qdrant-upsert.ts` once (5 points); default k6 question changed to the WAL chunk (context 3 chunks confirmed by the owner's run).
-- P7.4 plan + D1–D4 approved; step 1 migration `1796295357874_documents.sql`; step 2 `point-id.ts` (uuid v5), `replaceDocumentChunks`, payload index, double-upsert bug fixed; step 3 `src/modules/documents/` + `scripts/ingest-documents.ts`.
-- P7.4 step 4 design (E1–E5) proposed, **not approved** — in `current-phase.md` → P7.4.
+- Session start: session-15 checkpoint consistent with git (`ac17a3a`).
+- P7.4 step 4 (owner approved E1 = A, E2–E5): `QueueConsumer` extracted from `ReviewConsumer` (review tests unchanged), `assertWorkQueueTopology` + `documents.ingest` topology, `document-ingestion.repository.ts`, `document-ingest-handler.ts`, worker wiring (consumer only with Ollama), Gemini stub refusal typed permanent.
+- P7.4 step 5: `document_ingest_*` metrics, embed `operation="ingest"`, Qdrant writes as stage `index`, spans `document ingest {delivery,claim,index,retry}`, alerts `DocumentIngestDeadLetterQueueNotEmpty`, `DocumentIngestFailures` + runbooks.
+- `SERVICE_NAME=movies-cli` + `npm run ingest:documents`; `migrate` needs nothing (console logging, no `service` field).
+- P7.4 step 6 (owner live run): 6 docs v1 indexed (297 chunks), re-run unchanged, `tracing.md` v2 (123 chunks) → v3 (95), Qdrant 95 points / 0 of other versions; avg 2.05 s per document, embed ≈ 98% of it.
+- Ollama contention: `load/k6/search-contention.ts` (`npm run k6:contention`; baseline vs contention window, worker `/metrics` probe proves the overlap). Owner run: search p95 42 → 911 ms during ingestion, max 1.1 s, 0 × 504 at 2 req/s. Results: `docs/perf/baseline.md` → P7.4 Ollama contention.
+- 6 untracked k6 summaries in `docs/perf/runs/` deleted (owner's permission; results already in docs).
 
 ### Decisions
-- Owner: P7.6 drills deferred (time); P7.4 D1 claim check, D2 CLI producer (no endpoint before auth; auth + Angular frontend planned later), D3 version vs indexed_version, D4 upsert then delete stale; 1 MB content cap.
-- Assistant: status derived from versions (no column); SHA-256 in the app (no generated column); `source` must be cwd-relative; new `RagStage` `index`; invalid vectors = permanent `RagUpstreamError`. Why: `docs/progress/rag.md` → Ingestion via queue.
+- Owner: E1 = A (shared consumer), E2–E5 as proposed; close P7.4 after the live run.
+- Assistant: given-up versions acked (state in `failed_version`) → separate `DocumentIngestFailures` alert; no consumers-missing / backlog alert; deadline 120 s / lease 180 s kept. Why: `docs/progress/rag.md` → Ingestion via queue.
+- Assistant: failed overlap control fixed in the loop (`sleep 10` → `sleep 1`), threshold 80% kept (not lowered after seeing the result).
+- Assistant recommendation (owner not yet decided): don't bound ingestion embed concurrency now — no 504 at this load; revisit with an HTTP ingest endpoint or larger documents.
 
 ### Verification
-- Assistant: `npx tsc -p .` 0; `npx tsc -p load/k6` 0; `k6 inspect` all 5 modes (+ invalid params rejected); `promtool check rules` on the 34 dashboard expressions (wrapped as recording rules) → SUCCESS; dashboard JSON parse + unique ids + no overlap; vitest excl. `src/routes/**`, `metrics-server.test.ts` → 624/624 (48 files); `probe-span-safety` pass; mutation checks `qdrant-document.service.test.ts` 5/5 caught; `ingest-documents.ts --dry-run eval/corpus` → 6 ok, NUL file and `../` path refused.
-- Owner: k6 `rate-limit` → limiter green (29 allowed of 30 ± 4), failed only `dropped_iterations` 1 (fixed); `rag-answer healthy` ×3 failed on preconditions (no context, empty collection, stub instead of fault) — no passing drill.
-- **Not verified:** migration not applied by the assistant (temporary local PG refused by the owner); `documents.repository.int.test.ts` not run; payload index not created in the real Qdrant; dashboard not seen in Grafana; no RAG alert seen firing; route tests not re-run.
+- Assistant: `npx tsc -p .` 0; vitest excl. `src/routes/**`, `metrics-server.test.ts` → 677/677; handler mutations 7/7, alert mutations 5/5 caught; `promtool check rules` + `test rules` (4 files) SUCCESS; `probe-span-safety` pass; `ingest:documents --dry-run eval/corpus` 6 ok; `npm run k6:typecheck` 0, `k6 inspect` of the contention scenario.
+- Owner: live run above (logs, SQL, Qdrant counts, worker `/metrics`); `npm run test:integration` (reported passed, count not recorded); Prometheus reloaded; contention k6 run (threshold `ingest_active{window:contention}` FAIL 72.2% < 80%, all others ok).
+- **Not verified:** contention re-run with the fixed loop; contention at higher search rates / larger documents / `/v1/rag/answer`; baseline tail (p99 365 ms without ingestion; hypothesis: Ollama model reload after `keep_alive`); payload index creation; new alerts not seen firing; route tests not re-run; no broker integration test for the document topology; no Grafana panels for ingestion.
 
 ### Known issues
-- Don't run the real `ingest-documents.ts` before step 4: no queue bound → relay returns every message, dead-letters after 20 attempts.
-- Points from `scripts/test-qdrant-upsert.ts` keep random IDs; re-running it duplicates them once.
-- Embedding timing: `embedDocument` records `operation="retrieval"` → ingestion would pollute query-time latency (step 5).
-- Carried over: `minScore` 0.65 hypothesis; golden set not reviewed (`rag.md` #21); movies-list SLO silent in a total outage; Ollama timeout vs 5 s search deadline unmeasured; **collector config `c806dce` not validated**; P6 open items; `p6-tracing` not merged to `master`; P5 live drills deferred.
+- Ollama contention: search latency ×22 at p95 during ingestion, ingestion concurrency unbounded (up to 32 embeds per document, prefetch 2).
+- Fencing by lease only (`// LAB:` in the handler); no reconciliation of pending documents after a DLQ'd message (fix: `--force`).
+- `documents.version` of the corpus grew (~15) from the `--force` loop; harmless.
+- Live collection holds the 5 random-ID points of `scripts/test-qdrant-upsert.ts`.
+- Carried over: `minScore` 0.65 hypothesis; golden set not reviewed (`rag.md` #21); movies-list SLO silent in a total outage; **collector config `c806dce` not validated**; P6 open items; `p6-tracing` not merged to `master`; P5 and P7.6 live drills deferred.
 
 ### Next steps
-1. Owner: decide P7.4 step 4 E1 (A generalize `ReviewConsumer`, recommended / B copy) and E2–E5 (`current-phase.md` → P7.4).
-2. Owner: `npm run migrate:up`; `npm run test:integration`; `node --env-file-if-exists=.env scripts/create-qdrant-collection.ts`; `git push`; decide on the untracked k6 files; `curl -X POST localhost:9090/-/reload`.
-3. Assistant: P7.4 step 4 (consumer), then step 5 (metrics/spans/DLQ alert, ingest `operation`), step 6 (owner live run: ingest `eval/corpus`, re-run → unchanged, edit → v2 + stale points gone).
-4. Owner, before any collector restart: `docker compose -f observability/compose.yml --env-file observability/.env run --rm otel-collector validate --config=/etc/otelcol/config.yaml`.
+1. Owner: `git push` (`faa2885` + this save).
+2. Owner decides: run P7 exercises / P7.6 drills / contention re-run (`sleep 1` loop, optionally `-e RATE=5`), or close P7 with open items and move on (P8 needs answer-quality eval).
+3. Owner, before any collector restart: `docker compose -f observability/compose.yml --env-file observability/.env run --rm otel-collector validate --config=/etc/otelcol/config.yaml`.

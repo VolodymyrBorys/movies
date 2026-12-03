@@ -2,6 +2,7 @@ import { embeddingService } from "../embedding/embedding.service.ts";
 import { getQdrantClient } from "../../../infrastructure/qdrant/qdrant.client.ts";
 import type { Schemas } from "@qdrant/js-client-rest";
 import { RagInputError, RagUpstreamError, toUpstreamError } from "../rag.errors.ts";
+import { timeStage } from "../rag-metrics.ts";
 import { pointIdFor } from "./point-id.ts";
 import type {
   QdrantDocumentPayload,
@@ -159,19 +160,17 @@ export class QdrantDocumentService {
 
       // The Qdrant client has no per-request AbortSignal: check before each write.
       signal?.throwIfAborted();
-      try {
+      await this.indexWrite(signal, async () => {
         await getQdrantClient().upsert(collection, { wait: true, points });
-      } catch (error: unknown) {
-        throw toUpstreamError("index", error, signal);
-      }
+      });
 
       pointIds.push(...points.map((point) => String(point.id)));
     }
 
     signal?.throwIfAborted();
-    try {
-      // Needs the payload index on documentId (QdrantCollectionService.ensureCollection),
-      // otherwise Qdrant scans the whole collection for the filter.
+    // Needs the payload index on documentId (QdrantCollectionService.ensureCollection),
+    // otherwise Qdrant scans the whole collection for the filter.
+    await this.indexWrite(signal, async () => {
       await getQdrantClient().delete(collection, {
         wait: true,
         filter: {
@@ -179,11 +178,20 @@ export class QdrantDocumentService {
           must_not: [{ key: "documentVersion", match: { value: documentVersion } }],
         },
       });
-    } catch (error: unknown) {
-      throw toUpstreamError("index", error, signal);
-    }
+    });
 
     return { collection, chunkCount: chunks.length, pointIds };
+  }
+
+  /** One Qdrant write of ingestion: span `rag index`, stage metric index/ingest, typed errors. */
+  private indexWrite(signal: AbortSignal | undefined, write: () => Promise<void>): Promise<void> {
+    return timeStage({ stage: "index", operation: "ingest" }, signal, async () => {
+      try {
+        await write();
+      } catch (error: unknown) {
+        throw toUpstreamError("index", error, signal);
+      }
+    });
   }
 
   private validateReplaceInput(input: ReplaceDocumentChunksInput): void {

@@ -57,7 +57,10 @@ export class EmbeddingService {
       throw new RagInputError("Text cannot be empty");
     }
 
-    return timeStage({ stage: "embed", operation: "retrieval" }, signal, (span) => {
+    // Document embeds belong to ingestion (P7.4): a separate series keeps the query-time
+    // embed latency (operation "retrieval") clean.
+    const operation = taskType === "RETRIEVAL_DOCUMENT" ? "ingest" : "retrieval";
+    return timeStage({ stage: "embed", operation }, signal, (span) => {
       span.setAttributes({
         "rag.embed.task_type": taskType,
         "rag.embed.provider": this.provider.profile.provider,

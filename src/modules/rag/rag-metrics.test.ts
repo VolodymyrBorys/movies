@@ -18,6 +18,8 @@ describe("timeStage", () => {
     const expected = [
       ["embed", "retrieval"],
       ["search", "retrieval"],
+      ["embed", "ingest"],
+      ["index", "ingest"],
       ["generate", "answer"],
       ["generate", "review"],
     ].flatMap(([stage, operation]) =>

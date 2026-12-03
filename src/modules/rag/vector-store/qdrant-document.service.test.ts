@@ -40,6 +40,8 @@ vi.mock("../embedding/embedding.service.ts", async () => {
 const { QdrantDocumentService } = await import("./qdrant-document.service.ts");
 const { pointIdFor } = await import("./point-id.ts");
 const { RagInputError, RagUpstreamError } = await import("../rag.errors.ts");
+const { ragStageDuration } = await import("../../../infrastructure/metrics.ts");
+const { metricValue } = await import("../../../test/metric-value.ts");
 const { EMBEDDING_PROFILES } = await import("../embedding/embedding-provider.ts");
 
 const COLLECTION = EMBEDDING_PROFILES.ollama.collection;
@@ -190,6 +192,31 @@ describe("QdrantDocumentService.replaceDocumentChunks", () => {
       new QdrantDocumentService().replaceDocumentChunks(input(1), controller.signal),
     ).rejects.toThrow("shutdown");
     expect(calls).toHaveLength(0);
+  });
+});
+
+describe("QdrantDocumentService.replaceDocumentChunks timing (P7.4 step 5)", () => {
+  const writes = (outcome: string) =>
+    metricValue(ragStageDuration, { stage: "index", operation: "ingest", outcome }, "_count");
+
+  it("times every Qdrant write as stage index / operation ingest", async () => {
+    const before = await writes("ok");
+
+    await new QdrantDocumentService().replaceDocumentChunks(input(33));
+
+    // 2 upsert batches + 1 delete.
+    expect(await writes("ok")).toBe(before + 3);
+  });
+
+  it("records a failed write as error and still throws the typed error", async () => {
+    const before = await writes("error");
+    qdrant.delete = () => Promise.reject(new FakeQdrantError(502));
+
+    await expect(new QdrantDocumentService().replaceDocumentChunks(input(1))).rejects.toMatchObject({
+      name: "RagUpstreamError",
+      stage: "index",
+    });
+    expect(await writes("error")).toBe(before + 1);
   });
 });
 
