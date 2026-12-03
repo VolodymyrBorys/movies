@@ -1,7 +1,8 @@
 import { randomUUID } from "node:crypto";
-import type { RecoveringChannelModel } from "amqplib";
+import type { ChannelModel, RecoveringChannelModel } from "amqplib";
 import { config } from "./config/env.ts";
 import { rabbitMqConfig, RabbitMqNotConfiguredError } from "./config/rabbitmq.ts";
+import { ragConfig } from "./config/rag.ts";
 import { logger as rootLogger } from "./infrastructure/logger.ts";
 import { metricsRegistry } from "./infrastructure/metrics.ts";
 import { startMetricsServer, type MetricsServer } from "./infrastructure/metrics-server.ts";
@@ -10,14 +11,23 @@ import { connectRabbitMq } from "./infrastructure/rabbitmq.ts";
 import { flushTracing } from "./infrastructure/tracing.ts";
 import { loadReviewGeneratorConfig } from "./config/review-generator.ts";
 import { PublishChannel } from "./messaging/publish-channel.ts";
+import { QueueConsumer } from "./messaging/queue-consumer.ts";
 import { ReviewConsumer } from "./messaging/review-consumer.ts";
+import { assertDocumentIngestTopology, DOCUMENTS_INGEST_QUEUE } from "./messaging/topology.ts";
+import { documentIngestionRepository } from "./modules/documents/document-ingestion.repository.ts";
+import { qdrantDocumentService } from "./modules/rag/vector-store/qdrant-document.service.ts";
 import { createReviewGenerator } from "./modules/reviews/review-generator.ts";
 import { reviewJobProcessingRepository } from "./modules/reviews/review-job-processing.repository.ts";
+import {
+  DOCUMENT_INGEST_SETTINGS,
+  handleDocumentIngestDelivery,
+} from "./workers/document-ingest-handler.ts";
 import { startOutboxRelay, stopOutboxRelay } from "./workers/outbox-relay-runner.ts";
 import { handleReviewDelivery, REVIEW_CONSUMER_SETTINGS } from "./workers/review-handler.ts";
 
 // Worker process (P5): the only process that talks to RabbitMQ. The API writes to
-// message_outbox; this process relays it (P5.3) and consumes review jobs (P5.4).
+// message_outbox; this process relays it (P5.3), consumes review jobs (P5.4) and, with RAG
+// configured for Ollama embeddings, document ingestion requests (P7.4).
 //
 //   npm run worker      (= node --env-file-if-exists=.env src/worker.ts)
 //
@@ -47,7 +57,8 @@ const { url } = rabbitMqConfig;
 
 const reviewGeneratorConfig = loadReviewGeneratorConfig(process.env);
 const reviewGenerator = createReviewGenerator(reviewGeneratorConfig);
-const workerId = `review-consumer-${randomUUID()}`;
+const instanceId = randomUUID();
+const workerId = `review-consumer-${instanceId}`;
 
 const publishChannel = new PublishChannel(logger.child({ component: "publish-channel" }));
 // Root-logger child: a nested child() would write `component` twice.
@@ -69,6 +80,52 @@ const reviewConsumer = new ReviewConsumer(
     requeueDelayMs: REVIEW_CONSUMER_SETTINGS.requeueDelayMs,
   },
 );
+
+// Document ingestion (P7.4) embeds with the active profile and writes to Qdrant. Only with
+// Ollama: the Gemini embedding stub refuses documents (every message would fail permanently).
+// Without the consumer the queue topology is still declared, so requests wait in
+// `documents.ingest` instead of being returned to the relay as unroutable.
+const documentIngestionEnabled = ragConfig !== null && ragConfig.embedding.provider === "ollama";
+const documentLogger = rootLogger.child({ component: "document-consumer" });
+const documentConsumer = documentIngestionEnabled
+  ? new QueueConsumer(
+      (delivery) =>
+        handleDocumentIngestDelivery(delivery, {
+          documents: documentIngestionRepository,
+          indexer: qdrantDocumentService,
+          workerId: `document-consumer-${instanceId}`,
+          logger: documentLogger,
+          shutdownSignal: shutdownController.signal,
+        }),
+      documentLogger,
+      {
+        name: "Document consumer",
+        queue: DOCUMENTS_INGEST_QUEUE,
+        assertTopology: assertDocumentIngestTopology,
+        failedAttemptHeader: "x-document-failed-attempt",
+        prefetch: DOCUMENT_INGEST_SETTINGS.prefetch,
+        requeueDelayMs: DOCUMENT_INGEST_SETTINGS.requeueDelayMs,
+      },
+    )
+  : null;
+
+/**
+ * Topology only (no consumer): own short-lived channel; never rejects, so a failure (e.g. 406)
+ * doesn't fail the recovery setup and stop the relay. Not retried until the next reconnect.
+ */
+async function assertDocumentTopologyOnly(model: ChannelModel): Promise<void> {
+  try {
+    const channel = await model.createChannel();
+    try {
+      await assertDocumentIngestTopology(channel);
+    } finally {
+      await channel.close().catch(() => undefined);
+    }
+  } catch (error) {
+    documentLogger.error({ err: error }, "Document ingest topology declaration failed");
+  }
+}
+
 let connection: RecoveringChannelModel | null = null;
 let metricsServer: MetricsServer | null = null;
 
@@ -99,13 +156,28 @@ async function start(): Promise<void> {
     setup: async (model) => {
       await publishChannel.open(model);
       await reviewConsumer.start(model);
+      if (documentConsumer !== null) await documentConsumer.start(model);
+      else await assertDocumentTopologyOnly(model);
     },
   });
   if (isShuttingDown) return;
 
   startOutboxRelay(() => publishChannel.current());
   started = true;
-  logger.info({ reviewGenerator: reviewGeneratorConfig.kind, workerId }, "Worker started");
+  if (documentConsumer === null) {
+    logger.warn(
+      { embeddingProvider: ragConfig?.embedding.provider ?? null },
+      "Document ingestion consumer disabled (needs RAG config with EMBEDDING_PROVIDER=ollama); requests wait in the queue",
+    );
+  }
+  logger.info(
+    {
+      reviewGenerator: reviewGeneratorConfig.kind,
+      documentIngestion: documentConsumer !== null,
+      workerId,
+    },
+    "Worker started",
+  );
 }
 
 async function shutdown(reason: string, exitCode = 0): Promise<void> {
@@ -125,10 +197,13 @@ async function shutdown(reason: string, exitCode = 0): Promise<void> {
 
   logger.info({ reason }, "Worker shutting down");
 
-  // Drain (25 s) + abort grace (5 s) run in parallel with the relay batch (deadline 10 s);
-  // leave 10 s for closing connections.
+  // Drains (25 s) + abort grace (5 s) of both consumers run in parallel with the relay batch
+  // (deadline 10 s); leave 10 s for closing connections.
   const forceExitMs =
-    REVIEW_CONSUMER_SETTINGS.drainTimeoutMs + REVIEW_CONSUMER_SETTINGS.drainAbortGraceMs + 10_000;
+    Math.max(
+      REVIEW_CONSUMER_SETTINGS.drainTimeoutMs + REVIEW_CONSUMER_SETTINGS.drainAbortGraceMs,
+      DOCUMENT_INGEST_SETTINGS.drainTimeoutMs + DOCUMENT_INGEST_SETTINGS.drainAbortGraceMs,
+    ) + 10_000;
   const forceExitTimer = setTimeout(() => {
     logger.fatal({ forceExitMs }, "Worker shutdown timed out");
     process.exit(1);
@@ -136,12 +211,20 @@ async function shutdown(reason: string, exitCode = 0): Promise<void> {
   forceExitTimer.unref();
 
   try {
-    // Independent: the consumer settles on its own channel, the relay on the publish channel.
+    // Independent: each consumer settles on its own channel, the relay on the publish
+    // channel. One shared abort: the first drain that times out aborts both consumers' work
+    // (LAB: simplified — the other consumer's handlers are then released early).
+    const abortInFlight = () => shutdownController.abort(new Error("worker shutting down"));
     await Promise.all([
       reviewConsumer.drain({
         timeoutMs: REVIEW_CONSUMER_SETTINGS.drainTimeoutMs,
         abortGraceMs: REVIEW_CONSUMER_SETTINGS.drainAbortGraceMs,
-        abortInFlight: () => shutdownController.abort(new Error("worker shutting down")),
+        abortInFlight,
+      }),
+      documentConsumer?.drain({
+        timeoutMs: DOCUMENT_INGEST_SETTINGS.drainTimeoutMs,
+        abortGraceMs: DOCUMENT_INGEST_SETTINGS.drainAbortGraceMs,
+        abortInFlight,
       }),
       stopOutboxRelay(),
     ]);

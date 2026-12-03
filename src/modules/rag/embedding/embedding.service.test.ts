@@ -160,9 +160,10 @@ describe("EmbeddingService Gemini stub (default)", () => {
   });
 
   it("refuses to embed documents (stub vectors must not reach Qdrant)", async () => {
-    await expect(new EmbeddingService().embedDocument("document text")).rejects.toThrow(
-      /refusing to embed documents/,
-    );
+    const refusal = new EmbeddingService().embedDocument("document text");
+    await expect(refusal).rejects.toThrow(/refusing to embed documents/);
+    // Permanent: the ingestion consumer (P7.4) must not retry it.
+    await expect(refusal).rejects.toMatchObject({ name: "RagUpstreamError", retryable: false });
     expect(embedContent).not.toHaveBeenCalled();
   });
 

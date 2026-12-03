@@ -197,15 +197,27 @@ Plan and step checklist: `docs/learning/current-phase.md` → P7.4. Decisions ap
 - **Point IDs** = uuid v5 of `documentId:chunkIndex` in a fixed namespace (`vector-store/point-id.ts`, own implementation checked against Python `uuid5`). Not versioned: chunk i of v+1 overwrites chunk i of v in place. Changing the namespace = new IDs for every point (full re-index, old points left behind).
 - **Producer idempotency.** One `INSERT … ON CONFLICT (source) DO UPDATE … WHERE force OR content_sha256 differs`: unchanged content → `unchanged`, no message; changed or `--force` → `version + 1`, previous failure/attempts cleared, outbox row in the same transaction. SHA-256 computed in the app (a generated column would need an IMMUTABLE expression; `convert_to` was not verified as such and a migration can't be fixed after creation). `source` = cwd-relative path; `../` paths refused (source must not depend on the working directory).
 
-Failure modes (designed; consumer not built yet):
+**Consumer (step 4, 2026-12-03, design E1–E5 approved by the owner):**
+
+- **E1 shared consumer.** `ReviewConsumer`'s channel logic moved into `QueueConsumer` (`src/messaging/queue-consumer.ts`: reopen, per-channel single settle, `publishRetry` with confirm + `mandatory`, drain, paused requeue); options `queue`, `assertTopology`, `failedAttemptHeader`, `onHandlerThrew`. `ReviewConsumer` is a thin subclass; review tests unchanged.
+- **E2 topology.** `assertWorkQueueTopology(channel, spec)` declares any work queue; `documents.ingest` (quorum, delivery-limit 10, bound to `document.ingest.requested`), DLQ `documents.ingest.dlq` via `movies.dlx`, retry queues `documents.ingest.retry.{10s,1m,5m}`. Review queue arguments pinned as literals in `topology.test.ts` (a change = 406 on a running broker).
+- **E3 handler** (`src/workers/document-ingest-handler.ts`) + repository (`src/modules/documents/document-ingestion.repository.ts`). Claim under `SELECT … FOR UPDATE`: missing → ack; message version > row → DLQ (`invalid_message`); < row → `superseded` ack; `indexed_version ≥ v` / `failed_version = v` → `duplicate` ack; live lease → `lease_busy` retry (1 m, no attempt); attempts ≥ 5 → `exhausted` (`failed_version = v`) ack; else claimed (attempts + 1, per-claim lease token). Then `chunkMarkdown(DEFAULT_CHUNKING)` → `replaceDocumentChunks` → `complete` (`indexed_version = GREATEST(…, v)`, chunks, collection; guarded by the token). Permanent (`RagInputError`, `retryable: false`) → `fail` (marks `failed_version` only while v is still current) + ack; transient → `release` + retry tier by attempt; last attempt → `exhausted`; shutdown abort → `releaseForShutdown` (attempt refunded) + requeue. Given-up versions are acked, not dead-lettered: `failed_version` holds the state, the DLQ holds only messages nobody can process.
+- **E4 settings** (`DOCUMENT_INGEST_SETTINGS`): prefetch 2, maxAttempts 5, deadline 120 s, lease 180 s, requeue pause 5 s, drain 25 s + 5 s. Deadline/lease are hypotheses (step 6 measures a real document).
+- **E5 worker.** `documents.ingest` topology is declared on every (re)connect; the consumer starts only with RAG config and `EMBEDDING_PROVIDER=ollama` (else a startup warning, messages wait in the queue). The Gemini embedding stub's refusal is now `RagUpstreamError(retryable: false)` (was a plain `Error` → would have been retried 5×).
+
+Failure modes:
 
 - Partial batch write: batch 1 of v+1 written, batch 2 fails → mixed chunks until the retry completes (`// LAB:` in `replaceDocumentChunks`; production: index into a fresh version and switch).
 - Crash between `replaceDocumentChunks` and marking `indexed_version` → redelivery rewrites the same IDs, state converges.
 - Delete of stale points fails → `RagUpstreamError(stage "index")`, retryable by status; old chunks stay until the retry.
 - Lease expiry while a worker still writes (GC pause, stopped process) could let a stale worker overwrite a newer version's points: Qdrant has no conditional writes, so the PG lease token can't fence them. Mitigation in the step 4 design: deadline (120 s) < lease (180 s) + abort check before every Qdrant write (`// LAB:`).
 - Embedding-profile switch: an already indexed version is a duplicate for the consumer → re-index with `--force` (no automatic detection via `indexed_collection` yet).
+- Message dead-lettered by the broker (delivery-limit, crash loop) → document stays pending with nothing queued; DLQ alert comes in step 5, fix = producer `--force` (no reconciliation sweep).
+- Shared shutdown abort: the first consumer whose drain times out aborts both consumers' in-flight work (one `AbortController` in `worker.ts`; `// LAB:`).
 
-Verification so far: unit tests `point-id.test.ts`, `qdrant-document.service.test.ts` (5 mutations caught), `qdrant-collection.service.test.ts`, `document-input.test.ts` (assistant, 2026-12-03); `documents.repository.int.test.ts` written, **not run** (owner); migration not applied/validated by the assistant (sandbox); `ingest-documents.ts --dry-run` on `eval/corpus` → 6 ok.
+Verification step 4 (assistant, 2026-12-03): `npx tsc -p .` 0; unit `topology.test.ts` (+ pinned review arguments, document topology), `queue-consumer.test.ts`, `document-messages.test.ts`, `document-ingest-handler.test.ts` (22; 7/7 mutations caught), `review-consumer.test.ts` / `review-handler.test.ts` unchanged and green; full unit suite excl. route tests 668/668; `probe-span-safety` pass. Written, **not run** (owner): `document-ingestion.repository.int.test.ts` (claim rows, 5 concurrent claims → 1, lease takeover, version races with the producer, CHECKs). Not done: broker integration test for the document topology, live run (step 6).
+
+Verification steps 1–3: unit tests `point-id.test.ts`, `qdrant-document.service.test.ts` (5 mutations caught), `qdrant-collection.service.test.ts`, `document-input.test.ts` (assistant, 2026-12-03); `documents.repository.int.test.ts` written, **not run** (owner); migration not applied/validated by the assistant (sandbox); `ingest-documents.ts --dry-run` on `eval/corpus` → 6 ok.
 
 ## Bugs found and fixed
 
@@ -272,7 +284,7 @@ New (block D):
 
 - ◐ Retrieval quality evaluation — **eval done in P7.3 (2026-12-02)**, see "Retrieval eval"; open: choose and apply `minScore` + chunking defaults, analyse misses, eval against real Qdrant (optional).
 - Async review via RabbitMQ (P5): 202 + job, prefetch as rate limit, DLX on 503, persisted reviews.
-- ◐ Ingestion via queue with deterministic point IDs — P7.4 steps 1–3 done (2026-12-03, see "Ingestion via queue"); consumer (step 4), metrics (step 5), live run open.
+- ◐ Ingestion via queue with deterministic point IDs — P7.4 steps 1–4 done (2026-12-03, see "Ingestion via queue"); metrics/spans/DLQ alert (step 5), live run (step 6) open.
 - Agent tool wrapper for `KnowledgeBaseSearchService` (P8).
 - ~~Tests for `qdrant-document.service.ts` / `qdrant-collection.service.ts`~~ (unit tests added 2026-12-03); opt-in integration run against real Qdrant/Gemini (billable → approval).
 - ~~Tracing spans per stage (P6)~~ — **done in P7.1 (2026-12-01)**: `rag answer` → `rag knowledge-base search` → `rag embed` / `rag search`; `rag generate` → `rag generate attempt` (one per attempt, backoff between them, `rag.upstream.status`, `rag.retry_delay_ms`). Attributes: counts, stage, operation, outcome (`ok`/`error`/`cancelled` + `rag.abort_reason`; attempts also `timeout`/`retryable_error`), never query/prompt/chunk/answer text. Cancelled → status UNSET, no exception event (a deadline is still ERROR on the HTTP server span via 504). Code `src/modules/rag/rag-spans.ts`, test `rag-spans.test.ts`.
