@@ -186,7 +186,7 @@ Results (owner runs 2026-12-02, reports in `docs/eval/runs/2026-12-02T09-2*`; co
 
 Verification: assistant — `npx tsc -p .` 0; unit 530/530 (39 files, excl. `src/routes`, `metrics-server.test.ts`; new `chunker.test.ts` 11, `retrieval-eval.test.ts` 12); `scripts/rag-eval.ts --check` for 400/0, 800/120, 1600/200 → all 47 quotes resolved and reachable; run without Ollama → `embed failed: fetch failed`, no report written. Owner — the four runs above. Not done: mutation checks; review of the golden set by the owner (questions written by the assistant after reading the corpus → lexical bias, also in "paraphrase").
 
-## Ingestion via queue (P7.4, in progress since 2026-12-03)
+## Ingestion via queue (P7.4, done 2026-12-03)
 
 Plan and step checklist: `docs/learning/current-phase.md` → P7.4. Decisions approved by the owner (2026-12-03):
 
@@ -220,6 +220,15 @@ Failure modes:
 - Embedding-profile switch: an already indexed version is a duplicate for the consumer → re-index with `--force` (no automatic detection via `indexed_collection` yet).
 - Message dead-lettered by the broker (delivery-limit, crash loop) → document stays pending with nothing queued; DLQ alert comes in step 5, fix = producer `--force` (no reconciliation sweep).
 - Shared shutdown abort: the first consumer whose drain times out aborts both consumers' in-flight work (one `AbortController` in `worker.ts`; `// LAB:`).
+
+**Live run (step 6, owner, 2026-12-03; worker with `EMBEDDING_PROVIDER=ollama`, `nomic-embed-text`):**
+
+- `npm run ingest:documents -- eval/corpus` → 6 × `created` v1; worker: 6 × `indexed` on attempt 1, 297 chunks (`indexed_version = 1`, no `failed_version`/`last_error`). Re-run → 6 × `unchanged`, no new message.
+- `tracing.md` edited → `updated` v2 (only that file) → indexed, 123 chunks (v1: 95); ~3.9 s from the producer's commit to `Document indexed` (outbox → relay → broker → consumer → chunk/embed/Qdrant → PG). Reverted → v3, 95 chunks. Qdrant after v3: 95 points for the document, **0 points of other versions** → the 28 chunks of v2 (95–122) were deleted: stale delete proven (v2 alone overwrote 0–94 in place and couldn't prove it).
+- Worker metrics after 8 indexings: `document_ingest_duration_seconds` avg **2.05 s** per document (16.4 s / 8; largest 123 chunks); `document_ingest_chunks_total` 515 = 297 + 123 + 95; Qdrant writes 27 (19 upsert batches + 8 deletes) in 0.32 s total (~12 ms each); embed 515 calls, avg **0.61 s per call**. Embed ≈ 98% of indexing time.
+- **Deadline/lease:** ~32 ms wall per chunk (32 embeds in parallel per batch) → a 1 MB document (~1500 chunks, estimate) ≈ 50 s by linear extrapolation < 120 s deadline < 180 s lease. Kept; a large document was not tried (hypothesis).
+- **Finding — Ollama contention (hypothesis, not measured):** 0.61 s per embed is queueing, not model time: a batch sends up to 32 concurrent requests and Ollama serves them almost serially. The metrics are separate (`operation="ingest"` vs `retrieval`), but query-time embeds of `POST /v1/rag/answer` / search share the same Ollama queue during ingestion and may hit the 5 s search deadline. Options if confirmed (k6 search during an ingest): bound ingestion embed concurrency, or one `/api/embed` call per batch (accepts an array). Not changed.
+- Not reported: `npm run test:integration` with the two new documents int files; whether `scripts/create-qdrant-collection.ts` created the payload index (deletes worked either way — without it Qdrant scans the collection). No alert seen firing (no failure was provoked).
 
 Verification step 4 (assistant, 2026-12-03): `npx tsc -p .` 0; unit `topology.test.ts` (+ pinned review arguments, document topology), `queue-consumer.test.ts`, `document-messages.test.ts`, `document-ingest-handler.test.ts` (22; 7/7 mutations caught), `review-consumer.test.ts` / `review-handler.test.ts` unchanged and green; full unit suite excl. route tests 668/668; `probe-span-safety` pass. Written, **not run** (owner): `document-ingestion.repository.int.test.ts` (claim rows, 5 concurrent claims → 1, lease takeover, version races with the producer, CHECKs). Not done: broker integration test for the document topology, live run (step 6).
 
@@ -263,7 +272,7 @@ Numbering of the 2026-11-16 list is kept; resolved items are struck through.
 
 1. ~~No overall deadline~~ — **resolved (D1–D4)**: per-request deadline 5 s / 30 s; Qdrant client timeout 5 s (`QDRANT_TIMEOUT_MS`). Remaining: embedding has no timeout of its own (bounded by the caller's signal only — scripts have none); deadlines are unmeasured hypotheses.
 2. ~~`minScore` default 0 → weak context still calls Gemini~~ — **resolved 2026-12-02 (P7.3)**: per-profile default, nomic 0.65 (eval), Gemini 0 (not measured). Residual: scores of answerable and negative questions overlap, so 7 of 10 negatives still get context; 0.65 is a hypothesis on 57 questions.
-3. ◐ Chunks are very short (3 chunks ≈ 722 chars of context). Cause (2026-12-02): there was **no chunker** — `scripts/test-qdrant-upsert.ts` upserts hand-written one-sentence chunks; legacy `src/modules/ingestion/*.ts` are empty files. Chunker + defaults done (P7.3: `DEFAULT_CHUNKING` 800 / 120 / min 100); ingestion doesn't use it yet → closes with P7.4.
+3. ◐ Chunks are very short (3 chunks ≈ 722 chars of context). Cause (2026-12-02): there was **no chunker** — `scripts/test-qdrant-upsert.ts` upserts hand-written one-sentence chunks; legacy `src/modules/ingestion/*.ts` are empty files. Chunker + defaults done (P7.3: `DEFAULT_CHUNKING` 800 / 120 / min 100); used by queue ingestion since P7.4 (2026-12-03). Residual: the live collection still holds the 5 hand-written points of `scripts/test-qdrant-upsert.ts` (random IDs) — delete them or re-create the collection and re-ingest.
 4. ~~No max length for `question`/`query`~~ — **resolved (D2/D3)**: 1000 chars, `limit` ≤ 20.
 5. ◐ **Prompt injection via delimiters — structural part resolved (D6):** `</context>`, `</movie>`, `</question>` in untrusted text are neutralized; header fields are single-line. Remaining (see "Prompt injection: threat model"): instructions inside data, Unicode look-alike tags, header-like lines inside chunk content.
 6. ~~Plain `Error` everywhere~~ — **resolved (D1)**: `RagInputError`, `RagUpstreamError{stage, retryable}`, HTTP mapping separate.
@@ -290,7 +299,7 @@ New (block D):
 
 - ◐ Retrieval quality evaluation — **eval done in P7.3 (2026-12-02)**, see "Retrieval eval"; open: choose and apply `minScore` + chunking defaults, analyse misses, eval against real Qdrant (optional).
 - Async review via RabbitMQ (P5): 202 + job, prefetch as rate limit, DLX on 503, persisted reviews.
-- ◐ Ingestion via queue with deterministic point IDs — P7.4 steps 1–5 done (2026-12-03, see "Ingestion via queue"); live run (step 6) open.
+- ~~Ingestion via queue with deterministic point IDs~~ — **done P7.4 (2026-12-03)**, live run proven (see "Ingestion via queue"). Open: HTTP endpoint (after auth), reconciliation sweep for pending documents, Ollama contention under ingestion.
 - Agent tool wrapper for `KnowledgeBaseSearchService` (P8).
 - ~~Tests for `qdrant-document.service.ts` / `qdrant-collection.service.ts`~~ (unit tests added 2026-12-03); opt-in integration run against real Qdrant/Gemini (billable → approval).
 - ~~Tracing spans per stage (P6)~~ — **done in P7.1 (2026-12-01)**: `rag answer` → `rag knowledge-base search` → `rag embed` / `rag search`; `rag generate` → `rag generate attempt` (one per attempt, backoff between them, `rag.upstream.status`, `rag.retry_delay_ms`). Attributes: counts, stage, operation, outcome (`ok`/`error`/`cancelled` + `rag.abort_reason`; attempts also `timeout`/`retryable_error`), never query/prompt/chunk/answer text. Cancelled → status UNSET, no exception event (a deadline is still ERROR on the HTTP server span via 504). Code `src/modules/rag/rag-spans.ts`, test `rag-spans.test.ts`.
