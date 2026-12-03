@@ -7,8 +7,11 @@
 //   (= npm run k6:ratelimit -- -e RATE=5)
 //
 // Preconditions (owner):
-// - API running with RAG configured (Ollama + Qdrant), Gemini stub as by default: the
-//   allowed requests run the real pipeline up to the stubbed generation — no billable call.
+// - API running with RAG configured (Ollama + Qdrant), Gemini stub as by default — no
+//   billable call. The question below retrieves no context from the local collection
+//   (hand-written chunks of scripts/test-qdrant-upsert.ts; checked 2026-12-03:
+//   includedChunks 0), so allowed requests run embed + search and return 200 with
+//   generationSkipped. Irrelevant to the proof: the limiter decides before the pipeline.
 // - Buckets full at the start: no POST /v1/rag/answer for ≥ 60 s before the run (a bucket
 //   key expires once it would be full again). Otherwise the lower bound fails — seen
 //   2026-12-02: a run 47 s after the previous one started with ~8 of 10 tokens.
@@ -45,7 +48,9 @@ const RATE = envInt("RATE", 5);
 const DURATION = envDuration("DURATION", "2m");
 const PER_IP_PER_MIN = envInt("PER_IP_PER_MIN", 10);
 const GLOBAL_PER_MIN = envInt("GLOBAL_PER_MIN", 60);
-const PRE_VUS = envInt("PRE_VUS", Math.max(5, RATE));
+// 2× the rate: an allowed request can take ~1 s (cold Ollama model) and a VU started mid-run
+// comes too late for its tick — 2026-12-03: PRE_VUS 5 at RATE 5 → 1 dropped iteration.
+const PRE_VUS = envInt("PRE_VUS", Math.max(10, RATE * 2));
 const MAX_VUS = envInt("MAX_VUS", Math.max(20, RATE * 4));
 
 const seconds = durationSeconds(DURATION);

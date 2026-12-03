@@ -66,6 +66,40 @@ Pass: `rl_allowed` within the printed range (defaults: 30 ± 4 of 600; global ru
 
 Results (owner, 2026-12-02): `ip` → **pass**: 29 allowed (30 ± 4), 571 × 429, p99 of 429s 12.3 ms, failed 0, dropped 0 (`runs/2026-12-02T18-44-45-440Z-rate-limit-ip.json`). `global` → **fail** on `rl_allowed`: 28 allowed instead of 180 ± 11 (`runs/…18-47-32-922Z-rate-limit-global.json`); everything else green (p99 of 429s 11.1 ms). Diagnosis (assistant, from the numbers; Prometheus not checked): the API still ran with the per-IP default 10 (28 ≈ 8 + 120 s × 10/60 — the bucket held ~8 tokens because the run started 47 s after the previous one, < 60 s). Not a limiter defect. Scenario hardened: every response's `RateLimit-Limit` must equal `PER_IP_PER_MIN`. Re-run `global` (owner, API restarted as `RATE_LIMIT_RAG_ANSWER_PER_IP_PER_MIN=600 npm run dev:otel`) → **pass**: 180 allowed (180 ± 11), 421 × 429, p99 of 429s 7.7 ms, failed 0, checks 100% (incl. `RateLimit-Limit` = 600), dropped 0 (`runs/2026-12-02T18-58-20-639Z-rate-limit-global.json`). Prometheus `rate_limit_decisions_total` not compared.
 
+### P7.6 RAG answer fault drills (exercises, not a baseline)
+
+`load/k6/rag-answer.ts` (`npm run k6:rag -- -e MODE=<mode>`): one mode per run against the fault-injecting fake Gemini client — never real Gemini. Mode table, API env per mode and preconditions are in the script header. Order: `healthy` first (proves the fault client is active and the question gets a non-empty context), then `flaky`, `storm`, `deadline`, `cancel`. Restart the API with the mode's env before each run, e.g.:
+```
+RAG_ANSWER_GENERATOR=fault RAG_FAULT_LATENCY_MS=2000 RAG_FAULT_FAILURE_RATE=1 npm run dev:otel
+npm run k6:rag -- -e MODE=storm -e RUN_LABEL=storm
+```
+Rules must be loaded first (`curl -X POST localhost:9090/-/reload`); watch alerts with `node scripts/watch-alerts.ts`, the Movies API dashboard row "RAG answer & rate limiting (P7)".
+
+Expected alerts (assistant's derivation from the rules, not observed yet; 6/min = 0.1 req/s; Prometheus scrape/eval 15 s):
+
+| Mode | k6 pass | `RagGenerationFailing` | `RagUpstreamRetries` | `RagAnswer*BudgetBurnFast` | Why |
+| --- | --- | --- | --- | --- | --- |
+| healthy | all 200, model `fault`, p95 < 5 s | — | — | — | baseline |
+| flaky (F=0.3) | all 200/503, ≥ 90% 200 | silent (≈ 2.7% fail after retries < 10%) | **fires** ~11–13 min (retryable share ≈ 30% > 20%, `for: 10m`) | silent (5xx ≈ 2.7%, > 5 s ≈ 9% — both under 14.4× budget) | retries hide the upstream fault from users: warning only |
+| storm (F=1) | all 503 `DEPENDENCY_UNAVAILABLE` in 3L+3 s .. +3.5 s | **fires** ~6–8 min (rate[5m] + `for: 5m`) | **fires** ~11–13 min | availability **and** latency fire when the 1h traffic guard (> 0.02 req/s = 72 requests in the last hour) is met: ~12 min of storm, sooner after a recent `healthy`/`flaky` run | every answer is 5xx and takes ~9 s > 5 s |
+| deadline (L=31 s) | all 504 `DEADLINE_EXCEEDED` at 30..33 s | silent (deadline → generation `cancelled`, not `error`) | silent (attempt `cancelled`) | silent with the default 5 m (20 requests < 72/h guard); with `-e DURATION=20m` both fire at ~18 min | a deadline is invisible to the generation alerts; only the SLO sees it |
+| cancel (client 1 s) | every request a k6 timeout (status 0, error 1050) | silent | silent | silent | see hypothesis below |
+
+**Hypothesis to check in `cancel` (assistant, from code, not observed):** `metricsMiddleware` (`src/infrastructure/metrics.ts`) records a request on `res 'finish'`; when the client is already gone, Node likely never emits `finish`, so the 499 does **not** reach `http_requests_total` — cancelled answers would then be invisible to HTTP RED metrics and the SLO, and visible only in `rag_*` (`outcome="cancelled"`) and logs. Expected: `increase(http_requests_total{route="/v1/rag/answer",status_code="499"}[…])` absent/0 while `rag_stage_duration_seconds_count{outcome="cancelled"}` ≈ k6 request count.
+
+Server-side checks over the run window (`measuredFrom .. finishedAt` in the summary; use `increase(…[<run length>])` at `finishedAt` + 30 s):
+
+| Signal | PromQL | Expected |
+| --- | --- | --- |
+| Responses by status | `sum by (status_code) (increase(http_requests_total{job="movies-api",route="/v1/rag/answer"}[20m]))` | ≈ k6 counts per status (except `cancel`, see above) |
+| Generations after retries | `sum by (outcome) (increase(rag_stage_duration_seconds_count{job="movies-api",stage="generate",operation="answer"}[20m]))` | healthy: `ok`; storm: `error` = requests; deadline/cancel: `cancelled` |
+| Attempts | `sum by (outcome) (increase(rag_generation_attempts_total{job="movies-api",operation="answer"}[20m]))` | storm: `retryable_error` = 3 × requests; flaky: `retryable_error` ≈ 0.42 × requests |
+| Cancelled stages | `sum by (stage) (increase(rag_stage_duration_seconds_count{job="movies-api",outcome="cancelled"}[2m]))` | cancel: sum ≈ k6 requests (embed/search under Ollama load, else generate) |
+| Skipped | `increase(rag_generation_skipped_total{job="movies-api"}[20m])` | 0 in every mode |
+| Limiter | `sum by (outcome) (increase(rate_limit_decisions_total{job="movies-api",route="rag_answer"}[20m]))` | only `allowed` |
+
+Results (owner, 2026-12-03): only `healthy`, three failed runs, all on preconditions (empty collection, then the Gemini stub instead of the fault client) — details in `docs/learning/current-phase.md` → P7.6. The remaining drills are **deferred** (owner); the alert expectations above are unobserved.
+
 ### Repeatability
 
 Each rate near the knee: 3 runs (`RUN_LABEL=r400-1`, `-2`, `-3`). Agreed variance (hypothesis, revisit after the first runs): p95 within ±10% across runs.
