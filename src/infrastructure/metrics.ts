@@ -6,6 +6,7 @@ import {
   collectDefaultMetrics,
 } from "prom-client";
 import type { Request, Response, NextFunction } from "express";
+import { RATE_LIMITED_ROUTES } from "../config/rate-limit.ts";
 
 export const metricsRegistry = new Registry();
 
@@ -266,6 +267,28 @@ for (const operation of RAG_GENERATION_OPERATIONS) {
   for (const type of ["prompt", "output", "thoughts"] as const satisfies readonly RagTokenType[]) {
     ragTokensTotal.inc({ operation, type }, 0);
   }
+}
+
+// Rate limiting of billable endpoints (P7.5). `limited_global` wins when both buckets are
+// short: an exhausted global budget is the signal to alert on. `error` = limiter unavailable
+// (Redis down/timeout) → the request got 503 (fail-closed).
+export const RATE_LIMIT_OUTCOMES = [
+  "allowed",
+  "limited_client",
+  "limited_global",
+  "error",
+] as const;
+export type RateLimitOutcome = (typeof RATE_LIMIT_OUTCOMES)[number];
+
+export const rateLimitDecisionsTotal = new Counter({
+  name: "rate_limit_decisions_total",
+  help: "Rate limiter decisions on billable endpoints by route and outcome",
+  labelNames: ["route", "outcome"] as const,
+  registers: [metricsRegistry],
+});
+
+for (const route of RATE_LIMITED_ROUTES) {
+  for (const outcome of RATE_LIMIT_OUTCOMES) rateLimitDecisionsTotal.inc({ route, outcome }, 0);
 }
 
 /**

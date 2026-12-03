@@ -13,6 +13,7 @@ import {
   updateMovie,
 } from "../modules/movies/movies.controller.ts";
 import { requestMovieReview } from "../modules/reviews/review-jobs.controller.ts";
+import { rateLimit } from "../utils/rate-limit.ts";
 import { createMovieBodySchema } from "../modules/movies/validation/create-movie.ts";
 import { movieIdParamsSchema } from "../modules/movies/validation/movie-id-params.ts";
 import { updateMovieBodySchema } from "../modules/movies/validation/update-movie.ts";
@@ -53,5 +54,7 @@ router.delete(
 router.post(
   "/movies/:id/review",
   validate("params", movieIdParamsSchema),
+  // Billable (the worker generates): every POST counts, also a 200 replay (P7.5).
+  asyncHandler(rateLimit("movie_review")),
   asyncHandler(requestMovieReview),
 );

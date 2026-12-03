@@ -1,6 +1,6 @@
 import type { EmbedContentResponse } from "@google/genai";
 import { getGeminiClient } from "../../../infrastructure/gemini/gemini.client.ts";
-import { toUpstreamError } from "../rag.errors.ts";
+import { RagUpstreamError, toUpstreamError } from "../rag.errors.ts";
 import { geminiStubEmbedding, type GeminiStubOptions } from "../gemini-stub.ts";
 import {
   EMBEDDING_PROFILES,
@@ -26,9 +26,13 @@ export class GeminiEmbeddingProvider implements EmbeddingProvider {
     if (this.stub) {
       // Document vectors are upserted into Qdrant: a stub vector there would silently
       // corrupt the collection for later real runs, so ingestion refuses instead.
+      // Typed as permanent: the ingestion consumer (P7.4) must not retry a refusal that will
+      // repeat on every attempt.
       if (taskType === "RETRIEVAL_DOCUMENT") {
-        throw new Error(
+        throw new RagUpstreamError(
+          "embed",
           "Gemini stub is on: refusing to embed documents (stub vectors would be written to Qdrant)",
+          { retryable: false },
         );
       }
       signal?.throwIfAborted();

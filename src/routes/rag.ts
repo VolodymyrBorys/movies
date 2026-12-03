@@ -3,6 +3,7 @@ import { answerQuestion, searchKnowledgeBase } from "../modules/rag/rag.controll
 import { knowledgeBaseSearchBodySchema } from "../modules/rag/validation/knowledge-base-search.ts";
 import { ragAnswerBodySchema } from "../modules/rag/validation/rag-answer.ts";
 import { asyncHandler } from "../utils/errors.ts";
+import { rateLimit } from "../utils/rate-limit.ts";
 import { validate } from "../utils/validate-query.ts";
 
 // Always mounted: without RAG config the handlers answer 503 RAG_NOT_CONFIGURED
@@ -18,5 +19,7 @@ router.post(
 router.post(
   "/rag/answer",
   validate("body", ragAnswerBodySchema),
+  // Billable (generation): 429 over the limit, 503 when the limiter is unavailable (P7.5).
+  asyncHandler(rateLimit("rag_answer")),
   asyncHandler(answerQuestion),
 );

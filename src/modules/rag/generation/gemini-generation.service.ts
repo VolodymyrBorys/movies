@@ -5,7 +5,12 @@ import {
   GEMINI_STUB_TEXT,
   type GeminiStubOptions,
 } from "../gemini-stub.ts";
-import { generateWithRetries } from "./gemini-generate.ts";
+import {
+  ragAnswerGeneratorConfig,
+  type RagAnswerGeneratorConfig,
+} from "../../../config/rag-answer-generator.ts";
+import { FAULT_MODEL, FaultGeminiClient } from "./fault-gemini.client.ts";
+import { generateWithRetries, type GenerateContentClient } from "./gemini-generate.ts";
 import type {
   GenerateAnswerInput,
   GenerateAnswerResult,
@@ -30,12 +35,22 @@ Rules:
 
 // RAG answer generation: prompt + parameters only. Retries, timeouts, cancellation and
 // metrics (operation "answer") live in gemini-generate.ts.
+export interface GeminiGenerationServiceOptions extends GeminiStubOptions {
+  /**
+   * Fake SDK client (P7.6 fault exercises): the real retry loop runs against it, the stub is
+   * bypassed and the answer's model is "fault". Never a real client.
+   */
+  faultClient?: GenerateContentClient;
+}
+
 export class GeminiGenerationService {
   private readonly geminiStub: boolean;
+  private readonly faultClient: GenerateContentClient | undefined;
 
   /** LAB: Gemini stub on by default (gemini-stub.ts). */
-  constructor(options: GeminiStubOptions = {}) {
-    this.geminiStub = options.geminiStub ?? true;
+  constructor(options: GeminiGenerationServiceOptions = {}) {
+    this.faultClient = options.faultClient;
+    this.geminiStub = this.faultClient === undefined && (options.geminiStub ?? true);
   }
 
   async generate(input: GenerateAnswerInput): Promise<GenerateAnswerResult> {
@@ -80,10 +95,25 @@ ${neutralizeDelimiters(question)}
       temperature: 0.2,
       maxOutputTokens: 2048,
       ...(input.signal ? { signal: input.signal } : {}),
+      ...(this.faultClient ? { client: this.faultClient } : {}),
     });
 
-    return { answer: text, model };
+    return { answer: text, model: this.faultClient ? FAULT_MODEL : model };
   }
 }
 
-export const geminiGenerationService = new GeminiGenerationService();
+export function createGeminiGenerationService(
+  config: RagAnswerGeneratorConfig,
+): GeminiGenerationService {
+  if (config.kind === "fault") {
+    return new GeminiGenerationService({
+      faultClient: new FaultGeminiClient({
+        latencyMs: config.latencyMs,
+        failureRate: config.failureRate,
+      }),
+    });
+  }
+  return new GeminiGenerationService();
+}
+
+export const geminiGenerationService = createGeminiGenerationService(ragAnswerGeneratorConfig);

@@ -166,7 +166,237 @@ describe("chunkMarkdown", () => {
     }
   });
 
+  it("joins a heading without body to the next section (no heading-only chunks)", () => {
+    const text = "# Doc\n\n## Summary\n\n### Detail\ndetail body\n## Next\nnext body\n";
+    const chunks = chunkMarkdown(text, { targetChars: 1000, overlapChars: 0 });
+
+    expect(chunks.map((c) => [c.content, c.heading])).toEqual([
+      ["# Doc\n\n## Summary\n\n### Detail\ndetail body", "Detail"],
+      ["## Next\nnext body", "Next"],
+    ]);
+    expectInvariants(text, chunks, 1000);
+    expectFullCoverage(text, chunks);
+  });
+
+  it("keeps a heading without body at the end of the document", () => {
+    const text = "# A\nalpha body\n## Trailing\n";
+    const chunks = chunkMarkdown(text, { targetChars: 1000, overlapChars: 0 });
+
+    expect(chunks.map((c) => c.content)).toEqual(["# A\nalpha body", "## Trailing"]);
+  });
+
+  it("merges a section shorter than minChars into the next one", () => {
+    const text = `# Runbooks\nEach: what it means.\n# Alert\n${sentence(1)} ${sentence(2)}`;
+
+    const off = chunkMarkdown(text, { targetChars: 200, overlapChars: 0 });
+    expect(off.map((c) => c.heading)).toEqual(["Runbooks", "Alert"]);
+
+    const on = chunkMarkdown(text, { targetChars: 200, overlapChars: 0, minChars: 40 });
+    expect(on).toHaveLength(1);
+    expect(on[0]?.content).toBe(text);
+    expect(on[0]?.heading).toBe("Alert");
+  });
+
+  it("extends a section tail shorter than minChars backwards, within targetChars", () => {
+    // 7 sentences, 3 fit in 80 chars → chunks [0–2] [3–5] [6]: a 25-char tail.
+    const text = Array.from({ length: 7 }, (_, i) => sentence(i)).join(" ");
+
+    const off = chunkMarkdown(text, { targetChars: 80, overlapChars: 0 });
+    expect(off.at(-1)?.content).toBe(sentence(6));
+
+    const on = chunkMarkdown(text, { targetChars: 80, overlapChars: 0, minChars: 40 });
+    expect(on.map((c) => c.content)).toEqual([
+      `${sentence(0)} ${sentence(1)} ${sentence(2)}`,
+      `${sentence(3)} ${sentence(4)} ${sentence(5)}`,
+      `${sentence(5)} ${sentence(6)}`, // one whole piece back is enough
+    ]);
+    expectInvariants(text, on, 80);
+    expectFullCoverage(text, on);
+  });
+
+  it("never extends a tail past targetChars", () => {
+    const options = { targetChars: 80, overlapChars: 0, minChars: 80 };
+
+    // targetChars binds: pieces "abcd.\n\n" (7) + 70-char paragraph + "\n\n" (72) fit in 80;
+    // the 10-char tail plus the paragraph before it (82) would not → the tail stays short.
+    const byTarget = `abcd.\n\n${"w".repeat(69)}.\n\nShort end.`;
+    const chunksByTarget = chunkMarkdown(byTarget, options);
+    expect(chunksByTarget.map((c) => c.content.length)).toEqual([77, 10]);
+    expectInvariants(byTarget, chunksByTarget, 80);
+
+    // One large piece before the tail.
+    const byStart = `${"w".repeat(74)}.\n\nShort end.`;
+    const chunksByStart = chunkMarkdown(byStart, options);
+    expect(chunksByStart.map((c) => c.content.length)).toEqual([75, 10]);
+    expectInvariants(byStart, chunksByStart, 80);
+
+    // A single-chunk section has nothing to extend into.
+    expect(
+      chunkMarkdown("tiny", { targetChars: 80, overlapChars: 0, minChars: 80 }).map(
+        (c) => c.content,
+      ),
+    ).toEqual(["tiny"]);
+  });
+
+  it("keeps a heading with the start of a body paragraph that fills targetChars alone", () => {
+    // The 79-char table fits in 80 alone, not after "## Modes\n\n" (10 chars).
+    const rows = ["| a | b |", "|---|---|", "| 1 | 2 |", "| 3 | 4 |", "| 5 | 6 |", "| 7 | 8 |", "| 9 | 0 |", "| x | y |"];
+    const text = `## Modes\n\n${rows.join("\n")}`;
+
+    const off = chunkMarkdown(text, { targetChars: 80, overlapChars: 0 });
+    expect(off.map((c) => c.content)).toEqual(["## Modes", rows.join("\n")]);
+
+    const on = chunkMarkdown(text, { targetChars: 80, overlapChars: 0, minChars: 20 });
+    expect(on[0]?.content.startsWith("## Modes\n\n| a | b |")).toBe(true);
+    expect(on.every((c) => c.content.length >= 20)).toBe(true);
+    expectInvariants(text, on, 80);
+    expectFullCoverage(text, on);
+  });
+
+  it("keeps invariants with minChars and overlap on a mixed document", () => {
+    const text = [
+      "# Title",
+      "",
+      "## Empty",
+      "### Small",
+      "one line",
+      "### Body",
+      Array.from({ length: 9 }, (_, i) => sentence(i)).join(" "),
+      "",
+      "| a | b |",
+      "|---|---|",
+      "| 1 | 2 |",
+      "tail.",
+    ].join("\n");
+
+    for (const [targetChars, overlapChars, minChars] of [
+      [40, 0, 40],
+      [80, 20, 30],
+      [200, 50, 100],
+    ] as const) {
+      const chunks = chunkMarkdown(text, { targetChars, overlapChars, minChars });
+      expectInvariants(text, chunks, targetChars);
+      expectFullCoverage(text, chunks);
+      for (let i = 1; i < chunks.length; i += 1) {
+        expect(chunks[i]?.start).toBeGreaterThan(chunks[i - 1]?.start ?? Infinity);
+      }
+    }
+  });
+
+  describe("table-aware mode (tableRows)", () => {
+    const header = "| Situation | Behaviour |\n|---|---|";
+    const rows = ["| broker down | retry |", "| alarm | stop claiming |", "| version changed | superseded |"];
+    const table = `${header}\n${rows.join("\n")}`;
+
+    it("chunks table rows apart from the text, header on continuation chunks", () => {
+      const text = `## Failure modes\nIntro paragraph before the table.\n\n${table}\n\nText after the table.\n`;
+      const chunks = chunkMarkdown(text, { targetChars: 500, overlapChars: 50, tableRows: 1 });
+
+      expect(chunks.map((c) => [c.content, c.tableHeader, c.heading])).toEqual([
+        ["## Failure modes\nIntro paragraph before the table.", undefined, "Failure modes"],
+        [`${header}\n${rows[0]}`, undefined, "Failure modes"],
+        [rows[1], header, "Failure modes"],
+        [rows[2], header, "Failure modes"],
+        ["Text after the table.", undefined, "Failure modes"],
+      ]);
+      expectInvariants(text, chunks, 500);
+      expectFullCoverage(text, chunks);
+    });
+
+    it("packs up to tableRows rows and keeps headings directly above the table", () => {
+      const text = `# Doc\n\n## Modes\n\n${table}`;
+      const chunks = chunkMarkdown(text, { targetChars: 500, overlapChars: 0, tableRows: 2 });
+
+      expect(chunks.map((c) => [c.content, c.tableHeader])).toEqual([
+        [`# Doc\n\n## Modes\n\n${header}\n${rows[0]}\n${rows[1]}`, undefined],
+        [rows[2], header],
+      ]);
+    });
+
+    it("bounds a table chunk by targetChars as well as by tableRows", () => {
+      const chunks = chunkMarkdown(table, { targetChars: 60, overlapChars: 0, tableRows: 3 });
+
+      expect(chunks.map((c) => c.content)).toEqual([
+        `${header}\n${rows[0]}`, // 58 chars; + the next row would exceed 60
+        `${rows[1]}\n${rows[2]}`,
+      ]);
+      expect(chunks[1]?.tableHeader).toBe(header);
+      expectInvariants(table, chunks, 60);
+    });
+
+    it("joins short text after the table to the last table chunk (minChars)", () => {
+      const text = `${table}\nShort note.`;
+
+      const off = chunkMarkdown(text, { targetChars: 500, overlapChars: 0, tableRows: 1 });
+      expect(off.at(-1)?.content).toBe("Short note.");
+
+      const on = chunkMarkdown(text, { targetChars: 500, overlapChars: 0, tableRows: 1, minChars: 20 });
+      expect(on.at(-1)?.content).toBe(`${rows[2]}\nShort note.`);
+      expect(on.at(-1)?.tableHeader).toBe(header);
+      expectFullCoverage(text, on);
+    });
+
+    it("is off by default and ignores pipe lines inside fenced code", () => {
+      const text = `# T\n${table}\n\`\`\`\n| not | table |\n|---|---|\n| x | y |\n\`\`\`\n`;
+      const off = chunkMarkdown(text, { targetChars: 500, overlapChars: 0 });
+      expect(chunkMarkdown(text, { targetChars: 500, overlapChars: 0, tableRows: 0 })).toEqual(off);
+      expect(off.some((c) => c.tableHeader !== undefined)).toBe(false);
+
+      const on = chunkMarkdown(text, { targetChars: 500, overlapChars: 0, tableRows: 1 });
+      expect(on.filter((c) => c.tableHeader !== undefined).map((c) => c.content)).toEqual([
+        rows[1],
+        rows[2],
+      ]);
+      expect(on.at(-1)?.content).toContain("| not | table |");
+      expect(on.at(-1)?.tableHeader).toBeUndefined();
+    });
+
+    it("keeps invariants on a mixed document", () => {
+      const long = `| ${"w".repeat(90)} | x |`;
+      const text = [
+        "# Title",
+        Array.from({ length: 6 }, (_, i) => sentence(i)).join(" "),
+        "",
+        header,
+        ...rows,
+        long,
+        "",
+        "## Next",
+        table,
+        "tail.",
+        "",
+        "| a |",
+        "|---|",
+      ].join("\n");
+
+      for (const [targetChars, overlapChars, minChars, tableRows] of [
+        [40, 0, 0, 1],
+        [80, 20, 30, 2],
+        [200, 50, 100, 5],
+      ] as const) {
+        const chunks = chunkMarkdown(text, { targetChars, overlapChars, minChars, tableRows });
+        expectInvariants(text, chunks, targetChars);
+        expectFullCoverage(text, chunks);
+      }
+    });
+  });
+
   it("rejects invalid options", () => {
+    expect(() =>
+      chunkMarkdown("x", { targetChars: 10, overlapChars: 0, tableRows: -1 }),
+    ).toThrow(RangeError);
+    expect(() =>
+      chunkMarkdown("x", { targetChars: 10, overlapChars: 0, tableRows: 0.5 }),
+    ).toThrow(RangeError);
+    expect(() =>
+      chunkMarkdown("x", { targetChars: 10, overlapChars: 0, minChars: -1 }),
+    ).toThrow(RangeError);
+    expect(() =>
+      chunkMarkdown("x", { targetChars: 10, overlapChars: 0, minChars: 1.5 }),
+    ).toThrow(RangeError);
+    expect(() =>
+      chunkMarkdown("x", { targetChars: 10, overlapChars: 0, minChars: 11 }),
+    ).toThrow(RangeError);
     expect(() => chunkMarkdown("x", { targetChars: 0, overlapChars: 0 })).toThrow(
       RangeError,
     );

@@ -1,4 +1,5 @@
 import { contextBuilderService } from "./context/context-builder.service.ts";
+import { embeddingService } from "./embedding/embedding.service.ts";
 import type {
   KnowledgeBaseSearchInput,
   KnowledgeBaseSearchOptions,
@@ -28,8 +29,13 @@ export class KnowledgeBaseSearchService {
         options.signal,
       );
 
-      // 2. Build context from retrieved chunks (defaults + validation inside).
-      const context = contextBuilderService.build(searchResults, options.context);
+      // 2. Build context from retrieved chunks (other defaults + validation inside). The
+      //    minScore default belongs to the model that computed the vectors (cosine scales
+      //    differ per model), so it comes from the active embedding profile.
+      const context = contextBuilderService.build(searchResults, {
+        minScore: embeddingService.profile.minScore,
+        ...options.context,
+      });
 
       span.setAttributes({
         "rag.retrieved_chunks": searchResults.length,

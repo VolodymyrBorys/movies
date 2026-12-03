@@ -1,0 +1,2392 @@
+{
+  "createdAt": "2026-12-02T14:57:08.536Z",
+  "label": "t800-o120-m100-r1",
+  "git": {
+    "sha": "8b28505",
+    "dirty": true
+  },
+  "embedding": {
+    "provider": "ollama",
+    "model": "nomic-embed-text",
+    "dimensions": 768
+  },
+  "chunking": {
+    "targetChars": 800,
+    "overlapChars": 120,
+    "minChars": 100,
+    "tableRows": 1,
+    "headingPrefix": false
+  },
+  "corpus": {
+    "documents": 6,
+    "sha256": "abe14c41bc85dffb4433a23e6bb8ccf9352637652f30c7544b6c184e7e2fe169"
+  },
+  "goldenSet": {
+    "sha256": "cfa47ce3878bd0593325722682f5809f418b306ab81afeb598790de524a5fe66",
+    "answerable": 47,
+    "negatives": 10
+  },
+  "chunkStats": {
+    "count": 470,
+    "minChars": 32,
+    "medianChars": 258.5,
+    "meanChars": 353,
+    "maxChars": 799
+  },
+  "ranking": {
+    "all": {
+      "questions": 47,
+      "hitAtK": {
+        "1": 0.425531914893617,
+        "3": 0.5957446808510638,
+        "5": 0.6595744680851063,
+        "10": 0.7659574468085106
+      },
+      "recallAtK": {
+        "1": 0.4148936170212766,
+        "3": 0.5851063829787234,
+        "5": 0.648936170212766,
+        "10": 0.7553191489361702
+      },
+      "mrr": 0.531822019587977
+    },
+    "lexical": {
+      "questions": 19,
+      "hitAtK": {
+        "1": 0.5789473684210527,
+        "3": 0.6842105263157895,
+        "5": 0.7894736842105263,
+        "10": 0.8947368421052632
+      },
+      "recallAtK": {
+        "1": 0.5789473684210527,
+        "3": 0.6842105263157895,
+        "5": 0.7894736842105263,
+        "10": 0.8947368421052632
+      },
+      "mrr": 0.6632205513784462
+    },
+    "paraphrase": {
+      "questions": 28,
+      "hitAtK": {
+        "1": 0.32142857142857145,
+        "3": 0.5357142857142857,
+        "5": 0.5714285714285714,
+        "10": 0.6785714285714286
+      },
+      "recallAtK": {
+        "1": 0.30357142857142855,
+        "3": 0.5178571428571429,
+        "5": 0.5535714285714286,
+        "10": 0.6607142857142857
+      },
+      "mrr": 0.44265873015873014
+    }
+  },
+  "sweep": {
+    "contextK": 5,
+    "answerable": 47,
+    "negatives": 10,
+    "rows": [
+      {
+        "minScore": 0,
+        "answerableEmpty": 0,
+        "answerableHit": 31,
+        "negativeWithContext": 10
+      },
+      {
+        "minScore": 0.05,
+        "answerableEmpty": 0,
+        "answerableHit": 31,
+        "negativeWithContext": 10
+      },
+      {
+        "minScore": 0.1,
+        "answerableEmpty": 0,
+        "answerableHit": 31,
+        "negativeWithContext": 10
+      },
+      {
+        "minScore": 0.15,
+        "answerableEmpty": 0,
+        "answerableHit": 31,
+        "negativeWithContext": 10
+      },
+      {
+        "minScore": 0.2,
+        "answerableEmpty": 0,
+        "answerableHit": 31,
+        "negativeWithContext": 10
+      },
+      {
+        "minScore": 0.25,
+        "answerableEmpty": 0,
+        "answerableHit": 31,
+        "negativeWithContext": 10
+      },
+      {
+        "minScore": 0.3,
+        "answerableEmpty": 0,
+        "answerableHit": 31,
+        "negativeWithContext": 10
+      },
+      {
+        "minScore": 0.35,
+        "answerableEmpty": 0,
+        "answerableHit": 31,
+        "negativeWithContext": 10
+      },
+      {
+        "minScore": 0.4,
+        "answerableEmpty": 0,
+        "answerableHit": 31,
+        "negativeWithContext": 10
+      },
+      {
+        "minScore": 0.45,
+        "answerableEmpty": 0,
+        "answerableHit": 31,
+        "negativeWithContext": 10
+      },
+      {
+        "minScore": 0.5,
+        "answerableEmpty": 0,
+        "answerableHit": 31,
+        "negativeWithContext": 10
+      },
+      {
+        "minScore": 0.55,
+        "answerableEmpty": 0,
+        "answerableHit": 31,
+        "negativeWithContext": 10
+      },
+      {
+        "minScore": 0.6,
+        "answerableEmpty": 0,
+        "answerableHit": 31,
+        "negativeWithContext": 8
+      },
+      {
+        "minScore": 0.65,
+        "answerableEmpty": 1,
+        "answerableHit": 29,
+        "negativeWithContext": 6
+      },
+      {
+        "minScore": 0.7,
+        "answerableEmpty": 12,
+        "answerableHit": 21,
+        "negativeWithContext": 3
+      },
+      {
+        "minScore": 0.75,
+        "answerableEmpty": 30,
+        "answerableHit": 13,
+        "negativeWithContext": 0
+      },
+      {
+        "minScore": 0.8,
+        "answerableEmpty": 42,
+        "answerableHit": 4,
+        "negativeWithContext": 0
+      },
+      {
+        "minScore": 0.85,
+        "answerableEmpty": 46,
+        "answerableHit": 1,
+        "negativeWithContext": 0
+      },
+      {
+        "minScore": 0.9,
+        "answerableEmpty": 47,
+        "answerableHit": 0,
+        "negativeWithContext": 0
+      }
+    ]
+  },
+  "scores": {
+    "answerableTop1": "min 0.646 · p25 0.697 · median 0.722 · p75 0.768 · max 0.893",
+    "negativeTop1": "min 0.581 · p25 0.622 · median 0.654 · p75 0.705 · max 0.736"
+  },
+  "misses": [
+    "rag-partial-config",
+    "rag-deadline-status",
+    "rag-review-params",
+    "msg-confirm-deadline",
+    "msg-max-billable",
+    "msg-version-changed",
+    "msg-broker-alarm",
+    "pg-keyset-vs-offset",
+    "tr-baggage",
+    "tr-router-leak",
+    "tr-requestid-worker"
+  ],
+  "perQuestion": [
+    {
+      "id": "rag-qdrant-timeout-default",
+      "style": "lexical",
+      "answerable": true,
+      "firstRelevantRank": 8,
+      "top": [
+        {
+          "documentId": "rag",
+          "chunkIndex": 29,
+          "score": 0.7622,
+          "relevant": false
+        },
+        {
+          "documentId": "rag",
+          "chunkIndex": 73,
+          "score": 0.7197,
+          "relevant": false
+        },
+        {
+          "documentId": "rag",
+          "chunkIndex": 75,
+          "score": 0.7193,
+          "relevant": false
+        },
+        {
+          "documentId": "rag",
+          "chunkIndex": 78,
+          "score": 0.713,
+          "relevant": false
+        },
+        {
+          "documentId": "rag",
+          "chunkIndex": 36,
+          "score": 0.7121,
+          "relevant": false
+        }
+      ]
+    },
+    {
+      "id": "rag-partial-config",
+      "style": "paraphrase",
+      "answerable": true,
+      "firstRelevantRank": null,
+      "top": [
+        {
+          "documentId": "rag",
+          "chunkIndex": 25,
+          "score": 0.6563,
+          "relevant": false
+        },
+        {
+          "documentId": "tracing",
+          "chunkIndex": 106,
+          "score": 0.6425,
+          "relevant": false
+        },
+        {
+          "documentId": "tracing",
+          "chunkIndex": 52,
+          "score": 0.6413,
+          "relevant": false
+        },
+        {
+          "documentId": "tracing",
+          "chunkIndex": 34,
+          "score": 0.6391,
+          "relevant": false
+        },
+        {
+          "documentId": "rag",
+          "chunkIndex": 47,
+          "score": 0.6386,
+          "relevant": false
+        }
+      ]
+    },
+    {
+      "id": "rag-deadline-status",
+      "style": "lexical",
+      "answerable": true,
+      "firstRelevantRank": null,
+      "top": [
+        {
+          "documentId": "rag",
+          "chunkIndex": 79,
+          "score": 0.7906,
+          "relevant": false
+        },
+        {
+          "documentId": "rag",
+          "chunkIndex": 40,
+          "score": 0.7789,
+          "relevant": false
+        },
+        {
+          "documentId": "rag",
+          "chunkIndex": 72,
+          "score": 0.7587,
+          "relevant": false
+        },
+        {
+          "documentId": "rag",
+          "chunkIndex": 5,
+          "score": 0.7502,
+          "relevant": false
+        },
+        {
+          "documentId": "rag",
+          "chunkIndex": 76,
+          "score": 0.7463,
+          "relevant": false
+        }
+      ]
+    },
+    {
+      "id": "rag-client-disconnect",
+      "style": "paraphrase",
+      "answerable": true,
+      "firstRelevantRank": 5,
+      "top": [
+        {
+          "documentId": "messaging",
+          "chunkIndex": 68,
+          "score": 0.7162,
+          "relevant": false
+        },
+        {
+          "documentId": "messaging",
+          "chunkIndex": 153,
+          "score": 0.7095,
+          "relevant": false
+        },
+        {
+          "documentId": "messaging",
+          "chunkIndex": 69,
+          "score": 0.7042,
+          "relevant": false
+        },
+        {
+          "documentId": "observability",
+          "chunkIndex": 51,
+          "score": 0.6992,
+          "relevant": false
+        },
+        {
+          "documentId": "rag",
+          "chunkIndex": 33,
+          "score": 0.6991,
+          "relevant": true
+        }
+      ]
+    },
+    {
+      "id": "rag-502-vs-503",
+      "style": "paraphrase",
+      "answerable": true,
+      "firstRelevantRank": 9,
+      "top": [
+        {
+          "documentId": "rag",
+          "chunkIndex": 36,
+          "score": 0.6676,
+          "relevant": false
+        },
+        {
+          "documentId": "messaging",
+          "chunkIndex": 40,
+          "score": 0.6662,
+          "relevant": false
+        },
+        {
+          "documentId": "rag",
+          "chunkIndex": 37,
+          "score": 0.6629,
+          "relevant": false
+        },
+        {
+          "documentId": "messaging",
+          "chunkIndex": 102,
+          "score": 0.6554,
+          "relevant": false
+        },
+        {
+          "documentId": "messaging",
+          "chunkIndex": 42,
+          "score": 0.6439,
+          "relevant": false
+        }
+      ]
+    },
+    {
+      "id": "rag-gemini-retry-policy",
+      "style": "lexical",
+      "answerable": true,
+      "firstRelevantRank": 1,
+      "top": [
+        {
+          "documentId": "rag",
+          "chunkIndex": 41,
+          "score": 0.8439,
+          "relevant": true
+        },
+        {
+          "documentId": "rag",
+          "chunkIndex": 68,
+          "score": 0.7706,
+          "relevant": false
+        },
+        {
+          "documentId": "rag",
+          "chunkIndex": 75,
+          "score": 0.769,
+          "relevant": false
+        },
+        {
+          "documentId": "messaging",
+          "chunkIndex": 104,
+          "score": 0.749,
+          "relevant": false
+        },
+        {
+          "documentId": "messaging",
+          "chunkIndex": 10,
+          "score": 0.7383,
+          "relevant": false
+        }
+      ]
+    },
+    {
+      "id": "rag-review-params",
+      "style": "lexical",
+      "answerable": true,
+      "firstRelevantRank": null,
+      "top": [
+        {
+          "documentId": "rag",
+          "chunkIndex": 19,
+          "score": 0.7764,
+          "relevant": false
+        },
+        {
+          "documentId": "messaging",
+          "chunkIndex": 2,
+          "score": 0.7405,
+          "relevant": false
+        },
+        {
+          "documentId": "observability",
+          "chunkIndex": 35,
+          "score": 0.7217,
+          "relevant": false
+        },
+        {
+          "documentId": "messaging",
+          "chunkIndex": 1,
+          "score": 0.7173,
+          "relevant": false
+        },
+        {
+          "documentId": "rag",
+          "chunkIndex": 42,
+          "score": 0.7101,
+          "relevant": false
+        }
+      ]
+    },
+    {
+      "id": "rag-unicode-lookalike",
+      "style": "paraphrase",
+      "answerable": true,
+      "firstRelevantRank": 8,
+      "top": [
+        {
+          "documentId": "rag",
+          "chunkIndex": 43,
+          "score": 0.7064,
+          "relevant": false
+        },
+        {
+          "documentId": "rag",
+          "chunkIndex": 74,
+          "score": 0.7005,
+          "relevant": false
+        },
+        {
+          "documentId": "rag",
+          "chunkIndex": 44,
+          "score": 0.6949,
+          "relevant": false
+        },
+        {
+          "documentId": "rag",
+          "chunkIndex": 46,
+          "score": 0.6838,
+          "relevant": false
+        },
+        {
+          "documentId": "rag",
+          "chunkIndex": 45,
+          "score": 0.6819,
+          "relevant": false
+        }
+      ]
+    },
+    {
+      "id": "rag-qdrant-soft-cancel",
+      "style": "paraphrase",
+      "answerable": true,
+      "firstRelevantRank": 2,
+      "top": [
+        {
+          "documentId": "rag",
+          "chunkIndex": 27,
+          "score": 0.7144,
+          "relevant": false
+        },
+        {
+          "documentId": "rag",
+          "chunkIndex": 29,
+          "score": 0.6772,
+          "relevant": true
+        },
+        {
+          "documentId": "rag",
+          "chunkIndex": 28,
+          "score": 0.6751,
+          "relevant": false
+        },
+        {
+          "documentId": "messaging",
+          "chunkIndex": 152,
+          "score": 0.6686,
+          "relevant": false
+        },
+        {
+          "documentId": "messaging",
+          "chunkIndex": 144,
+          "score": 0.6624,
+          "relevant": false
+        }
+      ]
+    },
+    {
+      "id": "rag-skipped-metric",
+      "style": "lexical",
+      "answerable": true,
+      "firstRelevantRank": 1,
+      "top": [
+        {
+          "documentId": "rag",
+          "chunkIndex": 54,
+          "score": 0.7652,
+          "relevant": true
+        },
+        {
+          "documentId": "rag",
+          "chunkIndex": 52,
+          "score": 0.6838,
+          "relevant": false
+        },
+        {
+          "documentId": "messaging",
+          "chunkIndex": 126,
+          "score": 0.6803,
+          "relevant": false
+        },
+        {
+          "documentId": "rag",
+          "chunkIndex": 76,
+          "score": 0.6637,
+          "relevant": false
+        },
+        {
+          "documentId": "messaging",
+          "chunkIndex": 145,
+          "score": 0.6605,
+          "relevant": false
+        }
+      ]
+    },
+    {
+      "id": "rag-ollama-errors",
+      "style": "paraphrase",
+      "answerable": true,
+      "firstRelevantRank": 1,
+      "top": [
+        {
+          "documentId": "rag",
+          "chunkIndex": 25,
+          "score": 0.6932,
+          "relevant": true
+        },
+        {
+          "documentId": "rag",
+          "chunkIndex": 24,
+          "score": 0.6731,
+          "relevant": false
+        },
+        {
+          "documentId": "rag",
+          "chunkIndex": 26,
+          "score": 0.6656,
+          "relevant": false
+        },
+        {
+          "documentId": "tracing",
+          "chunkIndex": 21,
+          "score": 0.635,
+          "relevant": false
+        },
+        {
+          "documentId": "messaging",
+          "chunkIndex": 72,
+          "score": 0.6344,
+          "relevant": false
+        }
+      ]
+    },
+    {
+      "id": "rag-upsert-twice",
+      "style": "lexical",
+      "answerable": true,
+      "firstRelevantRank": 1,
+      "top": [
+        {
+          "documentId": "rag",
+          "chunkIndex": 75,
+          "score": 0.7052,
+          "relevant": true
+        },
+        {
+          "documentId": "rag",
+          "chunkIndex": 78,
+          "score": 0.6671,
+          "relevant": false
+        },
+        {
+          "documentId": "rag",
+          "chunkIndex": 76,
+          "score": 0.6557,
+          "relevant": false
+        },
+        {
+          "documentId": "rag",
+          "chunkIndex": 29,
+          "score": 0.6517,
+          "relevant": false
+        },
+        {
+          "documentId": "tracing",
+          "chunkIndex": 69,
+          "score": 0.6504,
+          "relevant": false
+        }
+      ]
+    },
+    {
+      "id": "rag-shutdown-abort",
+      "style": "paraphrase",
+      "answerable": true,
+      "firstRelevantRank": 1,
+      "top": [
+        {
+          "documentId": "rag",
+          "chunkIndex": 28,
+          "score": 0.7378,
+          "relevant": true
+        },
+        {
+          "documentId": "messaging",
+          "chunkIndex": 143,
+          "score": 0.712,
+          "relevant": false
+        },
+        {
+          "documentId": "messaging",
+          "chunkIndex": 142,
+          "score": 0.7063,
+          "relevant": false
+        },
+        {
+          "documentId": "rag",
+          "chunkIndex": 27,
+          "score": 0.6954,
+          "relevant": false
+        },
+        {
+          "documentId": "observability",
+          "chunkIndex": 60,
+          "score": 0.6942,
+          "relevant": false
+        }
+      ]
+    },
+    {
+      "id": "msg-delivery-limit",
+      "style": "lexical",
+      "answerable": true,
+      "firstRelevantRank": 3,
+      "top": [
+        {
+          "documentId": "observability",
+          "chunkIndex": 53,
+          "score": 0.8211,
+          "relevant": false
+        },
+        {
+          "documentId": "messaging",
+          "chunkIndex": 74,
+          "score": 0.7821,
+          "relevant": false
+        },
+        {
+          "documentId": "messaging",
+          "chunkIndex": 2,
+          "score": 0.7731,
+          "relevant": true
+        },
+        {
+          "documentId": "observability",
+          "chunkIndex": 51,
+          "score": 0.7683,
+          "relevant": false
+        },
+        {
+          "documentId": "messaging",
+          "chunkIndex": 76,
+          "score": 0.7518,
+          "relevant": false
+        }
+      ]
+    },
+    {
+      "id": "msg-why-mandatory",
+      "style": "paraphrase",
+      "answerable": true,
+      "firstRelevantRank": 1,
+      "top": [
+        {
+          "documentId": "messaging",
+          "chunkIndex": 56,
+          "score": 0.716,
+          "relevant": true
+        },
+        {
+          "documentId": "messaging",
+          "chunkIndex": 3,
+          "score": 0.6781,
+          "relevant": false
+        },
+        {
+          "documentId": "messaging",
+          "chunkIndex": 70,
+          "score": 0.6707,
+          "relevant": false
+        },
+        {
+          "documentId": "messaging",
+          "chunkIndex": 114,
+          "score": 0.6607,
+          "relevant": false
+        },
+        {
+          "documentId": "tracing",
+          "chunkIndex": 32,
+          "score": 0.6591,
+          "relevant": false
+        }
+      ]
+    },
+    {
+      "id": "msg-confirm-deadline",
+      "style": "paraphrase",
+      "answerable": true,
+      "firstRelevantRank": null,
+      "top": [
+        {
+          "documentId": "messaging",
+          "chunkIndex": 64,
+          "score": 0.7143,
+          "relevant": false
+        },
+        {
+          "documentId": "messaging",
+          "chunkIndex": 40,
+          "score": 0.7006,
+          "relevant": false
+        },
+        {
+          "documentId": "messaging",
+          "chunkIndex": 68,
+          "score": 0.6937,
+          "relevant": false
+        },
+        {
+          "documentId": "messaging",
+          "chunkIndex": 54,
+          "score": 0.6914,
+          "relevant": false
+        },
+        {
+          "documentId": "tracing",
+          "chunkIndex": 15,
+          "score": 0.6868,
+          "relevant": false
+        }
+      ]
+    },
+    {
+      "id": "msg-startup-retries",
+      "style": "lexical",
+      "answerable": true,
+      "firstRelevantRank": 7,
+      "top": [
+        {
+          "documentId": "messaging",
+          "chunkIndex": 12,
+          "score": 0.7431,
+          "relevant": false
+        },
+        {
+          "documentId": "messaging",
+          "chunkIndex": 157,
+          "score": 0.7425,
+          "relevant": false
+        },
+        {
+          "documentId": "messaging",
+          "chunkIndex": 71,
+          "score": 0.716,
+          "relevant": false
+        },
+        {
+          "documentId": "messaging",
+          "chunkIndex": 141,
+          "score": 0.7097,
+          "relevant": false
+        },
+        {
+          "documentId": "messaging",
+          "chunkIndex": 51,
+          "score": 0.699,
+          "relevant": false
+        }
+      ]
+    },
+    {
+      "id": "msg-api-no-broker",
+      "style": "paraphrase",
+      "answerable": true,
+      "firstRelevantRank": 1,
+      "top": [
+        {
+          "documentId": "messaging",
+          "chunkIndex": 40,
+          "score": 0.7864,
+          "relevant": true
+        },
+        {
+          "documentId": "messaging",
+          "chunkIndex": 12,
+          "score": 0.7738,
+          "relevant": false
+        },
+        {
+          "documentId": "messaging",
+          "chunkIndex": 71,
+          "score": 0.7466,
+          "relevant": false
+        },
+        {
+          "documentId": "messaging",
+          "chunkIndex": 64,
+          "score": 0.7327,
+          "relevant": false
+        },
+        {
+          "documentId": "observability",
+          "chunkIndex": 49,
+          "score": 0.7255,
+          "relevant": false
+        }
+      ]
+    },
+    {
+      "id": "msg-broker-down",
+      "style": "paraphrase",
+      "answerable": true,
+      "firstRelevantRank": 1,
+      "top": [
+        {
+          "documentId": "messaging",
+          "chunkIndex": 12,
+          "score": 0.7496,
+          "relevant": true
+        },
+        {
+          "documentId": "messaging",
+          "chunkIndex": 0,
+          "score": 0.7196,
+          "relevant": false
+        },
+        {
+          "documentId": "observability",
+          "chunkIndex": 50,
+          "score": 0.7084,
+          "relevant": false
+        },
+        {
+          "documentId": "observability",
+          "chunkIndex": 54,
+          "score": 0.7069,
+          "relevant": false
+        },
+        {
+          "documentId": "messaging",
+          "chunkIndex": 53,
+          "score": 0.6997,
+          "relevant": false
+        }
+      ]
+    },
+    {
+      "id": "msg-max-billable",
+      "style": "paraphrase",
+      "answerable": true,
+      "firstRelevantRank": null,
+      "top": [
+        {
+          "documentId": "observability",
+          "chunkIndex": 53,
+          "score": 0.6955,
+          "relevant": false
+        },
+        {
+          "documentId": "observability",
+          "chunkIndex": 51,
+          "score": 0.6839,
+          "relevant": false
+        },
+        {
+          "documentId": "messaging",
+          "chunkIndex": 76,
+          "score": 0.679,
+          "relevant": false
+        },
+        {
+          "documentId": "messaging",
+          "chunkIndex": 155,
+          "score": 0.6723,
+          "relevant": false
+        },
+        {
+          "documentId": "messaging",
+          "chunkIndex": 111,
+          "score": 0.6652,
+          "relevant": false
+        }
+      ]
+    },
+    {
+      "id": "msg-relay-backoff-cap",
+      "style": "lexical",
+      "answerable": true,
+      "firstRelevantRank": 1,
+      "top": [
+        {
+          "documentId": "messaging",
+          "chunkIndex": 54,
+          "score": 0.7637,
+          "relevant": true
+        },
+        {
+          "documentId": "observability",
+          "chunkIndex": 56,
+          "score": 0.7322,
+          "relevant": false
+        },
+        {
+          "documentId": "messaging",
+          "chunkIndex": 114,
+          "score": 0.7306,
+          "relevant": false
+        },
+        {
+          "documentId": "messaging",
+          "chunkIndex": 24,
+          "score": 0.7293,
+          "relevant": false
+        },
+        {
+          "documentId": "messaging",
+          "chunkIndex": 124,
+          "score": 0.7245,
+          "relevant": false
+        }
+      ]
+    },
+    {
+      "id": "msg-version-changed",
+      "style": "paraphrase",
+      "answerable": true,
+      "firstRelevantRank": null,
+      "top": [
+        {
+          "documentId": "rag",
+          "chunkIndex": 77,
+          "score": 0.7026,
+          "relevant": false
+        },
+        {
+          "documentId": "observability",
+          "chunkIndex": 51,
+          "score": 0.6977,
+          "relevant": false
+        },
+        {
+          "documentId": "rag",
+          "chunkIndex": 42,
+          "score": 0.694,
+          "relevant": false
+        },
+        {
+          "documentId": "messaging",
+          "chunkIndex": 1,
+          "score": 0.6827,
+          "relevant": false
+        },
+        {
+          "documentId": "tracing",
+          "chunkIndex": 19,
+          "score": 0.679,
+          "relevant": false
+        }
+      ]
+    },
+    {
+      "id": "msg-lease-token",
+      "style": "paraphrase",
+      "answerable": true,
+      "firstRelevantRank": 1,
+      "top": [
+        {
+          "documentId": "messaging",
+          "chunkIndex": 77,
+          "score": 0.6911,
+          "relevant": true
+        },
+        {
+          "documentId": "messaging",
+          "chunkIndex": 110,
+          "score": 0.6722,
+          "relevant": false
+        },
+        {
+          "documentId": "messaging",
+          "chunkIndex": 115,
+          "score": 0.6664,
+          "relevant": false
+        },
+        {
+          "documentId": "messaging",
+          "chunkIndex": 116,
+          "score": 0.6284,
+          "relevant": false
+        },
+        {
+          "documentId": "tracing",
+          "chunkIndex": 15,
+          "score": 0.6247,
+          "relevant": false
+        }
+      ]
+    },
+    {
+      "id": "msg-retry-tiers",
+      "style": "lexical",
+      "answerable": true,
+      "firstRelevantRank": 4,
+      "top": [
+        {
+          "documentId": "observability",
+          "chunkIndex": 53,
+          "score": 0.7474,
+          "relevant": false
+        },
+        {
+          "documentId": "observability",
+          "chunkIndex": 51,
+          "score": 0.7263,
+          "relevant": false
+        },
+        {
+          "documentId": "rag",
+          "chunkIndex": 41,
+          "score": 0.7129,
+          "relevant": false
+        },
+        {
+          "documentId": "messaging",
+          "chunkIndex": 74,
+          "score": 0.7113,
+          "relevant": true
+        },
+        {
+          "documentId": "messaging",
+          "chunkIndex": 107,
+          "score": 0.7063,
+          "relevant": false
+        }
+      ]
+    },
+    {
+      "id": "msg-dlq-no-consumer",
+      "style": "paraphrase",
+      "answerable": true,
+      "firstRelevantRank": 2,
+      "top": [
+        {
+          "documentId": "messaging",
+          "chunkIndex": 114,
+          "score": 0.7717,
+          "relevant": false
+        },
+        {
+          "documentId": "messaging",
+          "chunkIndex": 102,
+          "score": 0.7483,
+          "relevant": true
+        },
+        {
+          "documentId": "messaging",
+          "chunkIndex": 17,
+          "score": 0.7286,
+          "relevant": false
+        },
+        {
+          "documentId": "observability",
+          "chunkIndex": 56,
+          "score": 0.7265,
+          "relevant": false
+        },
+        {
+          "documentId": "messaging",
+          "chunkIndex": 111,
+          "score": 0.7246,
+          "relevant": false
+        }
+      ]
+    },
+    {
+      "id": "msg-queue-arg-change",
+      "style": "lexical",
+      "answerable": true,
+      "firstRelevantRank": 4,
+      "top": [
+        {
+          "documentId": "observability",
+          "chunkIndex": 51,
+          "score": 0.6971,
+          "relevant": false
+        },
+        {
+          "documentId": "messaging",
+          "chunkIndex": 56,
+          "score": 0.6953,
+          "relevant": false
+        },
+        {
+          "documentId": "messaging",
+          "chunkIndex": 114,
+          "score": 0.6907,
+          "relevant": false
+        },
+        {
+          "documentId": "messaging",
+          "chunkIndex": 74,
+          "score": 0.6867,
+          "relevant": true
+        },
+        {
+          "documentId": "messaging",
+          "chunkIndex": 110,
+          "score": 0.6606,
+          "relevant": false
+        }
+      ]
+    },
+    {
+      "id": "msg-broker-alarm",
+      "style": "paraphrase",
+      "answerable": true,
+      "firstRelevantRank": null,
+      "top": [
+        {
+          "documentId": "messaging",
+          "chunkIndex": 141,
+          "score": 0.7069,
+          "relevant": false
+        },
+        {
+          "documentId": "messaging",
+          "chunkIndex": 0,
+          "score": 0.6892,
+          "relevant": false
+        },
+        {
+          "documentId": "messaging",
+          "chunkIndex": 156,
+          "score": 0.6845,
+          "relevant": false
+        },
+        {
+          "documentId": "postgres",
+          "chunkIndex": 18,
+          "score": 0.6815,
+          "relevant": false
+        },
+        {
+          "documentId": "messaging",
+          "chunkIndex": 157,
+          "score": 0.6802,
+          "relevant": false
+        }
+      ]
+    },
+    {
+      "id": "pg-keyset-vs-offset",
+      "style": "paraphrase",
+      "answerable": true,
+      "firstRelevantRank": null,
+      "top": [
+        {
+          "documentId": "postgres",
+          "chunkIndex": 12,
+          "score": 0.6707,
+          "relevant": false
+        },
+        {
+          "documentId": "postgres",
+          "chunkIndex": 13,
+          "score": 0.6661,
+          "relevant": false
+        },
+        {
+          "documentId": "postgres",
+          "chunkIndex": 18,
+          "score": 0.6633,
+          "relevant": false
+        },
+        {
+          "documentId": "perf-baseline",
+          "chunkIndex": 6,
+          "score": 0.6563,
+          "relevant": false
+        },
+        {
+          "documentId": "postgres",
+          "chunkIndex": 17,
+          "score": 0.6528,
+          "relevant": false
+        }
+      ]
+    },
+    {
+      "id": "pg-index-fill",
+      "style": "lexical",
+      "answerable": true,
+      "firstRelevantRank": 1,
+      "top": [
+        {
+          "documentId": "postgres",
+          "chunkIndex": 19,
+          "score": 0.8362,
+          "relevant": true
+        },
+        {
+          "documentId": "postgres",
+          "chunkIndex": 10,
+          "score": 0.7886,
+          "relevant": false
+        },
+        {
+          "documentId": "postgres",
+          "chunkIndex": 13,
+          "score": 0.7365,
+          "relevant": false
+        },
+        {
+          "documentId": "postgres",
+          "chunkIndex": 11,
+          "score": 0.7311,
+          "relevant": false
+        },
+        {
+          "documentId": "postgres",
+          "chunkIndex": 1,
+          "score": 0.7279,
+          "relevant": false
+        }
+      ]
+    },
+    {
+      "id": "pg-n-distinct",
+      "style": "lexical",
+      "answerable": true,
+      "firstRelevantRank": 1,
+      "top": [
+        {
+          "documentId": "postgres",
+          "chunkIndex": 20,
+          "score": 0.7643,
+          "relevant": true
+        },
+        {
+          "documentId": "postgres",
+          "chunkIndex": 10,
+          "score": 0.6426,
+          "relevant": false
+        },
+        {
+          "documentId": "postgres",
+          "chunkIndex": 3,
+          "score": 0.6345,
+          "relevant": false
+        },
+        {
+          "documentId": "postgres",
+          "chunkIndex": 11,
+          "score": 0.6343,
+          "relevant": false
+        },
+        {
+          "documentId": "postgres",
+          "chunkIndex": 17,
+          "score": 0.6291,
+          "relevant": false
+        }
+      ]
+    },
+    {
+      "id": "pg-pgadmin-vacuum",
+      "style": "paraphrase",
+      "answerable": true,
+      "firstRelevantRank": 1,
+      "top": [
+        {
+          "documentId": "postgres",
+          "chunkIndex": 2,
+          "score": 0.6798,
+          "relevant": true
+        },
+        {
+          "documentId": "postgres",
+          "chunkIndex": 1,
+          "score": 0.6516,
+          "relevant": false
+        },
+        {
+          "documentId": "postgres",
+          "chunkIndex": 6,
+          "score": 0.6479,
+          "relevant": false
+        },
+        {
+          "documentId": "postgres",
+          "chunkIndex": 9,
+          "score": 0.6378,
+          "relevant": false
+        },
+        {
+          "documentId": "postgres",
+          "chunkIndex": 7,
+          "score": 0.6359,
+          "relevant": false
+        }
+      ]
+    },
+    {
+      "id": "pg-read-writes",
+      "style": "paraphrase",
+      "answerable": true,
+      "firstRelevantRank": 3,
+      "top": [
+        {
+          "documentId": "postgres",
+          "chunkIndex": 18,
+          "score": 0.6697,
+          "relevant": false
+        },
+        {
+          "documentId": "perf-baseline",
+          "chunkIndex": 6,
+          "score": 0.6351,
+          "relevant": false
+        },
+        {
+          "documentId": "postgres",
+          "chunkIndex": 17,
+          "score": 0.625,
+          "relevant": true
+        },
+        {
+          "documentId": "messaging",
+          "chunkIndex": 97,
+          "score": 0.618,
+          "relevant": false
+        },
+        {
+          "documentId": "perf-baseline",
+          "chunkIndex": 1,
+          "score": 0.6109,
+          "relevant": false
+        }
+      ]
+    },
+    {
+      "id": "perf-latency-falls",
+      "style": "paraphrase",
+      "answerable": true,
+      "firstRelevantRank": 2,
+      "top": [
+        {
+          "documentId": "observability",
+          "chunkIndex": 40,
+          "score": 0.7168,
+          "relevant": false
+        },
+        {
+          "documentId": "perf-baseline",
+          "chunkIndex": 28,
+          "score": 0.6993,
+          "relevant": true
+        },
+        {
+          "documentId": "observability",
+          "chunkIndex": 53,
+          "score": 0.6967,
+          "relevant": false
+        },
+        {
+          "documentId": "observability",
+          "chunkIndex": 39,
+          "score": 0.6886,
+          "relevant": false
+        },
+        {
+          "documentId": "observability",
+          "chunkIndex": 34,
+          "score": 0.6865,
+          "relevant": false
+        }
+      ]
+    },
+    {
+      "id": "perf-cached-knee",
+      "style": "lexical",
+      "answerable": true,
+      "firstRelevantRank": 1,
+      "top": [
+        {
+          "documentId": "perf-baseline",
+          "chunkIndex": 28,
+          "score": 0.7872,
+          "relevant": true
+        },
+        {
+          "documentId": "perf-baseline",
+          "chunkIndex": 26,
+          "score": 0.7447,
+          "relevant": false
+        },
+        {
+          "documentId": "perf-baseline",
+          "chunkIndex": 7,
+          "score": 0.6954,
+          "relevant": false
+        },
+        {
+          "documentId": "perf-baseline",
+          "chunkIndex": 5,
+          "score": 0.6906,
+          "relevant": false
+        },
+        {
+          "documentId": "perf-baseline",
+          "chunkIndex": 23,
+          "score": 0.6855,
+          "relevant": false
+        }
+      ]
+    },
+    {
+      "id": "obs-burn-rate",
+      "style": "lexical",
+      "answerable": true,
+      "firstRelevantRank": 1,
+      "top": [
+        {
+          "documentId": "observability",
+          "chunkIndex": 34,
+          "score": 0.8115,
+          "relevant": true
+        },
+        {
+          "documentId": "observability",
+          "chunkIndex": 31,
+          "score": 0.8027,
+          "relevant": false
+        },
+        {
+          "documentId": "observability",
+          "chunkIndex": 33,
+          "score": 0.8002,
+          "relevant": false
+        },
+        {
+          "documentId": "observability",
+          "chunkIndex": 18,
+          "score": 0.7752,
+          "relevant": false
+        },
+        {
+          "documentId": "observability",
+          "chunkIndex": 35,
+          "score": 0.7347,
+          "relevant": false
+        }
+      ]
+    },
+    {
+      "id": "obs-why-250ms",
+      "style": "paraphrase",
+      "answerable": true,
+      "firstRelevantRank": 2,
+      "top": [
+        {
+          "documentId": "perf-baseline",
+          "chunkIndex": 19,
+          "score": 0.6461,
+          "relevant": false
+        },
+        {
+          "documentId": "observability",
+          "chunkIndex": 34,
+          "score": 0.6455,
+          "relevant": true
+        },
+        {
+          "documentId": "perf-baseline",
+          "chunkIndex": 10,
+          "score": 0.6452,
+          "relevant": false
+        },
+        {
+          "documentId": "rag",
+          "chunkIndex": 28,
+          "score": 0.641,
+          "relevant": false
+        },
+        {
+          "documentId": "perf-baseline",
+          "chunkIndex": 14,
+          "score": 0.6392,
+          "relevant": false
+        }
+      ]
+    },
+    {
+      "id": "obs-route-case",
+      "style": "paraphrase",
+      "answerable": true,
+      "firstRelevantRank": 8,
+      "top": [
+        {
+          "documentId": "observability",
+          "chunkIndex": 35,
+          "score": 0.722,
+          "relevant": false
+        },
+        {
+          "documentId": "observability",
+          "chunkIndex": 31,
+          "score": 0.6832,
+          "relevant": false
+        },
+        {
+          "documentId": "tracing",
+          "chunkIndex": 103,
+          "score": 0.6583,
+          "relevant": false
+        },
+        {
+          "documentId": "observability",
+          "chunkIndex": 32,
+          "score": 0.6539,
+          "relevant": false
+        },
+        {
+          "documentId": "observability",
+          "chunkIndex": 33,
+          "score": 0.6524,
+          "relevant": false
+        }
+      ]
+    },
+    {
+      "id": "obs-pgpool-waiting",
+      "style": "lexical",
+      "answerable": true,
+      "firstRelevantRank": 1,
+      "top": [
+        {
+          "documentId": "observability",
+          "chunkIndex": 42,
+          "score": 0.7658,
+          "relevant": true
+        },
+        {
+          "documentId": "tracing",
+          "chunkIndex": 80,
+          "score": 0.7057,
+          "relevant": false
+        },
+        {
+          "documentId": "observability",
+          "chunkIndex": 58,
+          "score": 0.6886,
+          "relevant": false
+        },
+        {
+          "documentId": "observability",
+          "chunkIndex": 62,
+          "score": 0.6856,
+          "relevant": false
+        },
+        {
+          "documentId": "perf-baseline",
+          "chunkIndex": 13,
+          "score": 0.6749,
+          "relevant": false
+        }
+      ]
+    },
+    {
+      "id": "obs-requeue-dead-letter",
+      "style": "paraphrase",
+      "answerable": true,
+      "firstRelevantRank": 1,
+      "top": [
+        {
+          "documentId": "observability",
+          "chunkIndex": 45,
+          "score": 0.774,
+          "relevant": true
+        },
+        {
+          "documentId": "observability",
+          "chunkIndex": 43,
+          "score": 0.7168,
+          "relevant": false
+        },
+        {
+          "documentId": "tracing",
+          "chunkIndex": 76,
+          "score": 0.6557,
+          "relevant": false
+        },
+        {
+          "documentId": "messaging",
+          "chunkIndex": 49,
+          "score": 0.6554,
+          "relevant": false
+        },
+        {
+          "documentId": "rag",
+          "chunkIndex": 37,
+          "score": 0.6541,
+          "relevant": false
+        }
+      ]
+    },
+    {
+      "id": "obs-nodejs-double-prefix",
+      "style": "lexical",
+      "answerable": true,
+      "firstRelevantRank": 1,
+      "top": [
+        {
+          "documentId": "observability",
+          "chunkIndex": 17,
+          "score": 0.768,
+          "relevant": true
+        },
+        {
+          "documentId": "tracing",
+          "chunkIndex": 31,
+          "score": 0.6932,
+          "relevant": false
+        },
+        {
+          "documentId": "tracing",
+          "chunkIndex": 11,
+          "score": 0.684,
+          "relevant": false
+        },
+        {
+          "documentId": "messaging",
+          "chunkIndex": 118,
+          "score": 0.6838,
+          "relevant": false
+        },
+        {
+          "documentId": "rag",
+          "chunkIndex": 26,
+          "score": 0.68,
+          "relevant": false
+        }
+      ]
+    },
+    {
+      "id": "obs-retention-vs-slo",
+      "style": "paraphrase",
+      "answerable": true,
+      "firstRelevantRank": 2,
+      "top": [
+        {
+          "documentId": "observability",
+          "chunkIndex": 18,
+          "score": 0.6744,
+          "relevant": false
+        },
+        {
+          "documentId": "observability",
+          "chunkIndex": 17,
+          "score": 0.6744,
+          "relevant": true
+        },
+        {
+          "documentId": "observability",
+          "chunkIndex": 34,
+          "score": 0.6564,
+          "relevant": false
+        },
+        {
+          "documentId": "postgres",
+          "chunkIndex": 18,
+          "score": 0.65,
+          "relevant": false
+        },
+        {
+          "documentId": "observability",
+          "chunkIndex": 32,
+          "score": 0.6473,
+          "relevant": false
+        }
+      ]
+    },
+    {
+      "id": "tr-baggage",
+      "style": "paraphrase",
+      "answerable": true,
+      "firstRelevantRank": null,
+      "top": [
+        {
+          "documentId": "tracing",
+          "chunkIndex": 41,
+          "score": 0.7407,
+          "relevant": false
+        },
+        {
+          "documentId": "tracing",
+          "chunkIndex": 51,
+          "score": 0.7388,
+          "relevant": false
+        },
+        {
+          "documentId": "tracing",
+          "chunkIndex": 47,
+          "score": 0.7279,
+          "relevant": false
+        },
+        {
+          "documentId": "tracing",
+          "chunkIndex": 76,
+          "score": 0.7087,
+          "relevant": false
+        },
+        {
+          "documentId": "tracing",
+          "chunkIndex": 49,
+          "score": 0.7038,
+          "relevant": false
+        }
+      ]
+    },
+    {
+      "id": "tr-consume-timeout",
+      "style": "lexical",
+      "answerable": true,
+      "firstRelevantRank": 2,
+      "top": [
+        {
+          "documentId": "tracing",
+          "chunkIndex": 46,
+          "score": 0.7145,
+          "relevant": false
+        },
+        {
+          "documentId": "tracing",
+          "chunkIndex": 50,
+          "score": 0.7103,
+          "relevant": true
+        },
+        {
+          "documentId": "tracing",
+          "chunkIndex": 12,
+          "score": 0.6716,
+          "relevant": false
+        },
+        {
+          "documentId": "tracing",
+          "chunkIndex": 14,
+          "score": 0.6557,
+          "relevant": false
+        },
+        {
+          "documentId": "tracing",
+          "chunkIndex": 48,
+          "score": 0.645,
+          "relevant": false
+        }
+      ]
+    },
+    {
+      "id": "tr-router-leak",
+      "style": "paraphrase",
+      "answerable": true,
+      "firstRelevantRank": null,
+      "top": [
+        {
+          "documentId": "tracing",
+          "chunkIndex": 74,
+          "score": 0.679,
+          "relevant": false
+        },
+        {
+          "documentId": "tracing",
+          "chunkIndex": 41,
+          "score": 0.6743,
+          "relevant": false
+        },
+        {
+          "documentId": "rag",
+          "chunkIndex": 48,
+          "score": 0.6669,
+          "relevant": false
+        },
+        {
+          "documentId": "tracing",
+          "chunkIndex": 89,
+          "score": 0.6655,
+          "relevant": false
+        },
+        {
+          "documentId": "tracing",
+          "chunkIndex": 51,
+          "score": 0.6625,
+          "relevant": false
+        }
+      ]
+    },
+    {
+      "id": "tr-process-span-ends",
+      "style": "paraphrase",
+      "answerable": true,
+      "firstRelevantRank": 1,
+      "top": [
+        {
+          "documentId": "tracing",
+          "chunkIndex": 50,
+          "score": 0.7421,
+          "relevant": true
+        },
+        {
+          "documentId": "tracing",
+          "chunkIndex": 48,
+          "score": 0.7248,
+          "relevant": false
+        },
+        {
+          "documentId": "tracing",
+          "chunkIndex": 14,
+          "score": 0.7231,
+          "relevant": false
+        },
+        {
+          "documentId": "tracing",
+          "chunkIndex": 70,
+          "score": 0.7108,
+          "relevant": false
+        },
+        {
+          "documentId": "messaging",
+          "chunkIndex": 12,
+          "score": 0.7022,
+          "relevant": false
+        }
+      ]
+    },
+    {
+      "id": "tr-requestid-worker",
+      "style": "paraphrase",
+      "answerable": true,
+      "firstRelevantRank": null,
+      "top": [
+        {
+          "documentId": "tracing",
+          "chunkIndex": 39,
+          "score": 0.7101,
+          "relevant": false
+        },
+        {
+          "documentId": "tracing",
+          "chunkIndex": 45,
+          "score": 0.6859,
+          "relevant": false
+        },
+        {
+          "documentId": "tracing",
+          "chunkIndex": 100,
+          "score": 0.6786,
+          "relevant": false
+        },
+        {
+          "documentId": "tracing",
+          "chunkIndex": 87,
+          "score": 0.6641,
+          "relevant": false
+        },
+        {
+          "documentId": "tracing",
+          "chunkIndex": 48,
+          "score": 0.6587,
+          "relevant": false
+        }
+      ]
+    },
+    {
+      "id": "tr-unsampled-logs",
+      "style": "lexical",
+      "answerable": true,
+      "firstRelevantRank": 1,
+      "top": [
+        {
+          "documentId": "tracing",
+          "chunkIndex": 60,
+          "score": 0.8927,
+          "relevant": true
+        },
+        {
+          "documentId": "tracing",
+          "chunkIndex": 58,
+          "score": 0.7563,
+          "relevant": false
+        },
+        {
+          "documentId": "tracing",
+          "chunkIndex": 56,
+          "score": 0.7554,
+          "relevant": false
+        },
+        {
+          "documentId": "tracing",
+          "chunkIndex": 16,
+          "score": 0.7547,
+          "relevant": false
+        },
+        {
+          "documentId": "tracing",
+          "chunkIndex": 63,
+          "score": 0.745,
+          "relevant": false
+        }
+      ]
+    },
+    {
+      "id": "neg-kafka-offsets",
+      "style": "lexical",
+      "answerable": false,
+      "firstRelevantRank": null,
+      "top": [
+        {
+          "documentId": "messaging",
+          "chunkIndex": 9,
+          "score": 0.5808,
+          "relevant": false
+        },
+        {
+          "documentId": "messaging",
+          "chunkIndex": 8,
+          "score": 0.5761,
+          "relevant": false
+        },
+        {
+          "documentId": "messaging",
+          "chunkIndex": 4,
+          "score": 0.5712,
+          "relevant": false
+        },
+        {
+          "documentId": "messaging",
+          "chunkIndex": 143,
+          "score": 0.5675,
+          "relevant": false
+        },
+        {
+          "documentId": "observability",
+          "chunkIndex": 53,
+          "score": 0.5665,
+          "relevant": false
+        }
+      ]
+    },
+    {
+      "id": "neg-jwt",
+      "style": "lexical",
+      "answerable": false,
+      "firstRelevantRank": null,
+      "top": [
+        {
+          "documentId": "rag",
+          "chunkIndex": 76,
+          "score": 0.7054,
+          "relevant": false
+        },
+        {
+          "documentId": "rag",
+          "chunkIndex": 72,
+          "score": 0.6697,
+          "relevant": false
+        },
+        {
+          "documentId": "tracing",
+          "chunkIndex": 103,
+          "score": 0.6615,
+          "relevant": false
+        },
+        {
+          "documentId": "messaging",
+          "chunkIndex": 77,
+          "score": 0.6562,
+          "relevant": false
+        },
+        {
+          "documentId": "tracing",
+          "chunkIndex": 89,
+          "score": 0.6555,
+          "relevant": false
+        }
+      ]
+    },
+    {
+      "id": "neg-hpa",
+      "style": "lexical",
+      "answerable": false,
+      "firstRelevantRank": null,
+      "top": [
+        {
+          "documentId": "perf-baseline",
+          "chunkIndex": 1,
+          "score": 0.6509,
+          "relevant": false
+        },
+        {
+          "documentId": "perf-baseline",
+          "chunkIndex": 27,
+          "score": 0.6283,
+          "relevant": false
+        },
+        {
+          "documentId": "perf-baseline",
+          "chunkIndex": 15,
+          "score": 0.6228,
+          "relevant": false
+        },
+        {
+          "documentId": "perf-baseline",
+          "chunkIndex": 28,
+          "score": 0.6176,
+          "relevant": false
+        },
+        {
+          "documentId": "perf-baseline",
+          "chunkIndex": 21,
+          "score": 0.6175,
+          "relevant": false
+        }
+      ]
+    },
+    {
+      "id": "neg-redis-cluster",
+      "style": "lexical",
+      "answerable": false,
+      "firstRelevantRank": null,
+      "top": [
+        {
+          "documentId": "observability",
+          "chunkIndex": 57,
+          "score": 0.6217,
+          "relevant": false
+        },
+        {
+          "documentId": "observability",
+          "chunkIndex": 14,
+          "score": 0.6214,
+          "relevant": false
+        },
+        {
+          "documentId": "observability",
+          "chunkIndex": 59,
+          "score": 0.6095,
+          "relevant": false
+        },
+        {
+          "documentId": "tracing",
+          "chunkIndex": 76,
+          "score": 0.6095,
+          "relevant": false
+        },
+        {
+          "documentId": "observability",
+          "chunkIndex": 41,
+          "score": 0.5946,
+          "relevant": false
+        }
+      ]
+    },
+    {
+      "id": "neg-terraform-state",
+      "style": "lexical",
+      "answerable": false,
+      "firstRelevantRank": null,
+      "top": [
+        {
+          "documentId": "messaging",
+          "chunkIndex": 115,
+          "score": 0.5946,
+          "relevant": false
+        },
+        {
+          "documentId": "rag",
+          "chunkIndex": 25,
+          "score": 0.592,
+          "relevant": false
+        },
+        {
+          "documentId": "tracing",
+          "chunkIndex": 95,
+          "score": 0.5877,
+          "relevant": false
+        },
+        {
+          "documentId": "messaging",
+          "chunkIndex": 77,
+          "score": 0.5869,
+          "relevant": false
+        },
+        {
+          "documentId": "messaging",
+          "chunkIndex": 79,
+          "score": 0.5849,
+          "relevant": false
+        }
+      ]
+    },
+    {
+      "id": "neg-graphql",
+      "style": "lexical",
+      "answerable": false,
+      "firstRelevantRank": null,
+      "top": [
+        {
+          "documentId": "postgres",
+          "chunkIndex": 1,
+          "score": 0.7365,
+          "relevant": false
+        },
+        {
+          "documentId": "postgres",
+          "chunkIndex": 6,
+          "score": 0.703,
+          "relevant": false
+        },
+        {
+          "documentId": "postgres",
+          "chunkIndex": 10,
+          "score": 0.6937,
+          "relevant": false
+        },
+        {
+          "documentId": "observability",
+          "chunkIndex": 38,
+          "score": 0.6907,
+          "relevant": false
+        },
+        {
+          "documentId": "postgres",
+          "chunkIndex": 4,
+          "score": 0.6827,
+          "relevant": false
+        }
+      ]
+    },
+    {
+      "id": "neg-partitioning",
+      "style": "paraphrase",
+      "answerable": false,
+      "firstRelevantRank": null,
+      "top": [
+        {
+          "documentId": "rag",
+          "chunkIndex": 42,
+          "score": 0.7174,
+          "relevant": false
+        },
+        {
+          "documentId": "postgres",
+          "chunkIndex": 10,
+          "score": 0.7151,
+          "relevant": false
+        },
+        {
+          "documentId": "postgres",
+          "chunkIndex": 19,
+          "score": 0.7063,
+          "relevant": false
+        },
+        {
+          "documentId": "postgres",
+          "chunkIndex": 1,
+          "score": 0.69,
+          "relevant": false
+        },
+        {
+          "documentId": "postgres",
+          "chunkIndex": 11,
+          "score": 0.6862,
+          "relevant": false
+        }
+      ]
+    },
+    {
+      "id": "neg-reranker",
+      "style": "paraphrase",
+      "answerable": false,
+      "firstRelevantRank": null,
+      "top": [
+        {
+          "documentId": "rag",
+          "chunkIndex": 25,
+          "score": 0.674,
+          "relevant": false
+        },
+        {
+          "documentId": "tracing",
+          "chunkIndex": 76,
+          "score": 0.6465,
+          "relevant": false
+        },
+        {
+          "documentId": "messaging",
+          "chunkIndex": 39,
+          "score": 0.642,
+          "relevant": false
+        },
+        {
+          "documentId": "messaging",
+          "chunkIndex": 24,
+          "score": 0.6399,
+          "relevant": false
+        },
+        {
+          "documentId": "tracing",
+          "chunkIndex": 106,
+          "score": 0.6339,
+          "relevant": false
+        }
+      ]
+    },
+    {
+      "id": "neg-websocket",
+      "style": "paraphrase",
+      "answerable": false,
+      "firstRelevantRank": null,
+      "top": [
+        {
+          "documentId": "tracing",
+          "chunkIndex": 21,
+          "score": 0.6541,
+          "relevant": false
+        },
+        {
+          "documentId": "tracing",
+          "chunkIndex": 1,
+          "score": 0.6326,
+          "relevant": false
+        },
+        {
+          "documentId": "messaging",
+          "chunkIndex": 36,
+          "score": 0.6212,
+          "relevant": false
+        },
+        {
+          "documentId": "messaging",
+          "chunkIndex": 112,
+          "score": 0.6186,
+          "relevant": false
+        },
+        {
+          "documentId": "tracing",
+          "chunkIndex": 7,
+          "score": 0.6136,
+          "relevant": false
+        }
+      ]
+    },
+    {
+      "id": "neg-backups",
+      "style": "paraphrase",
+      "answerable": false,
+      "firstRelevantRank": null,
+      "top": [
+        {
+          "documentId": "messaging",
+          "chunkIndex": 103,
+          "score": 0.647,
+          "relevant": false
+        },
+        {
+          "documentId": "messaging",
+          "chunkIndex": 97,
+          "score": 0.6446,
+          "relevant": false
+        },
+        {
+          "documentId": "messaging",
+          "chunkIndex": 93,
+          "score": 0.6406,
+          "relevant": false
+        },
+        {
+          "documentId": "messaging",
+          "chunkIndex": 26,
+          "score": 0.6328,
+          "relevant": false
+        },
+        {
+          "documentId": "messaging",
+          "chunkIndex": 92,
+          "score": 0.632,
+          "relevant": false
+        }
+      ]
+    }
+  ]
+}

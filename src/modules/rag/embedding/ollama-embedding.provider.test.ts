@@ -82,7 +82,7 @@ describe("OllamaEmbeddingProvider", () => {
     expect(calls[0]?.body["input"]).toBe("search_document: WAL replay restores pages.");
   });
 
-  it("has its own profile: model, dimensions and collection", () => {
+  it("has its own profile: model, dimensions, collection and minScore", () => {
     const { provider: p } = provider(async () => json(200, {}));
 
     expect(p.stub).toBe(false);
@@ -91,6 +91,7 @@ describe("OllamaEmbeddingProvider", () => {
       model: "nomic-embed-text",
       dimensions: 768,
       collection: "technical_documents_nomic",
+      minScore: 0.65,
     });
   });
 

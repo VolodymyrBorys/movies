@@ -15,8 +15,14 @@ vi.mock("../infrastructure/postgres.ts", () => ({
   PG: { readQuery: vi.fn(), writeQuery: vi.fn(), transaction: vi.fn() },
 }));
 
+// Rate limiter (P7.5): real middleware + RateLimiter, fake Redis reply of the Lua script
+// ({allowed, retryAfterMs, client tokens, global tokens}); the script runs in
+// rate-limiter.int.test.ts.
+const { sendCommand } = vi.hoisted(() => ({ sendCommand: vi.fn() }));
+
 vi.mock("../infrastructure/redis.ts", () => ({
   REDIS: {
+    client: { sendCommand },
     getMoviesListVersion: vi.fn(),
     get: vi.fn(),
     set: vi.fn(),
@@ -86,9 +92,34 @@ function calls(query: ReturnType<typeof fakeTransaction>, pattern: RegExp) {
 
 beforeEach(() => {
   vi.clearAllMocks();
+  sendCommand.mockResolvedValue([1, 0, 19, 119]);
 });
 
 describe("POST /v1/movies/:id/review (async job)", () => {
+  it("is rate limited: 429 + Retry-After before any database work (P7.5)", async () => {
+    sendCommand.mockResolvedValue([0, 1_000, 0, 100]);
+
+    const res = await request(app).post(PATH);
+
+    expect(res.status).toBe(429);
+    expect(res.headers["retry-after"]).toBe("1");
+    expect(res.body.error.code).toBe("RATE_LIMITED");
+    expect(readQuery).not.toHaveBeenCalled();
+    expect(transaction).not.toHaveBeenCalled();
+  });
+
+  it("checks the review route's own buckets", async () => {
+    fakeTransaction({ inserted: [jobRow()] });
+
+    await request(app).post(PATH);
+
+    const args = sendCommand.mock.calls[0]?.[0] as string[] | undefined;
+    expect(args?.slice(3, 5)).toEqual([
+      expect.stringMatching(/^rl:\{movie_review\}:ip:/),
+      "rl:{movie_review}:global",
+    ]);
+  });
+
   it("creates a job for the current movie version: 202 + Location, camelCase body", async () => {
     fakeTransaction({ inserted: [jobRow()] });
 

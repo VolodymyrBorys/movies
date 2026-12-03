@@ -1,0 +1,206 @@
+# Unit tests for rag.rules.yml (local promtool, from observability/prometheus):
+#   promtool test rules tests/rag.rules.test.yml
+#
+# Series notation: 'a+bxN' = start at a, add b each interval, N more samples; 'axN' = a, N+1 times.
+# interval 1m → '+6' per sample = 6/min = 0.1/s.
+
+rule_files:
+  - ../rules/rag.rules.yml
+
+evaluation_interval: 1m
+
+tests:
+  # --- RagGenerationFailing ------------------------------------------------------------
+
+  - name: RagGenerationFailing fires when a third of answers fail after retries
+    interval: 1m
+    input_series:
+      - series: 'rag_stage_duration_seconds_count{job="movies-api", stage="generate", operation="answer", outcome="ok"}'
+        values: "0+6x20"
+      - series: 'rag_stage_duration_seconds_count{job="movies-api", stage="generate", operation="answer", outcome="error"}'
+        values: "0+3x20"
+      # The worker's zero copy of the answer series: must not alert (0/0).
+      - series: 'rag_stage_duration_seconds_count{job="movies-worker", stage="generate", operation="answer", outcome="error"}'
+        values: "0x20"
+    alert_rule_test:
+      - eval_time: 4m
+        alertname: RagGenerationFailing
+        exp_alerts: [] # pending (for: 5m)
+      - eval_time: 15m
+        alertname: RagGenerationFailing
+        exp_alerts:
+          - exp_labels:
+              severity: critical
+              job: movies-api
+              operation: answer
+            exp_annotations:
+              summary: More than 10% of answer generations fail after retries (movies-api)
+              runbook_url: docs/progress/observability.md#raggenerationfailing
+
+  - name: RagGenerationFailing fires in a 503 storm (every attempt retryable, every generation error)
+    interval: 1m
+    input_series:
+      - series: 'rag_stage_duration_seconds_count{job="movies-api", stage="generate", operation="answer", outcome="ok"}'
+        values: "0x20"
+      - series: 'rag_stage_duration_seconds_count{job="movies-api", stage="generate", operation="answer", outcome="error"}'
+        values: "0+2x20"
+      - series: 'rag_generation_attempts_total{job="movies-api", operation="answer", outcome="retryable_error"}'
+        values: "0+6x20"
+    alert_rule_test:
+      - eval_time: 15m
+        alertname: RagGenerationFailing
+        exp_alerts:
+          - exp_labels:
+              severity: critical
+              job: movies-api
+              operation: answer
+            exp_annotations:
+              summary: More than 10% of answer generations fail after retries (movies-api)
+              runbook_url: docs/progress/observability.md#raggenerationfailing
+
+  - name: RagGenerationFailing stays silent at 5% errors, at near-zero traffic, and for cancellations
+    interval: 1m
+    input_series:
+      # 5% errors with traffic
+      - series: 'rag_stage_duration_seconds_count{job="movies-api", stage="generate", operation="answer", outcome="ok"}'
+        values: "0+19x20"
+      - series: 'rag_stage_duration_seconds_count{job="movies-api", stage="generate", operation="answer", outcome="error"}'
+        values: "0+1x20"
+      # Reviews in the worker: 100% errors but one per 3 minutes (< 0.01/s)
+      - series: 'rag_stage_duration_seconds_count{job="movies-worker", stage="generate", operation="review", outcome="error"}'
+        values: "0x2 1x2 2x2 3x2 4x2 5x2 6x2"
+      # Answers in a second job: only cancellations besides ok → not failures
+      - series: 'rag_stage_duration_seconds_count{job="movies-api-2", stage="generate", operation="answer", outcome="ok"}'
+        values: "0+5x20"
+      - series: 'rag_stage_duration_seconds_count{job="movies-api-2", stage="generate", operation="answer", outcome="cancelled"}'
+        values: "0+20x20"
+    alert_rule_test:
+      - eval_time: 18m
+        alertname: RagGenerationFailing
+        exp_alerts: []
+
+  # --- RagUpstreamRetries --------------------------------------------------------------
+
+  - name: RagUpstreamRetries fires when 40% of attempts are retryable errors for 10m
+    interval: 1m
+    input_series:
+      - series: 'rag_generation_attempts_total{job="movies-api", operation="answer", outcome="ok"}'
+        values: "0+6x25"
+      - series: 'rag_generation_attempts_total{job="movies-api", operation="answer", outcome="retryable_error"}'
+        values: "0+4x25"
+    alert_rule_test:
+      - eval_time: 10m
+        alertname: RagUpstreamRetries
+        exp_alerts: [] # pending (for: 10m)
+      - eval_time: 20m
+        alertname: RagUpstreamRetries
+        exp_alerts:
+          - exp_labels:
+              severity: warning
+              job: movies-api
+              operation: answer
+            exp_annotations:
+              summary: More than 20% of answer generation attempts hit retryable upstream errors (movies-api)
+              runbook_url: docs/progress/observability.md#ragupstreamretries
+
+  - name: RagUpstreamRetries excludes cancelled attempts from the ratio
+    interval: 1m
+    input_series:
+      # 30% of the non-cancelled attempts are retryable errors → fires. Counting the many
+      # cancellations would dilute it to 7.5% and hide a flaky upstream.
+      - series: 'rag_generation_attempts_total{job="movies-api", operation="answer", outcome="ok"}'
+        values: "0+7x25"
+      - series: 'rag_generation_attempts_total{job="movies-api", operation="answer", outcome="retryable_error"}'
+        values: "0+3x25"
+      - series: 'rag_generation_attempts_total{job="movies-api", operation="answer", outcome="cancelled"}'
+        values: "0+30x25"
+    alert_rule_test:
+      - eval_time: 20m
+        alertname: RagUpstreamRetries
+        exp_alerts:
+          - exp_labels:
+              severity: warning
+              job: movies-api
+              operation: answer
+            exp_annotations:
+              summary: More than 20% of answer generation attempts hit retryable upstream errors (movies-api)
+              runbook_url: docs/progress/observability.md#ragupstreamretries
+
+  - name: RagUpstreamRetries stays silent at 10%
+    interval: 1m
+    input_series:
+      - series: 'rag_generation_attempts_total{job="movies-api", operation="answer", outcome="ok"}'
+        values: "0+9x25"
+      - series: 'rag_generation_attempts_total{job="movies-api", operation="answer", outcome="retryable_error"}'
+        values: "0+1x25"
+    alert_rule_test:
+      - eval_time: 20m
+        alertname: RagUpstreamRetries
+        exp_alerts: []
+
+  # --- RateLimitGlobalExhausted --------------------------------------------------------
+
+  - name: RateLimitGlobalExhausted fires when the global bucket rejects continuously
+    interval: 1m
+    input_series:
+      - series: 'rate_limit_decisions_total{job="movies-api", route="rag_answer", outcome="limited_global"}'
+        values: "0+5x20"
+      - series: 'rate_limit_decisions_total{job="movies-api", route="movie_review", outcome="limited_client"}'
+        values: "0+50x20"
+    alert_rule_test:
+      - eval_time: 16m
+        alertname: RateLimitGlobalExhausted
+        exp_alerts:
+          - exp_labels:
+              severity: warning
+              route: rag_answer
+            exp_annotations:
+              summary: Global rate limit of rag_answer is being hit for 10+ minutes
+              runbook_url: docs/progress/observability.md#ratelimitglobalexhausted
+
+  - name: RateLimitGlobalExhausted stays silent for a short burst (per-client limits never)
+    interval: 1m
+    input_series:
+      # 5 minutes of global rejections, then none.
+      - series: 'rate_limit_decisions_total{job="movies-api", route="rag_answer", outcome="limited_global"}'
+        values: "0+5x5 25x20"
+    alert_rule_test:
+      # The 5m increase window still sees the burst here; only `for: 10m` keeps it silent.
+      - eval_time: 8m
+        alertname: RateLimitGlobalExhausted
+        exp_alerts: []
+
+  # --- RateLimiterUnavailable ----------------------------------------------------------
+
+  - name: RateLimiterUnavailable fires after 2m of limiter errors and resolves when they stop
+    interval: 1m
+    input_series:
+      - series: 'rate_limit_decisions_total{job="movies-api", route="rag_answer", outcome="error"}'
+        values: "0 0+3x6 18x15"
+    alert_rule_test:
+      - eval_time: 2m
+        alertname: RateLimiterUnavailable
+        exp_alerts: [] # pending (for: 2m)
+      - eval_time: 5m
+        alertname: RateLimiterUnavailable
+        exp_alerts:
+          - exp_labels:
+              severity: critical
+              route: rag_answer
+            exp_annotations:
+              summary: Rate limiter unavailable on rag_answer — requests get 503 (fail-closed)
+              runbook_url: docs/progress/observability.md#ratelimiterunavailable
+      # Errors stop at 7m; the 5m increase window is clean from ~12m.
+      - eval_time: 14m
+        alertname: RateLimiterUnavailable
+        exp_alerts: []
+
+  - name: RateLimiterUnavailable stays silent on the worker's zero copy (sanity)
+    interval: 1m
+    input_series:
+      - series: 'rate_limit_decisions_total{job="movies-worker", route="rag_answer", outcome="error"}'
+        values: "0x10"
+    alert_rule_test:
+      - eval_time: 8m
+        alertname: RateLimiterUnavailable
+        exp_alerts: []

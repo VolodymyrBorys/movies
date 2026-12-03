@@ -837,6 +837,339 @@
           "mode": "multi"
         }
       }
+    },
+    {
+      "id": 21,
+      "type": "row",
+      "title": "RAG answer & rate limiting (P7)",
+      "collapsed": false,
+      "gridPos": {
+        "x": 0,
+        "y": 51,
+        "w": 24,
+        "h": 1
+      },
+      "panels": []
+    },
+    {
+      "id": 22,
+      "type": "timeseries",
+      "title": "POST /v1/rag/answer responses / s by status",
+      "description": "Drill view: 429 = rate limited, 499 = client gone, 502/503/504 = upstream error / RAG not configured or limiter unavailable / deadline. Series appear only after the first request with that status.",
+      "datasource": {
+        "type": "prometheus",
+        "uid": "prometheus"
+      },
+      "gridPos": {
+        "x": 0,
+        "y": 52,
+        "w": 12,
+        "h": 8
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "datasource": {
+            "type": "prometheus",
+            "uid": "prometheus"
+          },
+          "expr": "sum by (status_code) (rate(http_requests_total{job=\"movies-api\", method=\"POST\", route=\"/v1/rag/answer\"}[$__rate_interval]))",
+          "legendFormat": "{{status_code}}"
+        }
+      ],
+      "fieldConfig": {
+        "defaults": {
+          "unit": "reqps"
+        },
+        "overrides": []
+      },
+      "options": {
+        "legend": {
+          "displayMode": "list",
+          "placement": "bottom"
+        },
+        "tooltip": {
+          "mode": "multi"
+        }
+      }
+    },
+    {
+      "id": 23,
+      "type": "timeseries",
+      "title": "RAG answer SLO burn rate",
+      "description": "Burn rate = error ratio / error budget (availability 99% → 0.01, latency 95% ≤ 5 s → 0.05), from the slo:rag_answer_* recording rules. Lines: 14.4 (fast-burn page, 1h AND 5m) and 6 (fast-burn, 6h AND 30m — not plotted). Slow burn (3d AND 6h > 1) is not shown. Alerts also need the traffic guard (> 0.02 req/s over 1h), so a spike here with little traffic does not page. Empty = no requests in the window.",
+      "datasource": {
+        "type": "prometheus",
+        "uid": "prometheus"
+      },
+      "gridPos": {
+        "x": 12,
+        "y": 52,
+        "w": 12,
+        "h": 8
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "datasource": {
+            "type": "prometheus",
+            "uid": "prometheus"
+          },
+          "expr": "slo:rag_answer_availability_errors:ratio_rate5m / 0.01",
+          "legendFormat": "availability 5m"
+        },
+        {
+          "refId": "B",
+          "datasource": {
+            "type": "prometheus",
+            "uid": "prometheus"
+          },
+          "expr": "slo:rag_answer_availability_errors:ratio_rate1h / 0.01",
+          "legendFormat": "availability 1h"
+        },
+        {
+          "refId": "C",
+          "datasource": {
+            "type": "prometheus",
+            "uid": "prometheus"
+          },
+          "expr": "slo:rag_answer_latency_errors:ratio_rate5m / 0.05",
+          "legendFormat": "latency 5m"
+        },
+        {
+          "refId": "D",
+          "datasource": {
+            "type": "prometheus",
+            "uid": "prometheus"
+          },
+          "expr": "slo:rag_answer_latency_errors:ratio_rate1h / 0.05",
+          "legendFormat": "latency 1h"
+        }
+      ],
+      "fieldConfig": {
+        "defaults": {
+          "unit": "x",
+          "min": 0,
+          "custom": {
+            "thresholdsStyle": {
+              "mode": "line"
+            }
+          },
+          "thresholds": {
+            "mode": "absolute",
+            "steps": [
+              {
+                "color": "green",
+                "value": null
+              },
+              {
+                "color": "orange",
+                "value": 6
+              },
+              {
+                "color": "red",
+                "value": 14.4
+              }
+            ]
+          }
+        },
+        "overrides": []
+      },
+      "options": {
+        "legend": {
+          "displayMode": "list",
+          "placement": "bottom"
+        },
+        "tooltip": {
+          "mode": "multi"
+        }
+      }
+    },
+    {
+      "id": 24,
+      "type": "timeseries",
+      "title": "RAG stage latency p50 / p95",
+      "description": "rag_stage_duration_seconds, cancelled excluded. embed/search = operation retrieval (shared by /v1/knowledge-base/search and /v1/rag/answer); generate = operation answer, includes retries and backoff. Review generations run in the worker (Movies Worker dashboard). With the Gemini stub there is no generate series; with RAG_ANSWER_GENERATOR=fault it is the injected latency.",
+      "datasource": {
+        "type": "prometheus",
+        "uid": "prometheus"
+      },
+      "gridPos": {
+        "x": 0,
+        "y": 60,
+        "w": 12,
+        "h": 8
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "datasource": {
+            "type": "prometheus",
+            "uid": "prometheus"
+          },
+          "expr": "histogram_quantile(0.5, sum by (le, stage) (rate(rag_stage_duration_seconds_bucket{job=\"movies-api\", operation=~\"retrieval|answer\", outcome!=\"cancelled\"}[$__rate_interval])))",
+          "legendFormat": "{{stage}} p50"
+        },
+        {
+          "refId": "B",
+          "datasource": {
+            "type": "prometheus",
+            "uid": "prometheus"
+          },
+          "expr": "histogram_quantile(0.95, sum by (le, stage) (rate(rag_stage_duration_seconds_bucket{job=\"movies-api\", operation=~\"retrieval|answer\", outcome!=\"cancelled\"}[$__rate_interval])))",
+          "legendFormat": "{{stage}} p95"
+        }
+      ],
+      "fieldConfig": {
+        "defaults": {
+          "unit": "s"
+        },
+        "overrides": []
+      },
+      "options": {
+        "legend": {
+          "displayMode": "list",
+          "placement": "bottom"
+        },
+        "tooltip": {
+          "mode": "multi"
+        }
+      }
+    },
+    {
+      "id": 25,
+      "type": "timeseries",
+      "title": "Answer generations / s by outcome (after retries) + skipped",
+      "description": "One per answer generation (rag_stage_duration_seconds_count, stage generate): error = the caller got a failure after all retries — alert RagGenerationFailing (> 10% of ok|error for 5m). skipped = empty context (no score ≥ minScore), Gemini not called.",
+      "datasource": {
+        "type": "prometheus",
+        "uid": "prometheus"
+      },
+      "gridPos": {
+        "x": 12,
+        "y": 60,
+        "w": 12,
+        "h": 8
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "datasource": {
+            "type": "prometheus",
+            "uid": "prometheus"
+          },
+          "expr": "sum by (outcome) (rate(rag_stage_duration_seconds_count{job=\"movies-api\", stage=\"generate\", operation=\"answer\"}[$__rate_interval]))",
+          "legendFormat": "{{outcome}}"
+        },
+        {
+          "refId": "B",
+          "datasource": {
+            "type": "prometheus",
+            "uid": "prometheus"
+          },
+          "expr": "sum(rate(rag_generation_skipped_total{job=\"movies-api\"}[$__rate_interval]))",
+          "legendFormat": "skipped (empty context)"
+        }
+      ],
+      "fieldConfig": {
+        "defaults": {
+          "unit": "ops"
+        },
+        "overrides": []
+      },
+      "options": {
+        "legend": {
+          "displayMode": "list",
+          "placement": "bottom"
+        },
+        "tooltip": {
+          "mode": "multi"
+        }
+      }
+    },
+    {
+      "id": 26,
+      "type": "timeseries",
+      "title": "Answer generation attempts / s by outcome",
+      "description": "One per Gemini generateContent call (rag_generation_attempts_total, operation answer). retryable_error share > 20% of non-cancelled for 10m → alert RagUpstreamRetries. In a 503 storm every attempt, the last one included, is retryable_error.",
+      "datasource": {
+        "type": "prometheus",
+        "uid": "prometheus"
+      },
+      "gridPos": {
+        "x": 0,
+        "y": 68,
+        "w": 12,
+        "h": 8
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "datasource": {
+            "type": "prometheus",
+            "uid": "prometheus"
+          },
+          "expr": "sum by (outcome) (rate(rag_generation_attempts_total{job=\"movies-api\", operation=\"answer\"}[$__rate_interval]))",
+          "legendFormat": "{{outcome}}"
+        }
+      ],
+      "fieldConfig": {
+        "defaults": {
+          "unit": "ops"
+        },
+        "overrides": []
+      },
+      "options": {
+        "legend": {
+          "displayMode": "list",
+          "placement": "bottom"
+        },
+        "tooltip": {
+          "mode": "multi"
+        }
+      }
+    },
+    {
+      "id": 27,
+      "type": "timeseries",
+      "title": "Rate-limit decisions / s by route and outcome",
+      "description": "rate_limit_decisions_total. limited_global for 10m → RateLimitGlobalExhausted; any error for 2m → RateLimiterUnavailable (fail-closed: each error is a 503).",
+      "datasource": {
+        "type": "prometheus",
+        "uid": "prometheus"
+      },
+      "gridPos": {
+        "x": 12,
+        "y": 68,
+        "w": 12,
+        "h": 8
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "datasource": {
+            "type": "prometheus",
+            "uid": "prometheus"
+          },
+          "expr": "sum by (route, outcome) (rate(rate_limit_decisions_total{job=\"movies-api\"}[$__rate_interval]))",
+          "legendFormat": "{{route}} {{outcome}}"
+        }
+      ],
+      "fieldConfig": {
+        "defaults": {
+          "unit": "reqps"
+        },
+        "overrides": []
+      },
+      "options": {
+        "legend": {
+          "displayMode": "list",
+          "placement": "bottom"
+        },
+        "tooltip": {
+          "mode": "multi"
+        }
+      }
     }
   ]
 }

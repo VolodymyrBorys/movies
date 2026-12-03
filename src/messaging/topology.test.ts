@@ -1,10 +1,16 @@
 import { describe, expect, it, vi } from "vitest";
 import {
+  assertDocumentIngestTopology,
   assertReviewConsumerTopology,
   DEAD_LETTER_EXCHANGE,
+  DOCUMENT_RETRY_TIERS,
+  DOCUMENTS_INGEST_DEAD_LETTER_QUEUE,
+  DOCUMENTS_INGEST_DELIVERY_LIMIT,
+  DOCUMENTS_INGEST_QUEUE,
   EVENTS_EXCHANGE,
   REVIEW_RETRY_TIERS,
   retryTierFor,
+  retryTierIn,
   REVIEWS_DEAD_LETTER_QUEUE,
   REVIEWS_DELIVERY_LIMIT,
   REVIEWS_QUEUE,
@@ -96,5 +102,134 @@ describe("retryTierFor", () => {
     [9, 300_000],
   ])("failed attempt %i → %i ms", (attempt, delayMs) => {
     expect(retryTierFor(attempt).delayMs).toBe(delayMs);
+  });
+});
+
+// Literal values on purpose: a queue re-declared with different arguments fails with 406, so
+// any change here must be a deliberate one (delete the queue first).
+describe("review queue arguments (pinned literals)", () => {
+  it("are unchanged since P5.4", async () => {
+    const { channel, asTopology } = fakeChannel();
+
+    await assertReviewConsumerTopology(asTopology);
+
+    expect(channel.assertQueue.mock.calls).toEqual([
+      ["reviews.generate.dlq", { durable: true, arguments: { "x-queue-type": "quorum" } }],
+      [
+        "reviews.generate",
+        {
+          durable: true,
+          arguments: {
+            "x-queue-type": "quorum",
+            "x-delivery-limit": 10,
+            "x-dead-letter-exchange": "movies.dlx",
+            "x-dead-letter-routing-key": "reviews.generate",
+            ...AT_LEAST_ONCE,
+          },
+        },
+      ],
+      ...[
+        ["reviews.generate.retry.10s", 10_000],
+        ["reviews.generate.retry.30s", 30_000],
+        ["reviews.generate.retry.2m", 120_000],
+        ["reviews.generate.retry.5m", 300_000],
+      ].map(([queue, ttl]) => [
+        queue,
+        {
+          durable: true,
+          arguments: {
+            "x-queue-type": "quorum",
+            "x-message-ttl": ttl,
+            "x-dead-letter-exchange": "",
+            "x-dead-letter-routing-key": "reviews.generate",
+            ...AT_LEAST_ONCE,
+          },
+        },
+      ]),
+    ]);
+    expect(channel.bindQueue.mock.calls).toEqual([
+      ["reviews.generate.dlq", "movies.dlx", "reviews.generate"],
+      ["reviews.generate", "movies.events", "review.requested"],
+    ]);
+  });
+});
+
+describe("assertDocumentIngestTopology", () => {
+  it("declares documents.ingest: quorum, delivery limit, at-least-once DLX, bound to document.ingest.requested", async () => {
+    const { channel, asTopology } = fakeChannel();
+
+    await assertDocumentIngestTopology(asTopology);
+
+    expect(DOCUMENTS_INGEST_QUEUE).toBe("documents.ingest");
+    expect(DOCUMENTS_INGEST_DELIVERY_LIMIT).toBe(10);
+    expect(queueArgs(channel, DOCUMENTS_INGEST_QUEUE)).toEqual({
+      "x-queue-type": "quorum",
+      "x-delivery-limit": 10,
+      "x-dead-letter-exchange": DEAD_LETTER_EXCHANGE,
+      "x-dead-letter-routing-key": "documents.ingest",
+      ...AT_LEAST_ONCE,
+    });
+    expect(channel.bindQueue).toHaveBeenCalledWith(
+      "documents.ingest",
+      EVENTS_EXCHANGE,
+      "document.ingest.requested",
+    );
+  });
+
+  it("declares its own DLQ bound by the work queue name and three TTL retry queues", async () => {
+    const { channel, asTopology } = fakeChannel();
+
+    await assertDocumentIngestTopology(asTopology);
+
+    expect(queueArgs(channel, DOCUMENTS_INGEST_DEAD_LETTER_QUEUE)).toEqual({ "x-queue-type": "quorum" });
+    expect(channel.bindQueue).toHaveBeenCalledWith(
+      "documents.ingest.dlq",
+      DEAD_LETTER_EXCHANGE,
+      "documents.ingest",
+    );
+    expect(DOCUMENT_RETRY_TIERS.map((tier) => [tier.queue, tier.delayMs])).toEqual([
+      ["documents.ingest.retry.10s", 10_000],
+      ["documents.ingest.retry.1m", 60_000],
+      ["documents.ingest.retry.5m", 300_000],
+    ]);
+    for (const tier of DOCUMENT_RETRY_TIERS) {
+      expect(queueArgs(channel, tier.queue)).toEqual({
+        "x-queue-type": "quorum",
+        "x-message-ttl": tier.delayMs,
+        "x-dead-letter-exchange": "",
+        "x-dead-letter-routing-key": "documents.ingest",
+        ...AT_LEAST_ONCE,
+      });
+    }
+  });
+
+  it("shares no queue with the review topology", async () => {
+    const reviews = fakeChannel();
+    const documents = fakeChannel();
+
+    await assertReviewConsumerTopology(reviews.asTopology);
+    await assertDocumentIngestTopology(documents.asTopology);
+
+    const names = (calls: unknown[][]) => new Set(calls.map((args) => args[0]));
+    const reviewQueues = names(reviews.channel.assertQueue.mock.calls);
+    for (const queue of names(documents.channel.assertQueue.mock.calls)) {
+      expect(reviewQueues.has(queue)).toBe(false);
+    }
+  });
+});
+
+describe("retryTierIn", () => {
+  it.each([
+    [0, 10_000],
+    [1, 10_000],
+    [2, 60_000],
+    [3, 300_000],
+    [7, 300_000],
+  ])("document failed attempt %i → %i ms", (attempt, delayMs) => {
+    expect(retryTierIn(DOCUMENT_RETRY_TIERS, attempt).delayMs).toBe(delayMs);
+  });
+
+  it("rejects an empty tier list", () => {
+    expect(() => retryTierIn([], 1)).toThrow(/empty/);
   });
 });

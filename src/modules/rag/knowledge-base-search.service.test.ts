@@ -9,6 +9,11 @@ vi.mock("./vector-store/qdrant-search.service.ts", () => ({
   qdrantSearchService: { search },
 }));
 
+// Active embedding profile: only its minScore matters here.
+vi.mock("./embedding/embedding.service.ts", () => ({
+  embeddingService: { profile: { minScore: 0.65 } },
+}));
+
 const { KnowledgeBaseSearchService } = await import(
   "./knowledge-base-search.service.ts"
 );
@@ -46,13 +51,25 @@ describe("KnowledgeBaseSearchService", () => {
     expect(search).not.toHaveBeenCalled();
   });
 
-  it("searches with the trimmed query and leaves defaults to the owning services", async () => {
+  it("searches with the trimmed query; context minScore defaults to the embedding profile's", async () => {
     const build = vi.spyOn(contextBuilderService, "build");
 
     await service.search({ query: "  question  " });
 
     expect(search).toHaveBeenCalledWith("question", undefined, undefined);
-    expect(build).toHaveBeenCalledWith(results, undefined);
+    // Other context defaults stay with ContextBuilderService.
+    expect(build).toHaveBeenCalledWith(results, { minScore: 0.65 });
+  });
+
+  it("filters by the profile's minScore unless the caller sets its own", async () => {
+    const byProfile = await service.search({ query: "question" });
+    expect(byProfile.context.sources.map((s) => s.id)).toEqual([1, 2]); // 0.5 < 0.65
+
+    const byCaller = await service.search(
+      { query: "question" },
+      { context: { minScore: 0, maxChunks: 5 } },
+    );
+    expect(byCaller.context.sources.map((s) => s.id)).toEqual([1, 2, 3]);
   });
 
   it("passes retrieval options, context options and signal through unchanged", async () => {

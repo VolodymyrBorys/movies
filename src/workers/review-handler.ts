@@ -5,6 +5,7 @@ import {
   reviewGenerationDuration,
   type ReviewDeliveryOutcome,
 } from "../infrastructure/metrics.ts";
+import type { QueueDelivery } from "../messaging/queue-consumer.ts";
 import { retryTierFor, type ReviewRetryTier } from "../messaging/topology.ts";
 import { RagInputError, RagUpstreamError } from "../modules/rag/rag.errors.ts";
 import type { MovieReviewResult } from "../modules/rag/generation/movie-review-generation.service.ts";
@@ -57,19 +58,8 @@ export const REVIEW_CONSUMER_SETTINGS = Object.freeze({
   drainAbortGraceMs: 5_000,
 });
 
-/** One broker delivery, bound to the channel it arrived on. */
-export interface ReviewDelivery {
-  readonly content: Buffer;
-  readonly messageId: string | undefined;
-  readonly redelivered: boolean;
-  ack(): void;
-  /** nack(requeue=false): dead-lettered to the DLQ. */
-  deadLetter(): void;
-  /** nack(requeue=true): immediate redelivery; fallback only. */
-  requeue(): void;
-  /** Publishes a copy into the retry queue; true only when the broker confirmed and routed it. */
-  publishRetry(tier: ReviewRetryTier, failedAttempt: number): Promise<boolean>;
-}
+/** One broker delivery, bound to the channel it arrived on (QueueConsumer). */
+export type ReviewDelivery = QueueDelivery;
 
 export interface ReviewHandlerDeps {
   jobs: ReviewJobProcessing;

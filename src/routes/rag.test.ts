@@ -15,8 +15,14 @@ vi.mock("../infrastructure/postgres.ts", () => ({
   PG: { readQuery: vi.fn(), writeQuery: vi.fn(), transaction: vi.fn() },
 }));
 
+// Rate limiter (P7.5): real middleware + RateLimiter, fake Redis reply of the Lua script
+// ({allowed, retryAfterMs, client tokens, global tokens}); the script runs in
+// rate-limiter.int.test.ts.
+const { sendCommand } = vi.hoisted(() => ({ sendCommand: vi.fn() }));
+
 vi.mock("../infrastructure/redis.ts", () => ({
   REDIS: {
+    client: { sendCommand },
     getMoviesListVersion: vi.fn(),
     get: vi.fn(),
     set: vi.fn(),
@@ -106,6 +112,7 @@ const answerResult = {
 
 beforeEach(() => {
   vi.clearAllMocks();
+  sendCommand.mockResolvedValue([1, 0, 9, 59]);
   search.mockResolvedValue(searchResult);
   answer.mockResolvedValue(answerResult);
 });
@@ -330,6 +337,50 @@ describe("POST /v1/rag/answer", () => {
 
     expect(res.status).toBe(503);
     expect(res.body.error.code).toBe("RAG_NOT_CONFIGURED");
+  });
+  describe("rate limit (P7.5)", () => {
+    it("sends the client's limit headers on an allowed request", async () => {
+      const res = await request(app).post(ANSWER).send({ question: "q" });
+
+      expect(res.status).toBe(200);
+      expect(res.headers["ratelimit-limit"]).toBe("10");
+      expect(res.headers["ratelimit-remaining"]).toBe("9");
+      expect(sendCommand.mock.calls[0]?.[0]?.[0]).toBe("EVALSHA");
+    });
+
+    it("answers 429 RATE_LIMITED with Retry-After without calling the pipeline", async () => {
+      sendCommand.mockResolvedValue([0, 2_500, 0, 40]);
+
+      const res = await request(app).post(ANSWER).send({ question: "q" });
+
+      expect(res.status).toBe(429);
+      expect(res.headers["retry-after"]).toBe("3");
+      expect(res.body.error).toEqual({ code: "RATE_LIMITED", message: "Too many requests" });
+      expect(answer).not.toHaveBeenCalled();
+    });
+
+    it("fails closed: 503 RATE_LIMIT_UNAVAILABLE when Redis fails", async () => {
+      sendCommand.mockRejectedValue(new Error("The client is closed"));
+
+      const res = await request(app).post(ANSWER).send({ question: "q" });
+
+      expect(res.status).toBe(503);
+      expect(res.body.error.code).toBe("RATE_LIMIT_UNAVAILABLE");
+      expect(answer).not.toHaveBeenCalled();
+    });
+
+    it("spends no token on an invalid request (validation runs first)", async () => {
+      const res = await request(app).post(ANSWER).send({});
+
+      expect(res.status).toBe(400);
+      expect(sendCommand).not.toHaveBeenCalled();
+    });
+
+    it("does not limit the search endpoint (not billable)", async () => {
+      await request(app).post(PATH).send({ query: "q" });
+
+      expect(sendCommand).not.toHaveBeenCalled();
+    });
   });
 });
 
