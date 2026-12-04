@@ -33,13 +33,13 @@ Decisions 1–5 **approved by the owner (2026-12-04)**, as proposed:
   - Base comparison (owner, 2026-12-04, HIGH+CRITICAL, OS layer only): `node:26-bookworm-slim` (re-published 2026-12-01) = debian 12.15, **23 (22 H, 1 C), 10 unique CVEs — identical to the pinned digest** (the 4 Debian-fixed ones are not in it yet) → no reason to refresh the pin now. `node:26-trixie-slim` = debian 13.8, **51 H, 0 C, 14 unique CVEs** (util-linux ×4 CVEs across 8 packages, sqlite ×3, openssl ×2 fixed upstream) → trixie is not cleaner; **decision 1 (bookworm) stands**. Both bases also carry npm's `tar` 7.5.22 (19 H), which our runtime stage deletes.
   - Dependencies (owner ran, 2026-12-04): `redis` moved to `dependencies` (`^6.4.0`; lock 6.3.0 → 6.4.0 incl. `@redis/*`), `ws` 8.22.1 → 8.23.1, `pdfjs-dist` + `mammoth` removed (42 lockfile entries changed, nothing unexpected; `@napi-rs/canvas` native binaries gone). Assistant: `npx tsc -p .` 0; unit suite (excl. `src/routes/**`, `metrics-server.test.ts`) 893/893 (+1 skipped). Owner (2026-12-04): rebuild, re-scan, smoke run (`/healthz`, `/readyz`, `docker stop`) and `npm run test:integration` — "all passed" (new scan totals, image size and test counts not reported).
   - Resolved decisions (kept for history): `ws` → 8.23.0 (`npm update ws`, lockfile only); unused prod deps `pdfjs-dist` (pulls native `@napi-rs/canvas`) and `mammoth` (no imports in `src/`/`scripts/`); `redis` → `dependencies`.
-- [ ] **P9.2 Cluster** — kind; deps on the host.
+- [x] **P9.2 Cluster** (done 2026-12-04) — kind; deps on the host. `deploy/kind/cluster.yaml`: 1 control-plane + 2 workers, host 127.0.0.1:8080 → NodePort 30080. Owner: cluster created, image loaded (`kind load docker-image`); from a pod (our image, `node` + `net.connect`) `host.docker.internal` reaches PG 5432, Redis 6379, RabbitMQ 5672, Qdrant 6333, Ollama 11434 — all ok (node list and server version not recorded).
 - [ ] **P9.3 Manifests** — `deploy/k8s/` (kustomize): Deployments api + worker, Service, ConfigMap, Secret (created by the owner with `kubectl create secret`, never in git), startup/readiness/liveness on `/healthz`/`/readyz`, requests/limits, PDB, `preStop` + grace periods (above); assistant validates offline, owner applies.
 - [ ] **P9.4 Migrations Job** before rollout (`migrate:up`).
 - [ ] **P9.5 Exercises** — rolling update under k6 with zero errors; kill a pod mid-request; OOMKill; HPA on CPU (k6 runs are heavy: owner may defer).
 - [ ] P9.6 (optional) — StatefulSet + PVC for PG/Redis/RabbitMQ; compare with an operator.
 
-**Next task:** P9.2 — owner installs `kind` (+ `kubeconform` for P9.3); assistant proposes the kind cluster config (nodes, host access to PG/Redis/RabbitMQ/Qdrant/Ollama).
+**Next task:** P9.3 — owner approves the manifest plan (proposed 2026-12-04 in the session), then the assistant writes `deploy/k8s/`.
 
 ## Phase plan (moved verbatim from `docs/learning/phases.md`, 2026-12-04)
 

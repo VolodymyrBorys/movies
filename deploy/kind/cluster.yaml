@@ -1,0 +1,31 @@
+# Local Kubernetes cluster for P9 (kind = Kubernetes nodes as Docker containers).
+#
+#   kind create cluster --config deploy/kind/cluster.yaml     # context: kind-movies
+#   kind load docker-image movies:p9.1 --name movies          # no registry: copy the image into every node
+#   kind delete cluster --name movies
+#
+# Topology: 1 control-plane + 2 workers. With workers present, kind keeps the control-plane
+# NoSchedule taint, so app pods land on the two workers only — enough to see a rolling update
+# move pods between nodes, a PodDisruptionBudget block a `kubectl drain`, and anti-affinity.
+#
+# Node image: kind's default for this kind version (v0.33.0); `kubectl version` after creation
+# records the server version. LAB: simplified — production would pin `image: kindest/node:vX@sha256:...`.
+#
+# Stateful dependencies stay on the host (decision 3): pods reach them via host.docker.internal
+# (Docker Desktop resolves it in node containers; CoreDNS forwards to the node's resolver).
+kind: Cluster
+apiVersion: kind.x-k8s.io/v1alpha4
+name: movies
+nodes:
+  - role: control-plane
+    # Host 127.0.0.1:8080 → NodePort 30080 (the API Service, P9.3). Needed for k6 from the host
+    # (P9.5): `kubectl port-forward` tunnels through the API server to ONE pod, so it can neither
+    # carry load-test traffic nor show load balancing across pods.
+    # Port mappings are fixed at creation: adding one later means recreating the cluster.
+    extraPortMappings:
+      - containerPort: 30080
+        hostPort: 8080
+        listenAddress: "127.0.0.1"
+        protocol: TCP
+  - role: worker
+  - role: worker
