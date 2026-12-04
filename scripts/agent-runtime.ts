@@ -13,7 +13,8 @@ import type { AgentDependencies } from "../src/modules/agent/agent-loop.ts";
 import type { AgentToolDependencies } from "../src/modules/agent/agent-tools.ts";
 import { knowledgeBaseSearchService } from "../src/modules/rag/knowledge-base-search.service.ts";
 
-function lazyMovies() {
+/** Movie reads over a PostgreSQL pool started on first use; also used by mcp-server.ts. */
+export function lazyMovies() {
   let ready: Promise<{
     PG: typeof import("../src/infrastructure/postgres.ts").PG;
     repository: typeof import("../src/modules/movies/movies.repository.ts").moviesRepository;
@@ -59,16 +60,21 @@ export interface AgentRuntime {
 
 export function createAgentRuntime(
   config: AgentConfig,
-  overrides: { think?: AgentThinkMode } = {},
+  overrides: {
+    think?: AgentThinkMode;
+    /** Wraps the KB search (agent-eval.ts: fault injection, P8.8). */
+    wrapKnowledgeBase?: (kb: AgentToolDependencies["knowledgeBase"]) => AgentToolDependencies["knowledgeBase"];
+  } = {},
 ): AgentRuntime {
   const think = overrides.think ?? config.think;
   const db = lazyMovies();
+  const knowledgeBase = overrides.wrapKnowledgeBase?.(knowledgeBaseSearchService) ?? knowledgeBaseSearchService;
   return {
     think,
     deps: {
       ...createAgentDependencies(
         config,
-        { knowledgeBase: knowledgeBaseSearchService, movies: db.movies },
+        { knowledgeBase, movies: db.movies },
         { think },
       ),
       log: logger.child({ component: "agent" }),

@@ -90,6 +90,8 @@ export function createAgentTools(deps: AgentToolDependencies): AgentTool[] {
       query: z.string().trim().min(1).max(500).describe("Search query in natural language"),
     }),
     timeoutMs: KB_TIMEOUT_MS,
+    // Read-only: safe to retry automatically (tool-registry.ts).
+    idempotent: true,
     async execute({ query }, { signal }) {
       try {
         const { context, retrievedChunks } = await deps.knowledgeBase.search(
@@ -127,6 +129,7 @@ export function createAgentTools(deps: AgentToolDependencies): AgentTool[] {
         .describe("By creation time; desc = newest first, asc = oldest first"),
     }),
     timeoutMs: MOVIES_TIMEOUT_MS,
+    idempotent: true,
     // LAB: simplified — first page only (no cursor for the model); the repository takes no
     // signal, so a timeout stops waiting but not the query.
     async execute({ limit, sort }) {
@@ -154,6 +157,7 @@ export function createAgentTools(deps: AgentToolDependencies): AgentTool[] {
     description: "Get one movie from the catalogue by its id (UUID).",
     schema: z.object({ id: z.uuid().describe("Movie id (UUID)") }),
     timeoutMs: MOVIES_TIMEOUT_MS,
+    idempotent: true,
     async execute({ id }) {
       const movie = await deps.movies.getMovieById(id);
       if (!movie) return { found: false };

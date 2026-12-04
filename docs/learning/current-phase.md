@@ -1,55 +1,56 @@
-# Current phase: P8 — AI agents, tool calling, MCP and evaluation
+# Current phase: P9 — Containers and Kubernetes
 
-_Read at session start. Active phase only; when it is finished, move this section back into `docs/learning/phases.md` (in phase order) and put the next phase here. Previous phase P7 (RAG in production, closed with open items 2026-12-03): `docs/learning/phases.md` → Phase 7 (list "Open at closure"), `docs/progress/rag.md`._
+_Read at session start. Active phase only; when it is finished, move this section back into `docs/learning/phases.md` (in phase order) and put the next phase here. Previous phase P8 (AI agents / MCP / evals, closed with open items 2026-12-04): `docs/learning/phases.md` → Phase 8 (list "Open at closure"), `docs/progress/agent.md`._
 
-## Status (started 2026-12-03; plan approved 2026-12-03)
+## Status (started 2026-12-04; plan proposed, not yet approved)
 
-### Decisions (owner, 2026-12-03)
+### Decisions
 
-- **A1 model:** local Ollama chat model with tool calling, candidate `qwen3:8b` (fallback `llama3.1:8b`); chosen on P8.0 numbers.
-- **A2 API:** Ollama native `/api/chat` with `tools`, `stream: false`, plain fetch (no SDK; same pattern as `ollama-embedding.provider.ts`). Real token counts (`prompt_eval_count`/`eval_count`) → a real token budget.
-- **A3 surface:** CLI first (`scripts/agent-ask.ts`), HTTP `POST /v1/agent/ask` later (new public contract → separate approval).
-- **A4 MCP:** `@modelcontextprotocol/sdk` (new dependency → separate approval at P8.7).
-- **A5 tools:** read-only only: `searchKnowledgeBase`, `listMovies`, `getMovie` (mutating tools need idempotency + confirmation; no auth yet).
-- **A6 Gemini:** unchanged, stubbed; the P8 scope's "Gemini function calling" is replaced by Ollama (no live Gemini, owner 2026-11-22).
+None approved yet. **Pending owner approval** (proposed 2026-12-04, assistant recommendation first):
 
-No schema change planned (agent runs are not persisted). New env (`OLLAMA_CHAT_MODEL`, `AGENT_*`) → `.env.example` (owner).
+1. Base image: `node:26-bookworm-slim` pinned by digest (glibc, shell for learning/debug) — alt. distroless (no shell; Node 26 image availability not checked), alpine (musl).
+2. Local cluster: **kind** (conformant, multi-node for PDB/rolling updates, Gateway API in P10) — alt. k3d, Docker Desktop Kubernetes.
+3. Stateful deps stay **on the host** first (PG, Redis, RabbitMQ, Qdrant, Ollama via `host.docker.internal`); StatefulSets optional later (P9.6).
+4. Manifests: **kustomize** (plain YAML, built into kubectl) — alt. Helm (hides the mechanism; reconsider in P11).
+5. New files: `Dockerfile`, `.dockerignore`, `deploy/k8s/`, npm script `k8s:validate`. Tools to install (owner, brew): `trivy`, `kind`, `kubeconform`. No npm dependencies.
 
-### Plan
+### Facts the plan depends on (checked 2026-12-04)
 
-Technical details, measurements and bugs of every step: `docs/progress/agent.md`.
+- No build step: Node v26 runs `.ts` directly (`node src/server.ts`) → the image ships `src/`, `migrations/`, `scripts/migrate.ts` + prod deps; one image for api / worker / migrate (different `command`).
+- Shutdown timing: API force-exit 15 s incl. `SHUTDOWN_DELAY_MS` (≤ 10 s) → `terminationGracePeriodSeconds` ≈ 30; worker drains 25 s + 5 s grace, force-exit 40 s (`src/worker.ts`) → grace ≥ 45 s, else the kubelet kills it mid-drain.
+- Sandbox: the assistant can't run docker (`~/.docker` denied) or reach a cluster (`~/.kube` denied, no local ports) → the owner builds, scans, applies; the assistant writes files and validates offline (`kubectl kustomize`, `kubeconform`).
+- Not present yet: Dockerfile, `.dockerignore`, manifests; `kind`, `k3d`, `kubeconform`, `trivy`, `hadolint` not installed (`docker`, `kubectl`, `helm` are).
 
-- [x] **P8.0 spike** (2026-12-04, owner ran qwen3:8b think omit only — laptop overheating): 35/35 first-turn tool calls; 5–12 s per turn, latency is thinking; cold start 14.4 s. Not measured: think off, llama3.1:8b. **Decisions (owner, 2026-12-04):** model qwen3:8b; `AGENT_THINK` configurable, default on; explicit `num_ctx` 8192; timeouts/steps/budget as hypotheses (revised in P8.3).
-- [x] **P8.1 `OllamaChatClient`** (2026-12-04) + `src/config/agent.ts`. Verified: unit tests with mocked fetch, 4/4 mutations.
-- [x] **P8.2 tool registry** (2026-12-04): three read-only tools, structured tool errors, per-tool timeouts, result neutralization. Verified: unit tests, 8/9 mutations (1 = redundant code, removed).
-- [x] **P8.3 bounded loop + CLI `scripts/agent-ask.ts`** (2026-12-04): 7 stop reasons, last step without tools, budget/deadline/retry. Live runs (owner) found the `listMovies` SQL bug (fixed: `listMovieSummaries` + integration test) and a confident wrong KB answer. **Decisions (owner, 2026-12-04):** separate repository method; `AGENT_TURN_TIMEOUT_MS` 45000, `AGENT_DEADLINE_MS` 150000; budget 16000 kept.
-- [x] **P8.4 observability** (2026-12-04): GenAI-semconv spans, `agent_*` metrics, logs without user data. Verified: telemetry tests, 7/7 mutations, console-exporter spans from the real SDK (sandbox). Not verified: live trace in Tempo (owner).
-- [x] **P8.5 eval** (2026-12-04): 13 tasks, deterministic scoring, record/replay fixtures, `--rescore`. **Decisions (owner, 2026-12-04):** deterministic scoring (no judge model yet); offline regression on recorded live runs. First live eval (owner): **10/13** after fixing 2 scoring false negatives; 13 fixtures recorded and replayed offline.
-- [ ] **P8.6 HTTP endpoint** (code done 2026-12-04, **not committed**): `POST /v1/agent/ask`, concurrency gate, rate-limit route `agent_ask`, Grafana row "Agent (P8)". **Decisions (owner, 2026-12-04):** limit stops → 200 with `answer: null`; `AGENT_MAX_CONCURRENT` (default 1) → 503 `AGENT_BUSY` + `Retry-After`; scope = endpoint + Grafana, alerts after live traffic. Verified (assistant): tsc, unit tests, 7/7 mutations, app mounts the route, `promtool` on the panel PromQL. **Open (owner):** `src/routes/agent.test.ts` (needs port binding), live `curl`, Grafana row rendering, `.env.example` lines.
-- [ ] P8.7 MCP server, stdio (dependency approval).
-- [ ] P8.8 exercises — malicious instruction in an eval-corpus document (not the live collection); tool timeout mid-loop; compare two models on the eval set (also think on vs off).
+### Plan (proposed, not approved)
 
-**Next task:** owner reviews/commits P8.6 (assistant commits on request), runs `npx vitest run src/routes/agent.test.ts` + `npm run test:integration` + one live `curl` + Grafana check → P8.7 MCP server (dependency approval: `@modelcontextprotocol/sdk`).
+- [ ] **P9.1 Image** — multi-stage `Dockerfile` (prod deps stage → runtime), non-root, `.dockerignore` (no `.env*`, `.git`, `node_modules`, `docs`, `eval`, `.cache`); owner: `docker build`, `docker run` → `/healthz`, `trivy image`.
+- [ ] **P9.2 Cluster** — kind; deps on the host.
+- [ ] **P9.3 Manifests** — `deploy/k8s/` (kustomize): Deployments api + worker, Service, ConfigMap, Secret (created by the owner with `kubectl create secret`, never in git), startup/readiness/liveness on `/healthz`/`/readyz`, requests/limits, PDB, `preStop` + grace periods (above); assistant validates offline, owner applies.
+- [ ] **P9.4 Migrations Job** before rollout (`migrate:up`).
+- [ ] **P9.5 Exercises** — rolling update under k6 with zero errors; kill a pod mid-request; OOMKill; HPA on CPU (k6 runs are heavy: owner may defer).
+- [ ] P9.6 (optional) — StatefulSet + PVC for PG/Redis/RabbitMQ; compare with an operator.
 
-## Phase plan (moved verbatim from `docs/learning/phases.md`, 2026-12-03)
+**Next task:** owner approves decisions 1–5 (and installs `trivy`) → assistant writes P9.1.
 
-### Phase 8 — AI agents, tool calling, MCP and evaluation
+## Phase plan (moved verbatim from `docs/learning/phases.md`, 2026-12-04)
 
-**Why.** Agents add a loop (model decides → tool runs → model continues), which multiplies latency, cost and failure modes. The goal is to learn to make that loop **bounded, observable and testable**.
+### Phase 9 — Containers and Kubernetes
 
-**Prerequisites.** P7 (P6 strongly recommended).
+**Why.** Kubernetes is the de facto runtime for this kind of system; it forces explicit answers on health, resources, configuration, secrets and shutdown — most of which the code already partly handles.
+
+**Prerequisites.** P0 (health endpoints, config), P1; worker split (P5) recommended.
 
 **Scope.**
 
-- Gemini function calling with typed tools: `searchKnowledgeBase` (wraps `KnowledgeBaseSearchService`, designed for this), `listMovies` (read-only). Any mutating tool requires an idempotency key and explicit confirmation.
-- Bounded loop: max steps, total deadline, token budget, tool timeouts; tool errors returned to the model as structured results.
-- MCP server exposing the same tools to external clients (SDK dependency → approval).
-- Evaluation: task-success set, tool-selection accuracy, argument correctness, trajectory length; regression runs with recorded fixtures (no network) + periodic live runs.
-- Observability: one span per step/tool call (GenAI semantic conventions), cost/latency metrics, no prompt bodies in logs.
+- Multi-stage `Dockerfile`, non-root, minimal image; image scan.
+- Local cluster (kind or k3d). Deployments for `api` and `worker`; Services; ConfigMap/Secret; liveness/readiness/startup probes; requests/limits; PodDisruptionBudget.
+- Graceful shutdown alignment: `preStop` delay + `terminationGracePeriodSeconds` vs the app's 15 s force-exit timer.
+- Stateful dependencies: StatefulSet + PVC for PostgreSQL/Redis/RabbitMQ **for learning**; compare with operators (e.g. CloudNativePG) and managed services (P11).
+- HPA on CPU, then on a custom metric (RPS or queue depth) — compare.
+- Migrations as a Job before rollout.
 
-**Exercises.** Inject a malicious instruction into a retrieved document → verify the agent doesn't follow it; tool timeout mid-loop; compare models/params on the eval set.
+**Exercises.** Rolling update under k6 load with zero errors; kill a pod mid-request; OOMKill by low memory limit; HPA scale-out timeline vs load.
 
-**Expected outcomes.** An agent whose behavior is measured, not anecdotal.
+**Expected outcomes.** Zero-downtime deploy proven under load; resource numbers derived from P2.
 
-**Verification.** Offline eval suite in CI (fixtures), live eval on demand, tracing of full trajectories.
-
+**Verification.** Manifest validation (e.g. `kubeconform`), k6 during rollout, dashboards for pod restarts/throttling.

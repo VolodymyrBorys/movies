@@ -22,7 +22,9 @@ const LOG_LEVELS = [
   "silent",
 ] as const;
 
-const SERVICE_NAMES = ["movies-api", "movies-worker", "movies-cli"] as const;
+const SERVICE_NAMES = ["movies-api", "movies-worker", "movies-cli", "movies-mcp"] as const;
+
+const LOG_DESTINATIONS = ["stdout", "stderr"] as const;
 
 // Must stay below the 15 s forced-exit timer in server.ts (delay counts toward it).
 const MAX_SHUTDOWN_DELAY_MS = 10_000;
@@ -48,11 +50,15 @@ const EnvSchema = z
     // Which process this is: `service` in logs and metrics. An enum, not free text: the value
     // becomes a metric label. `npm run worker` sets movies-worker; CLI scripts that write
     // data (`npm run ingest:documents`) set movies-cli so their logs aren't taken for the API's.
+    // `npm run mcp` (P8.7) sets movies-mcp.
     SERVICE_NAME: z.enum(SERVICE_NAMES).default("movies-api"),
     PORT: port.default(3000),
     // Worker process only (P5.5): its /metrics endpoint (the worker has no API server).
     WORKER_METRICS_PORT: port.default(3002),
     LOG_LEVEL: z.enum(LOG_LEVELS).default("info"),
+    // stderr for the MCP stdio server (P8.7): there stdout carries JSON-RPC only, and one
+    // log line on it breaks the protocol for the client.
+    LOG_DESTINATION: z.enum(LOG_DESTINATIONS).default("stdout"),
     // Time between "not ready" and closing the HTTP server, so a load balancer /
     // Kubernetes endpoints stop routing new requests first. 0 for local runs.
     SHUTDOWN_DELAY_MS: z.coerce
@@ -112,6 +118,7 @@ export type NodeEnv = "development" | "test" | "production";
 export type PgSslMode = "disable" | "verify-full";
 export type LogLevel = (typeof LOG_LEVELS)[number];
 export type ServiceName = (typeof SERVICE_NAMES)[number];
+export type LogDestination = (typeof LOG_DESTINATIONS)[number];
 
 export interface WorkerConfig {
   readonly metricsPort: number;
@@ -124,6 +131,7 @@ export interface ServerConfig {
 
 export interface LogConfig {
   readonly level: LogLevel;
+  readonly destination: LogDestination;
 }
 
 export interface RedisConfig {
@@ -191,7 +199,7 @@ export function loadConfig(source: NodeJS.ProcessEnv): AppConfig {
       shutdownDelayMs: env.SHUTDOWN_DELAY_MS,
     }),
     worker: Object.freeze({ metricsPort: env.WORKER_METRICS_PORT }),
-    log: Object.freeze({ level: env.LOG_LEVEL }),
+    log: Object.freeze({ level: env.LOG_LEVEL, destination: env.LOG_DESTINATION }),
     redis: Object.freeze({
       url: env.REDIS_URL,
       username: env.REDIS_USERNAME,

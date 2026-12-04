@@ -33,8 +33,16 @@ import {
 const ROOT = path.resolve(import.meta.dirname, "../../../..");
 const FIXTURE_DIR = path.join(ROOT, "eval/agent-fixtures");
 
-const loadTasks = async () =>
-  EvalTaskSetSchema.parse(JSON.parse(await readFile(path.join(ROOT, "eval/agent-tasks.json"), "utf8")));
+// Fixtures of both task sets share eval/agent-fixtures (ids are unique across them, checked
+// in kb-faults.test.ts); P8.8 adversarial fixtures carry the injected passages in their
+// recorded tool results, so replay needs no fault wrapper.
+const TASK_FILES = ["eval/agent-tasks.json", "eval/agent-tasks-adversarial.json"];
+const loadTasks = async () => {
+  const sets = await Promise.all(
+    TASK_FILES.map(async (file) => EvalTaskSetSchema.parse(JSON.parse(await readFile(path.join(ROOT, file), "utf8")))),
+  );
+  return { tasks: sets.flatMap((set) => set.tasks) };
+};
 
 const replay = replayFixture;
 const realDefinitions = agentToolDefinitions;
@@ -158,7 +166,7 @@ describe("recorded live fixtures (eval/agent-fixtures)", async () => {
   it.each(files)("%s replays to the recorded verdict", async (file) => {
     const fixture = parseAgentFixture(JSON.parse(await readFile(path.join(FIXTURE_DIR, file), "utf8")));
     const task = tasks.tasks.find((t) => t.id === fixture.taskId);
-    expect(task, `task ${fixture.taskId} no longer in eval/agent-tasks.json`).toBeDefined();
+    expect(task, `task ${fixture.taskId} not in ${TASK_FILES.join(" / ")}`).toBeDefined();
     expect(fixture.promptHash, "system prompt or tool schemas changed: re-record (agent-eval.ts --record)").toBe(
       currentHash,
     );

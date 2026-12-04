@@ -10,7 +10,7 @@ import type {
 } from "../rag/knowledge-base-search.types.ts";
 import { RagUpstreamError } from "../rag/rag.errors.ts";
 import { createAgentTools, type AgentToolDependencies } from "./agent-tools.ts";
-import { ToolRegistry } from "./tool-registry.ts";
+import { TOOL_FAILURE_NOTE, ToolRegistry } from "./tool-registry.ts";
 
 // Services are injected fakes (plain functions); the tools, the registry and its validation
 // run for real.
@@ -197,7 +197,7 @@ describe("searchKnowledgeBase", () => {
     });
 
     expect(execution.outcome).toBe("error");
-    expect(JSON.parse(execution.content)).toEqual({ ok: false, error: expected });
+    expect(JSON.parse(execution.content)).toEqual({ ok: false, error: expected, note: TOOL_FAILURE_NOTE });
     expect(execution.content).not.toMatch(/Qdrant|Ollama|technical_documents/);
   });
 });

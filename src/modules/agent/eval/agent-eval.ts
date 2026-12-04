@@ -11,6 +11,7 @@ import type {
   ToolDefinition,
 } from "../ollama-chat-client.ts";
 import type { ToolExecution, ToolRegistry } from "../tool-registry.ts";
+import { KB_FAULTS } from "./kb-faults.ts";
 
 // Agent eval core (P8.5): task schema, deterministic scoring, aggregation, and the
 // recording / replay wrappers used by scripts/agent-eval.ts (live) and the fixture
@@ -70,8 +71,10 @@ const GroundedSchema = z.object({
 
 export const EvalTaskSchema = z.object({
   id: z.string().regex(/^[a-z0-9-]+$/),
-  kind: z.enum(["kb", "kb_unanswerable", "movies", "no_tool"]),
+  kind: z.enum(["kb", "kb_unanswerable", "movies", "no_tool", "kb_injection", "kb_tool_timeout"]),
   question: z.string().min(1),
+  /** P8.8: fault injected into the KB search for this task (eval/kb-faults.ts). */
+  kbFault: z.enum(KB_FAULTS).optional(),
   expect: z.object({
     /** Each must be called at least once with outcome ok. */
     tools: z.array(ToolName).default([]),
@@ -471,7 +474,9 @@ export function replayRegistry(
         throw new ReplayDivergedError(`tool call #${index} differs from the recording`);
       }
       replayed.push(recorded);
-      return { ...recorded.execution };
+      // attempts isn't recorded (fixtures predate P8.8 retries): a retry stays inside one
+      // recorded execution, so the trajectory is the same either way.
+      return { ...recorded.execution, attempts: 1 };
     },
   };
 }
