@@ -1,0 +1,16 @@
+# Allow-list: the build context contains only what the image needs.
+# Everything else (.env*, .git, node_modules, docs, eval, .cache, observability, load, ...)
+# never reaches the Docker daemon, so it cannot leak into a layer by a careless COPY.
+*
+!package.json
+!package-lock.json
+!src/
+!migrations/
+!scripts/migrate.ts
+
+# Re-excluded inside the allowed directories (later rules win).
+src/**/*.test.ts
+src/test/
+src/docs/
+**/.env*
+**/.DS_Store
