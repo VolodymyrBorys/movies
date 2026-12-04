@@ -18,6 +18,7 @@
     "migrate:create": "node-pg-migrate create --migrations-dir migrations --migration-file-language sql",
     "obs:up": "docker compose -f observability/compose.yml --env-file observability/.env up -d",
     "obs:down": "docker compose -f observability/compose.yml --env-file observability/.env down",
+    "k8s:validate": "kubectl kustomize deploy/k8s | kubeconform -strict -summary -",
     "k6:typecheck": "tsc -p load/k6",
     "k6:smoke": "k6 run load/k6/smoke.ts",
     "k6:cached": "k6 run load/k6/read-cached.ts",

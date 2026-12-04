@@ -1,0 +1,85 @@
+# Worker process (src/worker.ts): outbox relay → RabbitMQ, review consumer, document ingestion
+# consumer. No Service: it receives no traffic, it pulls from the broker.
+# No PodDisruptionBudget: with 1 replica, minAvailable: 1 would block every `kubectl drain`.
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: movies-worker
+spec:
+  replicas: 1
+  selector:
+    matchLabels:
+      app.kubernetes.io/name: movies
+      app.kubernetes.io/component: worker
+  # Default RollingUpdate (surge 1): two workers overlap briefly during a rollout. Safe: outbox
+  # claims use FOR UPDATE SKIP LOCKED and consumers compete on the same queues.
+  template:
+    metadata:
+      labels:
+        app.kubernetes.io/name: movies
+        app.kubernetes.io/component: worker
+    spec:
+      # The worker drains consumers for up to 25 s + abort grace and force-exits at 40 s
+      # (src/worker.ts). 50 s leaves margin; anything < 40 s would SIGKILL mid-drain and the
+      # in-flight jobs would be redelivered instead of released with the attempt refunded.
+      terminationGracePeriodSeconds: 50
+      automountServiceAccountToken: false
+      enableServiceLinks: false
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 1000
+        runAsGroup: 1000
+        seccompProfile:
+          type: RuntimeDefault
+      containers:
+        - name: worker
+          image: movies
+          imagePullPolicy: Never
+          command: ["node", "src/worker.ts"]
+          ports:
+            - name: metrics
+              containerPort: 3002
+          envFrom:
+            - configMapRef:
+                name: movies-config
+            - secretRef:
+                name: movies-secrets
+          env:
+            - name: SERVICE_NAME
+              value: movies-worker
+          # Hypothesis, to be measured in P9.5.
+          resources:
+            requests:
+              cpu: 100m
+              memory: 192Mi
+            limits:
+              memory: 384Mi
+          # The worker has no health endpoint; /metrics answering proves only that the event
+          # loop is alive (not that the broker connection is). That is what liveness is for:
+          # restart a hung process, not a broken dependency.
+          # LAB: simplified — production would expose a worker /healthz (event loop + consumer state).
+          startupProbe:
+            httpGet:
+              path: /metrics
+              port: metrics
+            periodSeconds: 2
+            failureThreshold: 30
+          livenessProbe:
+            httpGet:
+              path: /metrics
+              port: metrics
+            periodSeconds: 20
+            timeoutSeconds: 5
+            failureThreshold: 3
+          securityContext:
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            capabilities:
+              drop: ["ALL"]
+          volumeMounts:
+            - name: tmp
+              mountPath: /tmp
+      volumes:
+        - name: tmp
+          emptyDir:
+            sizeLimit: 64Mi
