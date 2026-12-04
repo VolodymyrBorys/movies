@@ -1,3 +1,4 @@
+import { spawn } from "node:child_process";
 import { readFile } from "node:fs/promises";
 import path from "node:path";
 import { describe, expect, it } from "vitest";
@@ -111,6 +112,30 @@ describe("faultInjectingKnowledgeBase", () => {
     faults.setFault(null);
     await search(faults.knowledgeBase);
     expect(inner.calls()).toBe(1);
+  });
+
+  it("keeps a CLI process alive while hanging (regression: silent exit mid-run)", async () => {
+    // Only visible in a fresh process: inside Vitest the worker keeps the event loop alive.
+    // AbortSignal.timeout's timer is unref'd, so an I/O-free hang must hold a handle itself.
+    const moduleUrl = new URL("./kb-faults.ts", import.meta.url).href;
+    const script = [
+      `const { faultInjectingKnowledgeBase } = await import(${JSON.stringify(moduleUrl)});`,
+      "const faults = faultInjectingKnowledgeBase({ search: async () => ({}) });",
+      "faults.setFault('slow-all');",
+      "await faults.knowledgeBase.search({ query: 'q' }, { signal: AbortSignal.timeout(50) })",
+      "  .catch((error) => console.log('rejected:', error.name));",
+    ].join("\n");
+
+    const { stdout, code } = await new Promise<{ stdout: string; code: number | null }>((resolve, reject) => {
+      const child = spawn(process.execPath, ["--input-type=module", "-e", script], { stdio: ["ignore", "pipe", "pipe"] });
+      let out = "";
+      child.stdout.setEncoding("utf8").on("data", (chunk: string) => (out += chunk));
+      child.on("error", reject);
+      child.on("exit", (exitCode) => resolve({ stdout: out, code: exitCode }));
+    });
+
+    expect(stdout.trim()).toBe("rejected: TimeoutError");
+    expect(code).toBe(0);
   });
 
   it("a slow fault refuses to hang without a signal (it would never end)", async () => {

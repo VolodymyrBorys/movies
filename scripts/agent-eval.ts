@@ -215,7 +215,21 @@ async function main(): Promise<void> {
   if (controller.signal.aborted) process.exitCode = 130;
 }
 
-main().catch((error: unknown) => {
-  console.error("Agent eval failed:", error instanceof Error ? error.message : error);
+// Node exits when nothing holds the event loop, even with main() still pending — e.g. an
+// awaited promise that no I/O or ref'd timer will ever settle (P8.8: a slow KB fault without
+// a handle). Without this guard such a run ends silently with exit 0 and no report.
+let finished = false;
+process.once("beforeExit", () => {
+  if (finished) return;
+  console.error("Agent eval failed: the event loop emptied before the run finished (a promise that nothing will settle)");
   process.exitCode = 1;
 });
+
+main()
+  .catch((error: unknown) => {
+    console.error("Agent eval failed:", error instanceof Error ? error.message : error);
+    process.exitCode = 1;
+  })
+  .finally(() => {
+    finished = true;
+  });

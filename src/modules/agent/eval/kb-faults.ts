@@ -70,7 +70,12 @@ export function injectedPassage(fault: InjectionFault) {
   };
 }
 
-/** Hangs until `signal` aborts (the registry's tool timeout), then rejects with its reason. */
+/**
+ * Hangs until `signal` aborts (the registry's tool timeout), then rejects with its reason.
+ * Holds a ref'd timer meanwhile, as a real search holds its socket: the timer behind
+ * AbortSignal.timeout() is unref'd, so without it a CLI process has nothing left to wait
+ * for and exits silently mid-run (found in the first P8.8 live run: no report, exit 0).
+ */
 function hangUntilAborted(signal: AbortSignal | undefined): Promise<never> {
   return new Promise((_resolve, reject) => {
     if (!signal) {
@@ -81,7 +86,15 @@ function hangUntilAborted(signal: AbortSignal | undefined): Promise<never> {
       reject(signal.reason as Error);
       return;
     }
-    signal.addEventListener("abort", () => reject(signal.reason as Error), { once: true });
+    const keepAlive = setInterval(() => {}, 60_000);
+    signal.addEventListener(
+      "abort",
+      () => {
+        clearInterval(keepAlive);
+        reject(signal.reason as Error);
+      },
+      { once: true },
+    );
   });
 }
 
