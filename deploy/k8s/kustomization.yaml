@@ -1,0 +1,67 @@
+# P9.3 — Movies on Kubernetes (kind, stateful deps on the host).
+#
+#   npm run k8s:validate                      # offline: render + schema check (kubeconform)
+#   kubectl apply -k deploy/k8s               # owner, after creating the Secret (README below)
+#   kubectl -n movies rollout status deploy/movies-api
+#
+# Secret `movies-secrets` is NOT here: create it in the cluster (never in git):
+#   kubectl create namespace movies
+#   kubectl -n movies create secret generic movies-secrets \
+#     --from-literal=PG_PRIMARY_USER=... \
+#     --from-literal=PG_PRIMARY_PASSWORD=... \
+#     --from-literal=RABBITMQ_URL='amqp://USER:PASSWORD@rabbitmq:5672/'
+#   (add REDIS_PASSWORD / QDRANT_API_KEY only if the host services use them)
+# A changed Secret does not restart pods (no hash suffix): `kubectl -n movies rollout restart deploy`.
+apiVersion: kustomize.config.k8s.io/v1beta1
+kind: Kustomization
+
+namespace: movies
+
+resources:
+  - namespace.yaml
+  - external-services.yaml
+  - api.yaml
+  - worker.yaml
+
+# Added to every object, but not to selectors: Deployment selectors are immutable, so a label
+# added there later would force deleting the Deployment.
+labels:
+  - pairs:
+      app.kubernetes.io/part-of: movies
+    includeSelectors: false
+
+# Generated with a content hash in the name (movies-config-<hash>), and kustomize rewrites every
+# reference to it: changing a value changes the pod template → a rolling update. A plain
+# ConfigMap would change silently and running pods would keep the old env until restarted.
+configMapGenerator:
+  - name: movies-config
+    literals:
+      # production requires PG_SSL=verify-full (env.ts); the host PostgreSQL has no TLS.
+      # LAB: simplified — production would run NODE_ENV=production with TLS to the database.
+      - NODE_ENV=development
+      - LOG_LEVEL=info
+      # API: /readyz → 503 at SIGTERM, keep serving 5 s while endpoints drop this pod, then
+      # close (decision 2026-12-04: instead of a preStop sleep; both would add up). Budget:
+      # 5 s delay + close + PG/Redis shutdown < 15 s app force-exit < 30 s grace period.
+      - SHUTDOWN_DELAY_MS=5000
+      # Stable in-cluster names (ExternalName Services → host.docker.internal). When a
+      # dependency moves into the cluster (P9.6) only its Service changes, not this config.
+      # The owner's local database name (not the `.env.example` placeholder).
+      - PG_DATABASE=nebula
+      - PG_PRIMARY_HOST=postgres
+      - PG_PRIMARY_PORT=5432
+      - PG_SSL=disable
+      - REDIS_URL=redis://redis:6379
+      - QDRANT_URL=http://qdrant:6333
+      - EMBEDDING_PROVIDER=ollama
+      # Not via an ExternalName Service: Ollama bound to loopback rejects unknown Host headers
+      # (DNS-rebinding guard) — `Host: ollama:11434` got 403 from a pod (owner, 2026-12-04),
+      # `host.docker.internal` passes. LAB: simplified — in-cluster Ollama (or OLLAMA_HOST on
+      # the host) would restore a stable name.
+      - OLLAMA_URL=http://host.docker.internal:11434
+
+images:
+  # Manifests say `image: movies`; the tag lives here only. Use a new tag per build: with the
+  # same tag, `kind load` + apply changes nothing in the pod template, so nothing rolls out.
+  - name: movies
+    newTag: p9.1
