@@ -50,4 +50,8 @@ export const logger = pino({
     ],
     censor: "[REDACTED]",
   },
-});
+},
+  // Same as pino's default (sync sonic-boom on fd 1), only the fd differs. stderr for the
+  // MCP stdio server (P8.7), where stdout is the JSON-RPC channel.
+  pino.destination({ dest: config.log.destination === "stderr" ? 2 : 1, sync: true }),
+);

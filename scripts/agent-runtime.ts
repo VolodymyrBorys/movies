@@ -13,7 +13,8 @@ import type { AgentDependencies } from "../src/modules/agent/agent-loop.ts";
 import type { AgentToolDependencies } from "../src/modules/agent/agent-tools.ts";
 import { knowledgeBaseSearchService } from "../src/modules/rag/knowledge-base-search.service.ts";
 
-function lazyMovies() {
+/** Movie reads over a PostgreSQL pool started on first use; also used by mcp-server.ts. */
+export function lazyMovies() {
   let ready: Promise<{
     PG: typeof import("../src/infrastructure/postgres.ts").PG;
     repository: typeof import("../src/modules/movies/movies.repository.ts").moviesRepository;

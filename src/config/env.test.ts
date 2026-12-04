@@ -14,7 +14,7 @@ describe("loadConfig", () => {
     const config = loadConfig({ ...required });
 
     expect(config.server).toEqual({ port: 3000, shutdownDelayMs: 0 });
-    expect(config.log).toEqual({ level: "info" });
+    expect(config.log).toEqual({ level: "info", destination: "stdout" });
     expect(config.redis).toEqual({
       url: "redis://localhost:6379",
       username: undefined,
@@ -62,6 +62,19 @@ describe("loadConfig", () => {
 
   it("accepts movies-cli for CLI scripts", () => {
     expect(loadConfig({ ...required, SERVICE_NAME: "movies-cli" }).serviceName).toBe("movies-cli");
+  });
+
+  it("accepts movies-mcp for the MCP server", () => {
+    expect(loadConfig({ ...required, SERVICE_NAME: "movies-mcp" }).serviceName).toBe("movies-mcp");
+  });
+
+  it("LOG_DESTINATION defaults to stdout; accepts stderr", () => {
+    expect(loadConfig({ ...required }).log.destination).toBe("stdout");
+    expect(loadConfig({ ...required, LOG_DESTINATION: "stderr" }).log.destination).toBe("stderr");
+  });
+
+  it("rejects an unknown LOG_DESTINATION", () => {
+    expect(() => loadConfig({ ...required, LOG_DESTINATION: "file" })).toThrow(/LOG_DESTINATION/);
   });
 
   it("rejects an unknown SERVICE_NAME (it becomes a metric label)", () => {
