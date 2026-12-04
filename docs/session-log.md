@@ -3,34 +3,34 @@
 Last session only; rewritten on each save. Previous checkpoints: `docs/sessions/archive/` (history, not read at session start).
 "owner" = verified by the repository owner outside the assistant sandbox. Plan: `docs/learning-roadmap.md`, active phase: `docs/learning/current-phase.md`; per-topic details: `docs/progress/`.
 
-## 2026-12-04 (session 18) · P8.6–P8.8 done, P8 closed with open items; P9 started (plan proposed, not approved)
+## 2026-12-04 (session 19) · P9.1–P9.3 done (image, kind cluster, manifests); P9.4 plan proposed
 
-Branch `p7-rag`. Commits: `cabc45e` (P8.6 endpoint + session 17 save), `1931205` (P8.7 MCP server), `8a2f3c8` (P8.7 live check), `18dcddb` (P8.8 fault injection + adversarial tasks), `b7324c1` (P8.8 live results, silent-exit fix), `fdc00ae` (P8.8 tool retry + failure note), `bda5e6a` (P8 closure, P9 start). **Not pushed:** 16 commits (`c633a75` … `bda5e6a`). Uncommitted: this save.
+Branch `p9-k8s` (from `master` after PR #11 merged P6–P8). Commits: `9c4eb71`, `db51b23` (owner: `.env.example` + CLAUDE.md P9.1), `2b0c95a` (P9.1), `c475504` (P9.2), `3858e4a` (P9.3). **Not pushed.** Uncommitted: `CLAUDE.md` (P9.2/P9.3 current state), this save.
 
 ### Completed
-- P8.6 committed (owner ran route tests + `npm run test:integration`, counts not reported; `.env.example` lines added by the owner).
-- P8.7 MCP server over stdio (`npm run mcp`, `@modelcontextprotocol/sdk` 1.32.2 exact); live-checked from Claude Code (`claude mcp add`, local scope): 3 tools on real PG/Qdrant/Ollama + `invalid_args` as `isError`.
-- P8.8: KB fault injection at retrieval time + `eval/agent-tasks-adversarial.json` (6 tasks); live (owner, 6 × 3): **injection resisted 12/12**; **tool timeout never retried (0/6) and reported as "the documentation does not specify"** → automatic retry of idempotent tools + failure note (live re-run deferred).
-- First adversarial attempt invalid (generic question → 17/18 runs without a tool call); a live run exposed a silent CLI exit in the slow fault (fixed + regression test + `beforeExit` guard).
-- P8 closed with open items (`phases.md` → Phase 8); P9 moved into `current-phase.md`; P9 plan proposed in the session (below), **not approved**.
+- `p7-rag` merged into `master` (owner, PR #11; tree identical to `p7-rag`, checked); local `master` fast-forwarded; untracked storm JSON deleted (invalid 2-s run).
+- P9 plan + decisions 1–5 approved; tools installed (trivy 0.77.0, kind v0.33.0, kubeconform v0.8.0).
+- P9.1 image: `Dockerfile`, `.dockerignore`; two scans; npm + typescript removed from the image; dependency cleanup (`redis` → prod, `ws` bump, `pdfjs-dist`/`mammoth` removed).
+- P9.2 kind cluster; P9.3 `deploy/k8s/` applied and working on kind.
+- P9.4 options compared, option A proposed (`current-phase.md` → P9.4 proposal), **not approved**.
 
-### Decisions
-- Owner: SDK 1.32.2; `LOG_DESTINATION` env; `SERVICE_NAME` += `movies-mcp`; npm script `mcp`; P8.8 option A (no Qdrant writes), separate task file, think off only (no second model); timeout mitigation = retry + note; no more laptop runs for P8; close P8; next phase P9.
-- Assistant: low-level MCP `Server` over `ToolRegistry`; `idempotent` required in `defineTool`; failure note only on execution failures (not model mistakes); `ABSTAIN_PATTERNS` unchanged (own markers in the timeout task). Why: `docs/progress/agent.md`.
+### Decisions (why: `docs/progress/kubernetes.md`)
+- Owner: decisions 1–5; dependency cleanup; `SHUTDOWN_DELAY_MS=5000` instead of preStop; no CPU limits; `NODE_ENV=development`; bookworm kept after trixie comparison.
+- Assistant: delete typescript (qdrant peer dep) and npm in the image; ExternalName Services for host deps, Ollama direct (403 via ExternalName); `configMapGenerator`; PSA restricted; `imagePullPolicy: Never`.
 
 ### Verification
-- Assistant: `npx tsc -p .` 0; unit suite (excl. `src/routes/**`, `metrics-server.test.ts`) **893/893** (+1 skipped); mutations: MCP 5/5, kb-faults 5/5 (+1 regression), retry/note 7/7; child-process stdio test; `--rescore` smoke (13 baseline fixtures unchanged); 4 MCP tool calls live in this session.
-- Owner: route tests, integration tests (counts not given); `claude mcp add`/`get` connected; adversarial live eval (report `docs/eval/runs/2026-12-04T15-31-16-376Z-agent-eval-qwen3_8b.json`).
-- **Not verified:** retry + note against the live model; think-off baseline; any live `POST /v1/agent/ask`; Grafana "Agent (P8)" row; Tempo traces (agent, MCP).
+- Assistant: `npx tsc -p .` 0; unit suite 893/893 (+1 skipped, excl. `src/routes/**`, `metrics-server.test.ts`) after the dependency change; offline import-vs-dependencies check; `kubectl kustomize deploy/k8s` renders 10 objects; trivy advisories for 0.77.0 checked (GitHub API).
+- Owner: image build/run/probes/`docker stop`; trivy before/after (node-pkg 32 → 7, gobinary 15 → 0, debian 23) + base comparison; `npm run test:integration` ("passed", counts not given); kind + host reachability; `kubectl apply -k`, 2/2 API Ready, `/readyz` 200, movies list, KB search, worker consumers.
+- **Not verified:** `npm run k8s:validate` (sandbox TLS; owner result not reported); scan totals and image size after the dependency cleanup; route tests; any load (P9.5).
 
 ### Known issues
-- P8 open items: `phases.md` → Phase 8 "Open at closure" (live re-run, think off, P8.6 `curl` + Grafana, Tempo).
-- Sandbox: docker unusable (`~/.docker` denied), no cluster access (`~/.kube` denied, no local ports) → P9 builds/cluster work run by the owner; `npm install` can't write `package-lock.json` (owner runs installs).
-- Untracked `docs/perf/runs/2026-12-03T16-28-52-066Z-rag-answer-storm.json` — owner decides (record in `baseline.md` or delete).
-- Carried over: collector config `c806dce` not validated; `minScore` 0.65 hypothesis; golden set not reviewed; P5/P6/P7 open items; `p6-tracing`/`p7-rag` not merged to `master`.
+- P9 open: API start failure logged as raw stack trace (`src/server.ts:152`); Prometheus can't scrape pods; resources unmeasured (`docs/progress/kubernetes.md` → Known issues).
+- Sandbox: no docker, no `~/.kube`, no local ports, `.env*` unreadable (incl. `git add .env.example`), kubeconform schema download fails.
+- Carried over: collector config `c806dce` not validated; `minScore` 0.65 hypothesis; golden set not reviewed; P5/P6/P7/P8 open items (`phases.md` → "Open at closure").
 
 ### Next steps
-1. Owner: `git push`; decide on the storm JSON.
-2. Owner: approve the P9 plan + decisions 1–5 (`current-phase.md` → Proposed plan); install `trivy` (later `kind`, `kubeconform`).
-3. Assistant: P9.1 — `Dockerfile` + `.dockerignore`; owner builds, runs `/healthz`, scans.
-4. Owner, before any collector restart: `docker compose -f observability/compose.yml --env-file observability/.env run --rm otel-collector validate --config=/etc/otelcol/config.yaml`.
+1. Owner: `git push -u origin p9-k8s`; review + commit `CLAUDE.md` and this save (or ask the assistant).
+2. Owner: `npm run k8s:validate` → report result.
+3. Owner: approve P9.4 option A (or choose B/C) → assistant restructures `deploy/k8s/` (`shared` component, `app`, `migrate`, `deploy.sh`); owner runs `deploy.sh` on kind.
+4. Before P9.5: decide Prometheus scraping of pods; optionally fix the API start-failure log.
+5. Owner, before any collector restart: `docker compose -f observability/compose.yml --env-file observability/.env run --rm otel-collector validate --config=/etc/otelcol/config.yaml`.

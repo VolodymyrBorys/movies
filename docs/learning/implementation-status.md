@@ -68,7 +68,7 @@ Originally verified by reading the code at `19744cd`; rows updated through `aa53
 ### 4.3 Missing
 
 - ~~DB schema / migrations in the repo~~ — **added 2026-11-16**: `node-pg-migrate`, `migrations/1794853976336_baseline.sql` (`movies`, `cache_invalidation_outbox`), `scripts/migrate.ts`, `npm run migrate:{up,down,create}`. Owner ran `--dry-run`/`--fake` on the local DB and up → down → up on a disposable DB (2026-11-16): OK.
-- **Local infrastructure definition for app dependencies** (PostgreSQL primary + replica, Redis, Qdrant) and a `Dockerfile`. Deferred by the owner; PG/Redis run on the host. Only the observability stack has a compose file.
+- **Local infrastructure definition for app dependencies** (PostgreSQL primary + replica, Redis, Qdrant). Deferred by the owner; PG/Redis run on the host. Only the observability stack has a compose file. ~~`Dockerfile`~~ — **added 2026-12-04 (P9.1)**: one image for api/worker/migrate, owner-built and trivy-scanned (`docs/progress/kubernetes.md`).
 - ~~Health/readiness endpoints~~ — **added 2026-11-16**: `/healthz`, `/readyz` (`src/routes/health.ts`, `src/infrastructure/health.ts`).
 - ~~Integration tests~~ — **written and passed 2026-11-17** (see 4.2).
 - RabbitMQ (P5, done 2026-11-27): config + connection, DB side, outbox relay, review consumer with retry/DLQ topology, worker metrics / alerts / dashboard, consumer drain on shutdown. Missing: recovery of jobs whose message was dead-lettered (stay `queued` forever; review finding 1, P5.4b proposed), chaos exercises (P5.7 not run), live alert drills.
@@ -76,7 +76,8 @@ Originally verified by reading the code at `19744cd`; rows updated through `aa53
 - ◐ Distributed tracing (P6.0–6.4 done, see 4.1): e2e trace check `npm run verify:trace` (6.5a, owner-run, 2026-12-01); sampling overhead not measured (6.5b closed as is, owner, 2026-12-01); tail sampling (6.5c) not started (optional). Logs in Elasticsearch: shipping (6B.1) and retention/dataset (6B.2, step 3 unverified) done; Kibana views (6B.3), drill (6B.4) not done — P6 closed with open items 2026-12-01 (`phases.md` → Phase 6); live check of 6.3 done (2026-12-01), 6.4 in Tempo pending (owner). RAG stage spans not implemented (moved to P7).
 - ◐ k6 scenarios: smoke passed, cached reads run up to 1600 req/s (2026-11-23), cold written but not run (deferred); mixed/spike/soak missing.
 - ◐ AI agents (P8, closed with open items 2026-12-04): agent, tools, loop, eval, HTTP endpoint, MCP server (stdio), adversarial eval + tool retry exist (see 4.1, `docs/progress/agent.md`). Missing: agent alerts, judge-model scoring; live re-run of the timeout mitigation and think-off comparison deferred.
-- Kubernetes manifests, Gateway API/Envoy, TLS.
+- ◐ Kubernetes (P9, current): kind cluster (P9.2) and kustomize manifests for api + worker (P9.3, applied on kind by the owner, 2026-12-04; `docs/progress/kubernetes.md`). Missing: migrations Job (P9.4), zero-downtime rollout under load, HPA, OOMKill drills (P9.5), pod metrics scraping, measured resources, in-cluster stateful deps (P9.6, optional).
+- Gateway API/Envoy, TLS.
 - Terraform, AWS, CI/CD.
 
 ## 6. Testing and verification strategy (cross-cutting)
@@ -94,6 +95,6 @@ Originally verified by reading the code at `19744cd`; rows updated through `aa53
 | Messaging          | real broker, kill/crash drills                 | At-least-once, idempotency, DLQ                 | partly: real-broker integration tests in vhost `movies_test` (P5.4, topology/DLQ/TTL/delivery-limit, 2026-11-25); kill/crash drills (P5.7) not run |
 | Observability      | `promtool test rules`, drills via `scripts/watch-alerts.ts` | Alerts fire and resolve           | P1 (rule tests pass; 2 of ~5 drills done), P6 (tracing: unit tests of the flush with a real SDK provider; span/context unit tests with an in-memory exporter (6.2); log mixin unit tests (6.3); `isUntracedRequest` unit tests + regression probe `scripts/probe-span-safety.ts` (6.4); live traces in Tempo checked by the owner, 2026-11-28) |
 | AI evals           | golden sets, fixtures, live runs               | Retrieval/agent quality over time               | retrieval: exists (P7.3, `scripts/rag-eval.ts`, owner-run, reports `docs/eval/runs/`); agent: exists (P8.5, `scripts/agent-eval.ts` live + fixture replay in `npm test`); RAG answer quality (Gemini) still none |
-| Infra              | `terraform validate/plan`, manifest validation | Infra changes reviewed before apply             | P9–P11            |
+| Infra              | `terraform validate/plan`, manifest validation | Infra changes reviewed before apply             | P9: `npm run k8s:validate` (kustomize + kubeconform; owner-run), trivy image/config scans (owner, 2026-12-04); Terraform P11            |
 
 Rules: never change a test to make wrong code pass; bug fix → regression test; performance claims need numbers; "verified" means the command actually ran.

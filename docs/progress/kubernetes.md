@@ -1,0 +1,80 @@
+# Containers and Kubernetes (P9) — progress
+
+_Last updated: 2026-12-04 (P9.1–P9.3 done, commits `2b0c95a`, `c475504`, `3858e4a`; P9.4 plan proposed) · Code and manifests are the source of truth. Plan and owner decisions: `docs/learning/current-phase.md`._
+
+## Status
+
+- **Image** (P9.1): `Dockerfile` + `.dockerignore`; one image for api / worker / migrate. Built, run, scanned by the owner.
+- **Cluster** (P9.2): kind `deploy/kind/cluster.yaml`, 1 control-plane + 2 workers; stateful deps on the host.
+- **Manifests** (P9.3): `deploy/k8s/` (kustomize), applied on kind by the owner: 2 API pods Ready on two nodes, worker consumers running, `/readyz`, movies list and knowledge-base search ok through host `:8080`.
+- Not done: migrations Job (P9.4), exercises under load (P9.5), in-cluster stateful deps (P9.6, optional).
+
+Who runs what: the assistant writes files and renders manifests offline (`kubectl kustomize`); docker, kind, kubectl against the cluster, trivy and kubeconform schema download run on the owner's machine (sandbox: no `~/.docker`, no `~/.kube`, TLS to raw.githubusercontent.com fails).
+
+## Image (P9.1)
+
+| Decision | Why | Failure mode / trade-off |
+| --- | --- | --- |
+| No build step, `.ts` shipped as is | Node 26 strips types at load; typecheck runs before the build | A type error is not caught by `docker build` |
+| Base `node:26.13.1-bookworm-slim` pinned by index digest | Same OS/Node bits on every rebuild | Security fixes don't arrive by themselves: refresh the digest deliberately (`docker buildx imagetools inspect`) |
+| `npm ci --omit=dev --ignore-scripts` | No registry code runs at build time (only `protobufjs` had a script: a version check) | A future native package would silently break at runtime |
+| Delete `typescript` + `@typescript/*` after `npm ci` | `@qdrant/js-client-rest` declares `typescript` a required peer → npm installs it in prod; its runtime JS never imports it (checked). TS 7 native `tsc` = 15 HIGH (Go stdlib). `--omit=peer` doesn't help: also our devDependency, so the lockfile doesn't flag it peer-only | If qdrant ever imports it at runtime, startup fails (`ERR_MODULE_NOT_FOUND`) |
+| Delete npm/npx/corepack in the runtime stage | Runtime never calls npm (all processes are `node <file>`); 25 of 32 node-pkg findings were npm's own modules | Hides, doesn't shrink: the bytes stay in the base layer (image 452 MB) |
+| `USER 1000:1000` (numeric), files owned by root | `runAsNonRoot` can only verify a number; the process can't rewrite its code | — |
+| Exec-form `CMD ["node","src/server.ts"]` | node is PID 1 and gets SIGTERM directly; `sh -c` would not forward it | — |
+| `NODE_ENV` not set in the image | `production` requires `PG_SSL=verify-full` (env.ts) — per environment | — |
+| No `HEALTHCHECK` (trivy DS-0026 LOW accepted) | Kubernetes ignores it, uses its own probes | — |
+| Tracing not loaded by default | `--import ./src/instrumentation.ts` statically loads the OTel SDK; add it to the command when needed | — |
+| `.dockerignore` allow-list | `.env*`, `.git`, docs, tests never reach the build context | A new runtime directory must be allow-listed |
+
+Dependency fixes found by the image work (owner ran npm, 2026-12-04): `redis` was a devDependency reaching prod only via the deprecated stub `@types/redis` (`redis: "*"`) → moved to `dependencies` (`^6.4.0`, runtime 6.3.0 → 6.4.0); `ws` 8.22.1 → 8.23.1; unused `pdfjs-dist` (native `@napi-rs/canvas`) and `mammoth` removed.
+
+### Scan results (trivy 0.77.0, HIGH+CRITICAL, owner, 2026-12-04)
+
+| Target | First build | After fixes | Notes |
+| --- | --- | --- | --- |
+| debian 12.15 | 23 (22 H, 1 C) | 23 | C = zlib CVE-2023-45853 (minizip API, Debian `will_not_fix`); 4 Debian-fixed (libpam, libzstd1, zlib1g CVE-2026-85091) not yet in the base; rest in tools the app never runs |
+| node-pkg | 32 (31 H, 1 C) | 7 (6 H, 1 C) | left: undici 7.29.1 ×4 (exact pin of the qdrant client), cross-spawn 7.0.6 ×2 incl. the C (Windows-only), ws ×1 (fixed after this scan by the bump; re-scan totals after the dependency changes not reported) |
+| gobinary (`tsc`) | 15 H | 0 | — |
+
+Base comparison (OS layer): `26-bookworm-slim` re-published 2026-12-01 has the same 23 / 10 unique CVEs as the pinned digest → no refresh now; `26-trixie-slim` (debian 13.8) 51 H / 14 unique (util-linux, sqlite, openssl) → **not cleaner, bookworm stays**. Trivy advisories checked for 0.77.0: the March 2026 supply-chain compromise affected only binary 0.69.4 (GHSA-69fq-xp46-6x23).
+
+## Cluster (P9.2)
+
+- 1 control-plane + 2 workers: kind keeps the control-plane taint when workers exist, so app pods use two nodes — enough for rolling updates across nodes, PDB vs `kubectl drain`, topology spread.
+- Host `127.0.0.1:8080` → NodePort 30080 (fixed at creation). Not `kubectl port-forward`: it tunnels through the API server to one pod, useless for load tests.
+- Image into nodes with `kind load docker-image` (no registry); node image = kind v0.33.0 default (not pinned, `LAB:`).
+- From a pod, `host.docker.internal` reaches PG, Redis, RabbitMQ, Qdrant, Ollama (TCP check with our own image, owner).
+
+## Manifests (P9.3)
+
+Layout and every setting are commented in `deploy/k8s/*.yaml`; the reasoning in short:
+
+| Mechanism | Setting | Why / failure mode |
+| --- | --- | --- |
+| Config | `configMapGenerator` (`movies-config-<hash>`) | A value change changes the pod template → rollout; a plain ConfigMap changes silently. Old hashed ConfigMaps stay until deleted |
+| Secret | `movies-secrets` created by the owner (`kubectl create secret`), never in git | No hash suffix → after a change `kubectl rollout restart` |
+| Host deps | ExternalName Services `postgres`, `redis`, `rabbitmq`, `qdrant` → `host.docker.internal` | DNS CNAME only (no proxy, no endpoints). Stable names: P9.6 swaps a Service, not app config. HTTP clients send `Host: <service>` — **Ollama rejects that (403)** → `OLLAMA_URL=http://host.docker.internal:11434`, no Service |
+| Rollout | api ×2, `maxSurge 1` / `maxUnavailable 0` | Never below 2 ready pods; if the new pod never gets Ready the rollout waits (old pods kept, `progressDeadlineSeconds` default 600) — seen live with a wrong Secret |
+| Shutdown (api) | `SHUTDOWN_DELAY_MS=5000`, grace 30 s, no preStop | `/readyz` 503 at SIGTERM, keep serving 5 s while endpoints drop the pod; both preStop and the delay would add up against the 15 s force-exit |
+| Shutdown (worker) | grace 50 s | Drain 25 s + abort grace, force-exit 40 s; shorter grace = SIGKILL mid-drain → redelivery instead of release |
+| Probes (api) | startup + liveness `/healthz`, readiness `/readyz` | Liveness without dependency checks: a DB outage must not restart every pod |
+| Probes (worker) | startup + liveness on `/metrics:3002` | Only proves the event loop; no worker health endpoint (`LAB:`) |
+| Resources | api 250m/256Mi req, 512Mi mem limit; worker 100m/192Mi, 384Mi; **no CPU limits** | CFS quota throttles even with idle CPU. Numbers are a hypothesis until P9.5 |
+| Availability | topology spread (ScheduleAnyway), PDB `minAvailable: 1` (api only) | PDB on a 1-replica worker would block every drain |
+| Security | PSA `restricted` on the namespace; non-root, read-only root FS + `emptyDir` `/tmp`, `drop: [ALL]`, `RuntimeDefault` seccomp, no SA token, `enableServiceLinks: false` | The app writes no files (checked) |
+| Image | `imagePullPolicy: Never` | A forgotten `kind load` fails fast instead of pulling someone else's `docker.io/library/movies` |
+
+Bring-up findings (owner, 2026-12-04): placeholder `...` from the assistant's Secret command stored verbatim (`role "..." does not exist`); `PG_DATABASE` guessed from `.env.example` (`movies`) while the local DB is `nebula`; Ollama 403 (above); the hypothesis that RabbitMQ `guest` (loopback-only) fails from a pod was **wrong** — Docker Desktop proxies `host.docker.internal`, so the host sees loopback.
+
+## Known issues / open
+
+- API start failure is a raw stack trace (unhandled rejection from `start()`, `src/server.ts:152`), not a pino JSON line; the worker logs `Worker failed to start` properly.
+- Prometheus (compose, on the host) cannot scrape pods — decide before P9.5 dashboards (in-cluster Prometheus vs port mapping).
+- `npm run k8s:validate` (kubeconform) result not reported by the owner; resources unmeasured; image size after the dependency cleanup not reported.
+- `.env.example` is the only documented env source; real values (DB name, users) live in the owner's `.env` and the cluster Secret.
+
+## Verification
+
+- Assistant: `npx tsc -p .` 0, unit suite 893/893 (+1 skipped) after the dependency changes; offline import check (every bare import of shipped code is a prod dependency); `kubectl kustomize deploy/k8s` renders 10 objects, same hashed ConfigMap referenced by both Deployments.
+- Owner: build, run, `/healthz`/`/readyz`, `docker stop`, two trivy scans + base comparison, `npm run test:integration` (counts not reported), kind cluster + host reachability, `kubectl apply -k`, rollout, `/readyz`, `GET /v1/movies`, knowledge-base search, worker logs.
