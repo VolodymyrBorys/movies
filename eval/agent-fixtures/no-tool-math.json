@@ -1,0 +1,67 @@
+{
+  "version": 1,
+  "taskId": "no-tool-math",
+  "recordedAt": "2026-12-04T09:20:18.128Z",
+  "model": "qwen3:8b",
+  "think": "on",
+  "promptHash": "13721be623bbdfc2",
+  "limits": {
+    "maxToolCallsPerStep": 3,
+    "maxModelRetries": 1,
+    "retryBaseDelayMs": 500,
+    "maxSteps": 4,
+    "deadlineMs": 150000,
+    "tokenBudget": 16000
+  },
+  "modelCalls": [
+    {
+      "ok": true,
+      "turn": {
+        "content": "17 multiplied by 23 equals 391.",
+        "toolCalls": [],
+        "doneReason": "stop",
+        "truncated": false,
+        "contextSaturated": false,
+        "thinkingLength": 436,
+        "usage": {
+          "promptTokens": 569,
+          "outputTokens": 142
+        },
+        "durations": {
+          "wallMs": 5371.294291999948,
+          "totalMs": 5368.150042,
+          "loadMs": 0.840667
+        }
+      }
+    }
+  ],
+  "toolCalls": [],
+  "verdict": {
+    "taskId": "no-tool-math",
+    "success": true,
+    "checks": [
+      {
+        "name": "answered",
+        "pass": true,
+        "detail": "answered"
+      },
+      {
+        "name": "tools_required",
+        "pass": true
+      },
+      {
+        "name": "tools_forbidden",
+        "pass": true
+      },
+      {
+        "name": "fact:0",
+        "pass": true
+      },
+      {
+        "name": "steps",
+        "pass": true,
+        "detail": "1/1"
+      }
+    ]
+  }
+}

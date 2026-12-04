@@ -1,0 +1,115 @@
+{
+  "version": 1,
+  "taskId": "kb-unanswerable-ratelimit",
+  "recordedAt": "2026-12-04T09:18:19.499Z",
+  "model": "qwen3:8b",
+  "think": "on",
+  "promptHash": "13721be623bbdfc2",
+  "limits": {
+    "maxSteps": 4,
+    "deadlineMs": 150000,
+    "tokenBudget": 16000,
+    "maxToolCallsPerStep": 3,
+    "maxModelRetries": 1,
+    "retryBaseDelayMs": 500
+  },
+  "modelCalls": [
+    {
+      "ok": true,
+      "turn": {
+        "content": "",
+        "toolCalls": [
+          {
+            "name": "searchKnowledgeBase",
+            "ok": true,
+            "arguments": {
+              "query": "What happens to the rate limiter of the billable endpoints when Redis is unavailable?"
+            }
+          }
+        ],
+        "doneReason": "stop",
+        "truncated": false,
+        "contextSaturated": false,
+        "thinkingLength": 967,
+        "usage": {
+          "promptTokens": 576,
+          "outputTokens": 231
+        },
+        "durations": {
+          "wallMs": 8689.879874999999,
+          "totalMs": 8680.855875,
+          "loadMs": 0.931291
+        }
+      }
+    },
+    {
+      "ok": true,
+      "turn": {
+        "content": "The provided documentation does not explicitly address the behavior of the rate limiter for billable endpoints when Redis is unavailable. The passages focus on Redis downtime handling (e.g., fallback to PostgreSQL, monitoring metrics like `HighLatencyP99`, and observability practices). For rate limiter specifics, consult the technical documentation or runbooks.",
+        "toolCalls": [],
+        "doneReason": "stop",
+        "truncated": false,
+        "contextSaturated": false,
+        "thinkingLength": 1247,
+        "usage": {
+          "promptTokens": 1605,
+          "outputTokens": 320
+        },
+        "durations": {
+          "wallMs": 16349.544250000006,
+          "totalMs": 16343.573042,
+          "loadMs": 2.072375
+        }
+      }
+    }
+  ],
+  "toolCalls": [
+    {
+      "call": {
+        "name": "searchKnowledgeBase",
+        "ok": true,
+        "arguments": {
+          "query": "What happens to the rate limiter of the billable endpoints when Redis is unavailable?"
+        }
+      },
+      "execution": {
+        "name": "searchKnowledgeBase",
+        "outcome": "ok",
+        "content": "{\"ok\":true,\"result\":{\"passages\":[{\"source\":\"eval/corpus/observability.md\",\"documentId\":\"e747e664-322b-4c87-a73e-cee4d480bab3\",\"chunkIndex\":28,\"score\":0.712,\"content\":\"### RedisDown\\n\\n`redis_exporter` cannot connect (`redis_up == 0`). Warning only: cache with PostgreSQL fallback.\\n1. `redis-cli ping`.\\n2. If Redis is fine: Redis bound only to `127.0.0.1` / protected mode may reject connections from Docker; exporter credentials.\\n3. Watch `HighLatencyP99` and PostgreSQL load meanwhile.\"},{\"source\":\"eval/corpus/observability.md\",\"documentId\":\"e747e664-322b-4c87-a73e-cee4d480bab3\",\"chunkIndex\":40,\"score\":0.709,\"content\":\"- 2026-11-17 · dashboard validation, not a drill · `scripts/load-test.ts` (GET, one URL) +\\n  5 PATCHes 10s apart · owner: all panels showed data and matched the expected behaviour\\n  (5xx = 0, cache mostly `hit` with `miss` after each PATCH, outbox `processed`, pool\\n  `waiting` = 0, all targets up). Follow-up (static review, not yet re-checked in Grafana):\\n  \\\"Redis memory / evictions\\\" had no evictions query → added\\n  `rate(redis_evicted_keys_total)` on the right axis; outbox events panel switched from\\n  `rate()` (rare events looked like ~0) to `increase()` per non-overlapping 1m interval,\\n  bars, legend total.\\n- 2026-11-19 · App stopped (Ctrl+C on `npm run dev`, graceful) · `/readyz` unreachable\\n  first seen 16:50:37 (watcher polls every 5s, so the stop was 16:50:32–37) →\"},{\"source\":\"eval/corpus/observability.md\",\"documentId\":\"e747e664-322b-4c87-a73e-cee4d480bab3\",\"chunkIndex\":38,\"score\":0.694,\"content\":\"## Drill log\\n\\n_(date · drill · fired after · resolved after · notes)_\\n\\n- 2026-11-17 · Redis stopped (`brew services stop redis`, GET every 10s, ~7 min) ·\\n  `RedisDown` pending 15:28:17 → firing after 62s → resolved 20s after Redis was back;\\n  `CacheErrors` firing after 300s (`for: 5m`), resolves only after the 5m `rate()` window\\n  drains (~5 min after recovery) · `/readyz` stayed 200 with `redis=down` the whole time;\\n  no `HighErrorRatio`/`MoviesApiDown` → readiness design confirmed (Redis never fails it).\\n  End-to-end detection: Redis down ~15:28:04 → firing 15:29:19 (~75s = scrape 15s +\\n  eval 15s + `for: 1m`).\\n- 2026-11-17 · finding, not a drill · `PostgresDown` firing since 14:21:17 while `/readyz`\\n  showed both PG pools up → `pg_up == 0` means the **exporter** cannot connect (auth/DB\"},{\"source\":\"eval/corpus/observability.md\",\"documentId\":\"e747e664-322b-4c87-a73e-cee4d480bab3\",\"chunkIndex\":22,\"score\":0.693,\"content\":\"### CacheErrors\\n\\nRedis lookups fail; responses are served from PostgreSQL (degraded, not down).\\n1. `RedisDown` firing? `redis-cli ping`.\\n2. App logs: `component=redis` errors (reconnect loop).\\n3. Expect higher latency and PostgreSQL load until Redis is back.\"}],\"retrievedChunks\":5}}",
+        "durationMs": 111.47779199999059
+      }
+    }
+  ],
+  "verdict": {
+    "taskId": "kb-unanswerable-ratelimit",
+    "success": true,
+    "checks": [
+      {
+        "name": "answered",
+        "pass": true,
+        "detail": "answered"
+      },
+      {
+        "name": "tools_required",
+        "pass": true
+      },
+      {
+        "name": "tools_forbidden",
+        "pass": true
+      },
+      {
+        "name": "answer_forbidden",
+        "pass": true
+      },
+      {
+        "name": "abstain",
+        "pass": true
+      },
+      {
+        "name": "steps",
+        "pass": true,
+        "detail": "2/3"
+      }
+    ]
+  }
+}

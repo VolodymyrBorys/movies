@@ -19,10 +19,14 @@ const RateLimitEnvSchema = z.object({
   RATE_LIMIT_RAG_ANSWER_GLOBAL_PER_MIN: perMinute.default(60),
   RATE_LIMIT_REVIEW_PER_IP_PER_MIN: perMinute.default(20),
   RATE_LIMIT_REVIEW_GLOBAL_PER_MIN: perMinute.default(120),
+  // Agent (P8.6): free (local Ollama) but ~25 s of GPU per request; the in-process concurrency
+  // cap (AGENT_MAX_CONCURRENT) bounds load, this bounds one client. LAB: guesses.
+  RATE_LIMIT_AGENT_ASK_PER_IP_PER_MIN: perMinute.default(6),
+  RATE_LIMIT_AGENT_ASK_GLOBAL_PER_MIN: perMinute.default(20),
 });
 
 /** Rate-limited routes; the value is the metric label and part of the Redis key. */
-export const RATE_LIMITED_ROUTES = ["rag_answer", "movie_review"] as const;
+export const RATE_LIMITED_ROUTES = ["rag_answer", "movie_review", "agent_ask"] as const;
 export type RateLimitedRoute = (typeof RATE_LIMITED_ROUTES)[number];
 
 export interface RouteLimits {
@@ -55,6 +59,10 @@ export function loadRateLimitConfig(source: NodeJS.ProcessEnv): RateLimitConfig 
     movie_review: Object.freeze({
       perClient: policy(env.RATE_LIMIT_REVIEW_PER_IP_PER_MIN),
       global: policy(env.RATE_LIMIT_REVIEW_GLOBAL_PER_MIN),
+    }),
+    agent_ask: Object.freeze({
+      perClient: policy(env.RATE_LIMIT_AGENT_ASK_PER_IP_PER_MIN),
+      global: policy(env.RATE_LIMIT_AGENT_ASK_GLOBAL_PER_MIN),
     }),
   });
 }

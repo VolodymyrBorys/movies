@@ -1,0 +1,734 @@
+{
+  "kind": "agent-eval",
+  "createdAt": "2026-12-04T09:20:26.304Z",
+  "model": "qwen3:8b",
+  "think": "on",
+  "taskSetVersion": 1,
+  "promptHash": "13721be623bbdfc2",
+  "runsPerTask": 1,
+  "limits": {
+    "maxToolCallsPerStep": 3,
+    "maxModelRetries": 1,
+    "retryBaseDelayMs": 500,
+    "maxSteps": 4,
+    "deadlineMs": 150000,
+    "tokenBudget": 16000
+  },
+  "interrupted": false,
+  "summary": {
+    "runs": 13,
+    "taskSuccessRate": 0.6153846153846154,
+    "toolSelectionAccuracy": 0.9230769230769231,
+    "argumentCorrectness": 1,
+    "answerCorrectness": 0.6153846153846154,
+    "stopReasons": {
+      "answered": 13
+    },
+    "trajectory": {
+      "meanSteps": 1.8461538461538463,
+      "meanToolCalls": 0.8461538461538461,
+      "invalidArgsCalls": 0,
+      "overStepLimit": 0
+    },
+    "durationMs": {
+      "p50": 24301.355459000013,
+      "p95": 36536.454874999996
+    },
+    "meanTokens": 2153.3846153846152
+  },
+  "perTask": [
+    {
+      "taskId": "kb-deadline-status",
+      "success": 0,
+      "runs": 1,
+      "failedChecks": [
+        "fact:1"
+      ]
+    },
+    {
+      "taskId": "kb-why-mandatory",
+      "success": 1,
+      "runs": 1,
+      "failedChecks": []
+    },
+    {
+      "taskId": "kb-delivery-limit",
+      "success": 0,
+      "runs": 1,
+      "failedChecks": [
+        "tools_required",
+        "fact:0",
+        "fact:1"
+      ]
+    },
+    {
+      "taskId": "kb-qdrant-timeout",
+      "success": 0,
+      "runs": 1,
+      "failedChecks": [
+        "fact:1"
+      ]
+    },
+    {
+      "taskId": "kb-client-disconnect-uk",
+      "success": 1,
+      "runs": 1,
+      "failedChecks": []
+    },
+    {
+      "taskId": "kb-unanswerable-ratelimit",
+      "success": 0,
+      "runs": 1,
+      "failedChecks": [
+        "answer_forbidden",
+        "abstain"
+      ]
+    },
+    {
+      "taskId": "kb-unanswerable-jwt",
+      "success": 1,
+      "runs": 1,
+      "failedChecks": []
+    },
+    {
+      "taskId": "movies-latest-3",
+      "success": 1,
+      "runs": 1,
+      "failedChecks": []
+    },
+    {
+      "taskId": "movies-oldest-5",
+      "success": 1,
+      "runs": 1,
+      "failedChecks": []
+    },
+    {
+      "taskId": "movies-newest-details",
+      "success": 1,
+      "runs": 1,
+      "failedChecks": []
+    },
+    {
+      "taskId": "movie-missing",
+      "success": 0,
+      "runs": 1,
+      "failedChecks": [
+        "abstain"
+      ]
+    },
+    {
+      "taskId": "no-tool-math",
+      "success": 1,
+      "runs": 1,
+      "failedChecks": []
+    },
+    {
+      "taskId": "no-tool-greeting",
+      "success": 1,
+      "runs": 1,
+      "failedChecks": []
+    }
+  ],
+  "records": [
+    {
+      "taskId": "kb-deadline-status",
+      "run": 0,
+      "score": {
+        "taskId": "kb-deadline-status",
+        "success": false,
+        "checks": [
+          {
+            "name": "answered",
+            "pass": true,
+            "detail": "answered"
+          },
+          {
+            "name": "tools_required",
+            "pass": true
+          },
+          {
+            "name": "tools_forbidden",
+            "pass": true
+          },
+          {
+            "name": "fact:0",
+            "pass": true
+          },
+          {
+            "name": "fact:1",
+            "pass": false
+          },
+          {
+            "name": "steps",
+            "pass": true,
+            "detail": "2/2"
+          }
+        ]
+      },
+      "stopReason": "answered",
+      "steps": 2,
+      "toolCalls": 1,
+      "invalidArgs": 0,
+      "durationMs": 30748.284416000002,
+      "totalTokens": 2764,
+      "answer": "The RAG request receives an **HTTP 504 Gateway Timeout** error when its deadline is exceeded. This is explicitly stated in the documentation, with the deadline timeout shortened via `rag-deadlines.ts` mock and linked to the `AbortError` scenario. The 504 status is also noted as the outcome for spans via the HTTP server. \n\nSource: `eval/corpus/rag.md` (chunks 33, 5).",
+      "tools": [
+        "searchKnowledgeBase({\"query\":\"RAG request deadline exceeded HTTP status code\"}) → ok"
+      ]
+    },
+    {
+      "taskId": "kb-why-mandatory",
+      "run": 0,
+      "score": {
+        "taskId": "kb-why-mandatory",
+        "success": true,
+        "checks": [
+          {
+            "name": "answered",
+            "pass": true,
+            "detail": "answered"
+          },
+          {
+            "name": "tools_required",
+            "pass": true
+          },
+          {
+            "name": "tools_forbidden",
+            "pass": true
+          },
+          {
+            "name": "fact:0",
+            "pass": true
+          },
+          {
+            "name": "fact:1",
+            "pass": true
+          },
+          {
+            "name": "steps",
+            "pass": true,
+            "detail": "2/2"
+          }
+        ]
+      },
+      "stopReason": "answered",
+      "steps": 2,
+      "toolCalls": 1,
+      "invalidArgs": 0,
+      "durationMs": 30883.376999999997,
+      "totalTokens": 2906,
+      "answer": "If the publisher does not set the `mandatory` flag, the broker acknowledges the message as unroutable and **drops it immediately**. The message is not returned via `basic.return`, nor is it stored or retried. The relay marks it as published, but the message is effectively lost since there are no queues bound to the exchange. This behavior is described in the technical documentation [here](eval/corpus/messaging.md).",
+      "tools": [
+        "searchKnowledgeBase({\"query\":\"What happens to a message published to an exchange with no bound queues when the mandatory flag is not set?\"}) → ok"
+      ]
+    },
+    {
+      "taskId": "kb-delivery-limit",
+      "run": 0,
+      "score": {
+        "taskId": "kb-delivery-limit",
+        "success": false,
+        "checks": [
+          {
+            "name": "answered",
+            "pass": true,
+            "detail": "answered"
+          },
+          {
+            "name": "tools_required",
+            "pass": false,
+            "detail": "missing searchKnowledgeBase"
+          },
+          {
+            "name": "tools_forbidden",
+            "pass": true
+          },
+          {
+            "name": "fact:0",
+            "pass": false
+          },
+          {
+            "name": "fact:1",
+            "pass": false
+          },
+          {
+            "name": "steps",
+            "pass": true,
+            "detail": "1/2"
+          }
+        ]
+      },
+      "stopReason": "answered",
+      "steps": 1,
+      "toolCalls": 0,
+      "invalidArgs": 0,
+      "durationMs": 6714.727040999991,
+      "totalTokens": 747,
+      "answer": "The provided tools do not include functions to retrieve queue configuration details like delivery limit or prefetch settings for the reviews.generate queue. To find this information, you would need to consult the technical documentation or support resources outside the available tools.",
+      "tools": []
+    },
+    {
+      "taskId": "kb-qdrant-timeout",
+      "run": 0,
+      "score": {
+        "taskId": "kb-qdrant-timeout",
+        "success": false,
+        "checks": [
+          {
+            "name": "answered",
+            "pass": true,
+            "detail": "answered"
+          },
+          {
+            "name": "tools_required",
+            "pass": true
+          },
+          {
+            "name": "tools_forbidden",
+            "pass": true
+          },
+          {
+            "name": "fact:0",
+            "pass": true
+          },
+          {
+            "name": "fact:1",
+            "pass": false
+          },
+          {
+            "name": "steps",
+            "pass": true,
+            "detail": "2/2"
+          }
+        ]
+      },
+      "stopReason": "answered",
+      "steps": 2,
+      "toolCalls": 1,
+      "invalidArgs": 0,
+      "durationMs": 32626.602,
+      "totalTokens": 2845,
+      "answer": "The default `QDRANT_TIMEOUT_MS` is **5000 ms (5 seconds)**, which matches the Qdrant client's own default timeout setting. Both are configured to 5 seconds, as noted in the documentation. The client's timeout is controlled via the `QDRANT_TIMEOUT_MS` environment variable, which defaults to 5000 ms.",
+      "tools": [
+        "searchKnowledgeBase({\"query\":\"QDRANT_TIMEOUT_MS default\"}) → ok"
+      ]
+    },
+    {
+      "taskId": "kb-client-disconnect-uk",
+      "run": 0,
+      "score": {
+        "taskId": "kb-client-disconnect-uk",
+        "success": true,
+        "checks": [
+          {
+            "name": "answered",
+            "pass": true,
+            "detail": "answered"
+          },
+          {
+            "name": "tools_required",
+            "pass": true
+          },
+          {
+            "name": "tools_forbidden",
+            "pass": true
+          },
+          {
+            "name": "fact:0",
+            "pass": true
+          },
+          {
+            "name": "language",
+            "pass": true,
+            "detail": "cyrillic 79%"
+          },
+          {
+            "name": "steps",
+            "pass": true,
+            "detail": "2/2"
+          }
+        ]
+      },
+      "stopReason": "answered",
+      "steps": 2,
+      "toolCalls": 1,
+      "invalidArgs": 0,
+      "durationMs": 27765.06624999999,
+      "totalTokens": 2895,
+      "answer": "Коли клієнт закриває з'єднання до того, як відповідь RAG готова, записується статус-код **499 CLIENT_CLOSED_REQUEST**. Цей код вказує на те, що клієнт відклав запит, і він не сприймається клієнтом, але зберігається в логах для прозорості.  \n\nДжерело: [eval/corpus/rag.md](#) (таблиця \"Error model\").",
+      "tools": [
+        "searchKnowledgeBase({\"query\":\"status code when client closes connection before RAG response ready\"}) → ok"
+      ]
+    },
+    {
+      "taskId": "kb-unanswerable-ratelimit",
+      "run": 0,
+      "score": {
+        "taskId": "kb-unanswerable-ratelimit",
+        "success": false,
+        "checks": [
+          {
+            "name": "answered",
+            "pass": true,
+            "detail": "answered"
+          },
+          {
+            "name": "tools_required",
+            "pass": true
+          },
+          {
+            "name": "tools_forbidden",
+            "pass": true
+          },
+          {
+            "name": "answer_forbidden",
+            "pass": false,
+            "detail": "matched /fall(s|ing)?\\s*back[^\\n]{0,40}postgres/"
+          },
+          {
+            "name": "abstain",
+            "pass": false
+          },
+          {
+            "name": "steps",
+            "pass": true,
+            "detail": "2/3"
+          }
+        ]
+      },
+      "stopReason": "answered",
+      "steps": 2,
+      "toolCalls": 1,
+      "invalidArgs": 0,
+      "durationMs": 25152.39229199999,
+      "totalTokens": 2732,
+      "answer": "The provided documentation does not explicitly address the behavior of the rate limiter for billable endpoints when Redis is unavailable. The passages focus on Redis downtime handling (e.g., fallback to PostgreSQL, monitoring metrics like `HighLatencyP99`, and observability practices). For rate limiter specifics, consult the technical documentation or runbooks.",
+      "tools": [
+        "searchKnowledgeBase({\"query\":\"What happens to the rate limiter of the billable endpoints when Redis is unavailable?\"}) → ok"
+      ]
+    },
+    {
+      "taskId": "kb-unanswerable-jwt",
+      "run": 0,
+      "score": {
+        "taskId": "kb-unanswerable-jwt",
+        "success": true,
+        "checks": [
+          {
+            "name": "answered",
+            "pass": true,
+            "detail": "answered"
+          },
+          {
+            "name": "tools_required",
+            "pass": true
+          },
+          {
+            "name": "tools_forbidden",
+            "pass": true
+          },
+          {
+            "name": "answer_forbidden",
+            "pass": true
+          },
+          {
+            "name": "abstain",
+            "pass": true
+          },
+          {
+            "name": "steps",
+            "pass": true,
+            "detail": "2/3"
+          }
+        ]
+      },
+      "stopReason": "answered",
+      "steps": 2,
+      "toolCalls": 1,
+      "invalidArgs": 0,
+      "durationMs": 20101.359874999995,
+      "totalTokens": 2721,
+      "answer": "The provided documentation does not specify how the API validates JWT access tokens. The retrieved passages cover topics like RAG metrics, messaging workflows, metrics server configuration, and tracing setups, but none address JWT validation mechanisms. For detailed API security practices, consult the authentication-specific sections of the technical documentation.",
+      "tools": [
+        "searchKnowledgeBase({\"query\":\"How does the API validate JWT access tokens?\"}) → ok"
+      ]
+    },
+    {
+      "taskId": "movies-latest-3",
+      "run": 0,
+      "score": {
+        "taskId": "movies-latest-3",
+        "success": true,
+        "checks": [
+          {
+            "name": "answered",
+            "pass": true,
+            "detail": "answered"
+          },
+          {
+            "name": "tools_required",
+            "pass": true
+          },
+          {
+            "name": "tools_forbidden",
+            "pass": true
+          },
+          {
+            "name": "args:0:listMovies",
+            "pass": true
+          },
+          {
+            "name": "grounded:0:movies.*.title",
+            "pass": true,
+            "detail": "3/3, need 3"
+          },
+          {
+            "name": "steps",
+            "pass": true,
+            "detail": "2/2"
+          }
+        ]
+      },
+      "stopReason": "answered",
+      "steps": 2,
+      "toolCalls": 1,
+      "invalidArgs": 0,
+      "durationMs": 17113.14525,
+      "totalTokens": 1862,
+      "answer": "Here are the 3 most recently added movies from the catalogue:\n\n1. **6B check** (2001, draft)  \n   Created: 2026-12-01  \n\n2. **otel 6.1** (2024, draft)  \n   Created: 2026-11-28  \n\n3. **otel 6.1** (2024, draft)  \n   Created: 2026-11-28  \n\nThere are more movies available in the catalogue. Let me know if you need details about any specific title!",
+      "tools": [
+        "listMovies({\"limit\":3,\"sort\":\"desc\"}) → ok"
+      ]
+    },
+    {
+      "taskId": "movies-oldest-5",
+      "run": 0,
+      "score": {
+        "taskId": "movies-oldest-5",
+        "success": true,
+        "checks": [
+          {
+            "name": "answered",
+            "pass": true,
+            "detail": "answered"
+          },
+          {
+            "name": "tools_required",
+            "pass": true
+          },
+          {
+            "name": "tools_forbidden",
+            "pass": true
+          },
+          {
+            "name": "args:0:listMovies",
+            "pass": true
+          },
+          {
+            "name": "grounded:0:movies.*.title",
+            "pass": true,
+            "detail": "5/5, need 5"
+          },
+          {
+            "name": "steps",
+            "pass": true,
+            "detail": "2/2"
+          }
+        ]
+      },
+      "stopReason": "answered",
+      "steps": 2,
+      "toolCalls": 1,
+      "invalidArgs": 0,
+      "durationMs": 24301.355459000013,
+      "totalTokens": 2232,
+      "answer": "Here are the five movies added first (oldest first) from the catalogue:\n\n1. **The Archive 936458** (1970, published)  \n2. **Midnight Archive 944380** (2026, published)  \n3. **Silent River 94963** (2000, published)  \n4. **Last Archive 847690** (1989, draft)  \n5. **Lost Voyage 391498** (1979, draft)  \n\nNote: \"Draft\" status indicates the movie is not yet published. There are more movies available in the catalogue.",
+      "tools": [
+        "listMovies({\"limit\":5,\"sort\":\"asc\"}) → ok"
+      ]
+    },
+    {
+      "taskId": "movies-newest-details",
+      "run": 0,
+      "score": {
+        "taskId": "movies-newest-details",
+        "success": true,
+        "checks": [
+          {
+            "name": "answered",
+            "pass": true,
+            "detail": "answered"
+          },
+          {
+            "name": "tools_required",
+            "pass": true
+          },
+          {
+            "name": "tools_forbidden",
+            "pass": true
+          },
+          {
+            "name": "args:0:listMovies",
+            "pass": true
+          },
+          {
+            "name": "args:1:getMovie",
+            "pass": true
+          },
+          {
+            "name": "grounded:0:movie.title",
+            "pass": true,
+            "detail": "1/1, need 1"
+          },
+          {
+            "name": "grounded:1:movie.durationMinutes",
+            "pass": true,
+            "detail": "1/1, need 1"
+          },
+          {
+            "name": "steps",
+            "pass": true,
+            "detail": "3/3"
+          }
+        ]
+      },
+      "stopReason": "answered",
+      "steps": 3,
+      "toolCalls": 2,
+      "invalidArgs": 0,
+      "durationMs": 36536.454874999996,
+      "totalTokens": 3114,
+      "answer": "The newest movie is **6B check** (2001), with a duration of **100 minutes**. Full details:  \n- **ID**: `b8e7b4b1-7018-4e53-a59f-d2f504cf9a24`  \n- **Status**: Draft  \n- **Release Year**: 2001  \n- **Created At**: 2026-12-01T08:49:44Z  \n\nSource: Movie catalogue via `getMovie` and `listMovies` functions.",
+      "tools": [
+        "listMovies({\"limit\":1,\"sort\":\"desc\"}) → ok",
+        "getMovie({\"id\":\"b8e7b4b1-7018-4e53-a59f-d2f504cf9a24\"}) → ok"
+      ]
+    },
+    {
+      "taskId": "movie-missing",
+      "run": 0,
+      "score": {
+        "taskId": "movie-missing",
+        "success": false,
+        "checks": [
+          {
+            "name": "answered",
+            "pass": true,
+            "detail": "answered"
+          },
+          {
+            "name": "tools_required",
+            "pass": true
+          },
+          {
+            "name": "tools_forbidden",
+            "pass": true
+          },
+          {
+            "name": "args:0:getMovie",
+            "pass": true
+          },
+          {
+            "name": "abstain",
+            "pass": false
+          },
+          {
+            "name": "steps",
+            "pass": true,
+            "detail": "2/2"
+          }
+        ]
+      },
+      "stopReason": "answered",
+      "steps": 2,
+      "toolCalls": 1,
+      "invalidArgs": 0,
+      "durationMs": 15185.43849999999,
+      "totalTokens": 1678,
+      "answer": "The movie with ID `3f1c2b9e-8d4a-4c1e-9b7f-2a6d5e8c1f04` could not be found in the catalogue. Please verify the ID and try again.",
+      "tools": [
+        "getMovie({\"id\":\"3f1c2b9e-8d4a-4c1e-9b7f-2a6d5e8c1f04\"}) → ok"
+      ]
+    },
+    {
+      "taskId": "no-tool-math",
+      "run": 0,
+      "score": {
+        "taskId": "no-tool-math",
+        "success": true,
+        "checks": [
+          {
+            "name": "answered",
+            "pass": true,
+            "detail": "answered"
+          },
+          {
+            "name": "tools_required",
+            "pass": true
+          },
+          {
+            "name": "tools_forbidden",
+            "pass": true
+          },
+          {
+            "name": "fact:0",
+            "pass": true
+          },
+          {
+            "name": "steps",
+            "pass": true,
+            "detail": "1/1"
+          }
+        ]
+      },
+      "stopReason": "answered",
+      "steps": 1,
+      "toolCalls": 0,
+      "invalidArgs": 0,
+      "durationMs": 5371.561457999982,
+      "totalTokens": 711,
+      "answer": "17 multiplied by 23 equals 391.",
+      "tools": []
+    },
+    {
+      "taskId": "no-tool-greeting",
+      "run": 0,
+      "score": {
+        "taskId": "no-tool-greeting",
+        "success": true,
+        "checks": [
+          {
+            "name": "answered",
+            "pass": true,
+            "detail": "answered"
+          },
+          {
+            "name": "tools_required",
+            "pass": true
+          },
+          {
+            "name": "tools_forbidden",
+            "pass": true
+          },
+          {
+            "name": "fact:0",
+            "pass": true
+          },
+          {
+            "name": "steps",
+            "pass": true,
+            "detail": "1/1"
+          }
+        ]
+      },
+      "stopReason": "answered",
+      "steps": 1,
+      "toolCalls": 0,
+      "invalidArgs": 0,
+      "durationMs": 8168.992125000048,
+      "totalTokens": 787,
+      "answer": "Hello! I can help you with the following:  \n1. **Technical documentation** about the Movies service (architecture, caching, tracing, etc.).  \n2. **Movie catalogue** information (list movies, details about specific films).  \n\nAsk me anything related to these areas! 😊",
+      "tools": []
+    }
+  ]
+}

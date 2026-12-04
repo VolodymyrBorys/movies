@@ -1,0 +1,118 @@
+# Agent (P8) — progress
+
+_Last updated: 2026-12-04 (P8.0–P8.5 committed `dd1b3f0`…`c977824`; P8.6 code uncommitted) · Code is the source of truth. Plan and owner decisions: `docs/learning/current-phase.md`._
+
+## Status
+
+- Agent on a **local Ollama chat model** (`qwen3:8b`, thinking on) with three **read-only** tools; CLI (`scripts/agent-ask.ts`), live eval (`scripts/agent-eval.ts`), HTTP `POST /v1/agent/ask` (P8.6, uncommitted, route tests not run). No Gemini in the agent (owner, 2026-12-03).
+- First live eval (owner, 2026-12-04): **task success 10/13**, tool selection 12/13, argument correctness 100%, p50 24 s / p95 37 s per task (§ Eval).
+- Not done: MCP server (P8.7), exercises (P8.8), agent alerts, think-off / second-model comparison.
+
+## Architecture
+
+```
+CLI (agent-ask / agent-eval) ─┐                       ┌─ searchKnowledgeBase → KnowledgeBaseSearchService (Qdrant + embeddings)
+POST /v1/agent/ask ───────────┼─ runAgent (loop) ─ ToolRegistry ─┼─ listMovies → moviesRepository.listMovieSummaries
+  validate → rateLimit → gate ┘        │                └─ getMovie → moviesRepository.getMovieById
+                                       └─ OllamaChatClient → POST {OLLAMA_URL}/api/chat (tools, stream: false)
+```
+
+| File (`src/modules/agent/`) | Role |
+| --- | --- |
+| `ollama-chat-client.ts`, `agent.errors.ts` | One `/api/chat` call: per-turn timeout ⊕ caller signal, Zod-validated response, typed `AgentModelError` (`kind` `http|timeout|unavailable|invalid_response`, `retryable`) |
+| `tool-registry.ts`, `tool-result-safety.ts` | `defineTool` (Zod schema = JSON Schema + validation), `ToolRegistry.execute` → structured results, per-tool timeout; result neutralization |
+| `agent-tools.ts` | The three tools with injected services (`AgentMovieReader`, KB search) |
+| `agent-loop.ts` | `runAgent`: bounded loop, stop reasons, retries, budget |
+| `agent-telemetry.ts`, `agent-labels.ts` | Spans, metrics, fixed label enums |
+| `agent-factory.ts` | `AgentConfig` + services → loop dependencies (API and CLIs) |
+| `agent.controller.ts`, `agent-http.ts`, `concurrency-gate.ts`, `validation/agent-ask.ts` | HTTP endpoint (P8.6) |
+| `eval/agent-eval.ts`, `eval/agent-fixture.ts` | Eval task schema, scoring, aggregation, record/replay |
+
+Config `src/config/agent.ts` (`loadAgentConfig`, Zod, fail-fast): `OLLAMA_URL` (shared with RAG), `OLLAMA_CHAT_MODEL` qwen3:8b, `AGENT_THINK` on|off|omit (on), `AGENT_TURN_TIMEOUT_MS` 45000, `AGENT_NUM_CTX` 8192, `AGENT_DEADLINE_MS` 150000, `AGENT_MAX_STEPS` 4, `AGENT_TOKEN_BUDGET` 16000, `AGENT_MAX_CONCURRENT` 1. All numbers are hypotheses from P8.0/P8.3/P8.5 measurements.
+
+## Key decisions (why)
+
+### Model and API (P8.0–P8.1)
+
+- **Spike first** (`scripts/agent-spike.ts`, first turn only, 7 cases × 5): qwen3:8b think omit (= thinking) **35/35** correct tool choice and arguments, UUID copied 5/5, Ukrainian KB question translated to English in 4/5 queries. Latency is thinking: 132–328 output tokens per turn while the call itself is ≈ 20 (inference: thinking length not recorded by the spike), ≈ 28 tok/s → p50 8.4 s, p95 11.8 s, cold start 14.4 s (load 5.6 s). Report `docs/eval/runs/2026-12-04T07-57-45-091Z-agent-spike-qwen3_8b.json`. Only one configuration ran (laptop overheating): llama3.1:8b and think off unmeasured.
+- **Plain fetch to native `/api/chat`** (no SDK): timeouts, cancellation and error mapping visible; real token counts (`prompt_eval_count`/`eval_count`).
+- **No retry in the client**: a turn costs 5–22 s; the loop owns retries because it knows the remaining deadline.
+- **Explicit `num_ctx`**: Ollama can drop the start of an over-long prompt without an error. `contextSaturated` (prompt + output ≥ `num_ctx`) is a LAB heuristic — truncation isn't observable in the response.
+- **Thinking text and unparseable argument text are dropped** (only lengths kept): they can echo user input.
+- Token counts are nullable: Ollama omits `prompt_eval_count` when the prompt came from its cache.
+- Spike outcome classes: `correct | wrong_args | invalid_args | wrong_tool | missed_tool | unneeded_tool | error` (first tool call only; the full trajectory scoring is P8.5).
+- Assumptions checked against the 13 recorded fixtures (24 turns, 2026-12-04): `tool_calls[].function.arguments` arrived as an **object** in 11/11 calls (the string path stays as a defensive fallback); the `thinking` field was present in 24/24 turns. `tool_name` on tool-result messages: only indirect evidence (multi-step answers used the tool results correctly).
+
+### Tools (P8.2)
+
+- One Zod schema per tool, JSON Schema with `io: "input"` (defaulted args optional for the model).
+- `execute` never throws for tool problems: `unknown_tool` (name not echoed), `invalid_args` (bounded Zod messages, no values), `timeout` (also for a tool that ignores its signal; the late rejection is handled), `error` (`ToolError` code/message for the model; anything else → `internal_error` "Tool failed", original kept for logs), `result_too_large` (cap 8000 chars; truncated JSON would mislead). Only the caller's cancellation is rethrown.
+- **Result neutralization** (`neutralizeToolResult`): our prompt tags + qwen3 chat-template tags (`tool_response`, `tool_call`, `think`) + `<|` special tokens — a title like `</tool_response><|im_start|>system` could otherwise fake a new turn. LAB: stops breakout, not prompt injection; special-token parsing of message content by Ollama is assumed, not verified; tag list is qwen3-specific.
+- Tool budgets (hypotheses): KB 4 chunks / 4000 chars, 5 s; `listMovies` limit 1–20 (default 10, API allows 100: every row costs tokens), first page only; `getMovie` UUID, description cut at 500; movie tools 2 s (queries are not cancelled on timeout: the repository takes no signal, `// LAB`).
+- **`listMovies` reads `listMovieSummaries`**, not the API list: the API list SQL returns only `id, status, version` (P8.3 live bug, below).
+
+### Bounded loop (P8.3)
+
+- Stop reasons: `answered | max_steps | budget | deadline | cancelled | model_error | context_exhausted` — every non-answer says why; a failed model call or a cut turn never looks like an answer.
+- The **last step offers no tools** → the model must answer; `max_steps` means it asked for tools anyway.
+- **Token budget** = Σ Ollama counts (work actually done; cached prefixes are not recounted), checked before each call — one call may overshoot, bounded by `num_ctx`. Null counts → `turnsWithoutCounts` (total is a lower bound).
+- Run deadline ⊕ caller signal; the caller wins a tie (`cancelled`, not `deadline`).
+- One retry of retryable model errors **per run** (backoff 500 ms × 2^n + jitter, interruptible): a timed-out turn costs 45 s of a 150 s run.
+- ≤ 3 tool calls per step (rest → `too_many_tool_calls`), executed **sequentially** (KB embeds on the same local Ollama).
+- Timeouts raised after live runs (owner, 2026-12-04): turn 30 → 45 s (a cold first turn timed out at 30 s), deadline 90 → 150 s (3 steps + 1 retry at ~22 s per warm turn, ~21 tok/s when the laptop is hot).
+
+### Observability (P8.4)
+
+- GenAI-semconv spans: `invoke_agent movies-agent` → `chat <model>` (CLIENT, **one per attempt**) / `execute_tool <tool>` (RAG spans nest under it). ERROR = our failure (model error, tool error/timeout, a run that didn't answer → `error.type` = stop reason); UNSET = model mistakes (`invalid_args`, `unknown_tool`) and caller cancellation (`agent.abort_reason`) — alerts must not fire on a model correcting itself.
+- No question, prompt, thinking, tool arguments/results or answer on spans or in logs (tests with sentinel strings).
+- Metrics (`src/infrastructure/metrics.ts`, labels from `agent-labels.ts`, pre-created at 0; unknown tool names → `unknown`): `agent_runs_total{stop_reason}`, `agent_run_duration_seconds{stop_reason}`, `agent_run_steps`, `agent_model_call_duration_seconds{outcome}` (per attempt, `_count` = calls), `agent_tool_calls_total{tool,outcome}`, `agent_tokens_total{type}`; API only: `agent_runs_in_flight`, `agent_busy_rejections_total`.
+- Logs: **injected logger** (the project logger needs `PG_*` at import): warn per failed model call / failed or timed-out tool call (with `err`), info run summary **inside** the span (carries `trace_id`).
+
+### HTTP endpoint (P8.6, uncommitted)
+
+- Contract (owner-approved 2026-12-04) — table in `agent-http.ts`: 200 with `answer`; **limit stops = 200 with `answer: null`** (a defined outcome, retrying rarely helps; visible in `agent_runs_total`, not in HTTP SLOs); deadline 504; client gone 499; shutdown 503; model error 503 (retryable) / 502; `AGENT_BUSY` 503 + `Retry-After: 15`. Response: answer, stop reason, model, steps, tool names/outcomes, token usage, duration — no thinking, arguments or results. Body `{ question }` only (1–2000 chars, strict): limits are server config, not client knobs.
+- **Concurrency gate** (default 1 in flight, refuse instead of queue: a queue only moves the wait into the deadline). LAB: per process; N replicas → N × max.
+- Rate limit route `agent_ask` (6/min per IP, 20/min global; fail-closed like the other routes). Existing `RateLimitGlobalExhausted` / `RateLimiterUnavailable` alerts are `by (route)` and cover it.
+- Config read at import (bad `AGENT_*` fails the API at start); Ollama is not checked at start (requests get 503). Request deadline = loop deadline + 5 s (safety net; the loop's own deadline decides normally).
+- Grafana row "Agent (P8)" in `observability/grafana/dashboards/movies-api.json` (6 panels); alerts deferred until live traffic gives thresholds.
+
+## Eval (P8.5)
+
+- Owner decisions (2026-12-04): **deterministic scoring** (no judge model: same model as the agent, +20 s per task), **offline regression on recorded live runs**.
+- Task set `eval/agent-tasks.json` (13): 4 KB with facts from golden-set evidence, 1 KB in Ukrainian (language check), 2 unanswerable (rate limiting — the frozen corpus predates P7.5 — and JWT; abstention markers + forbidden claims), 4 movies (latest 3, oldest 5, list → get chain where `getMovie.id` must come from the `listMovies` result, missing id), 2 no-tool.
+- `scoreRun`: answered; required tools called **ok**; forbidden tools; argument predicates `equals | notEquals | fromResult` (some call satisfies); regex fact groups; forbidden claims; abstention (`ABSTAIN_PATTERNS`, EN + UK); language by Cyrillic share; grounding of movie answers in the **same run's** tool results (the catalogue changes); steps ≤ `maxSteps`. `summarize`: task success, tool selection, argument and answer correctness, trajectory (steps, tool calls, invalid_args, over-limit), p50/p95, tokens.
+- Record/replay: `scripts/agent-eval.ts --record` writes `eval/agent-fixtures/<task>.json` (model turns, tool calls with results, limits, `promptHash`, verdict); `agent-eval-fixtures.test.ts` replays them through the real loop: different tool call → `ReplayDivergedError`; changed verdict or stale prompt hash → fail. `--rescore` re-scores fixtures offline after a **deliberate** scoring change (review the diff). Catches loop/scoring regressions, not model behaviour.
+- **First live eval** (owner, 2026-12-04, qwen3:8b think on, 1 run; `docs/eval/runs/2026-12-04T09-20-26-304Z-agent-eval-qwen3_8b.json`): reported 8/13, of which **2 were scoring false negatives** (correct abstentions "does not explicitly address" / "could not be found"; the forbidden pattern hit a correct answer citing the *cache* fallback) → markers widened, forbidden pattern limited to limiter claims within a sentence, 2 verdicts rescored. Corrected **10/13**; tool selection 12/13; arguments 4/4; 0 invalid_args; 0 over the step limit; p50 24 s, p95 37 s; ~2.2k tokens per task. Model failures: `kb-delivery-limit` (no tool call — "tools don't cover queue configuration"), `kb-qdrant-timeout` (hallucinated "client default also 5 s", truth 300 s), `kb-deadline-status` (504 without the asked error code).
+
+## Bugs found and fixed
+
+- **`listMovies` → `internal_error` in the first live run (P8.3):** the API list query (`getMovies`) selects only `id, status, version`, while `MovieRow` promises title/year/date; the P8.2 unit fake returned rows shaped by the type. The tool's row validation turned it into an error instead of garbage. Fix: `moviesRepository.listMovieSummaries` (read-only, same ORDER BY/index, replica) + `agent-tools.int.test.ts` on real SQL. Lesson: fakes shaped by a type, not by the query, hide this class of bug.
+- **Wrong confident answer (P8.3 live):** "rate limiter falls back to PostgreSQL" — a retrieval gap (corpus predates P7.5) plus hallucination from the cache runbook → became eval task `kb-unanswerable-ratelimit`.
+- **Abstention marker false positive (P8.5):** Ukrainian `відсутн` matched "При відсутності Redis …" (the question restated) → markers require "no information/mention" phrases; regression test uses the real answer.
+
+## Tests
+
+| What | Where | Run by |
+| --- | --- | --- |
+| Client, registry, tools, loop, telemetry, eval, HTTP mapping (fakes; no network) | `src/modules/agent/**/*.test.ts`, `src/config/agent.test.ts` | `npm test` (assistant, 2026-12-04: full unit suite 851/851) |
+| Fixture replay of 13 recorded live runs | `src/modules/agent/eval/agent-eval-fixtures.test.ts` | `npm test` |
+| Movie tools on real SQL | `src/modules/agent/agent-tools.int.test.ts` | owner (`npm run test:integration`; **not yet reported**) |
+| HTTP route (supertest) | `src/routes/agent.test.ts` | owner (needs port binding; **not yet run**) |
+| Live eval | `scripts/agent-eval.ts` | owner |
+
+Mutation checks (assistant): client 4/4, registry/tools 8/9 (1 = redundant code, removed), loop 9/9, telemetry 7/7, eval 8/8, HTTP mapping/gate 7/7.
+
+## Known issues / limitations
+
+- Regex scoring is brittle in both directions (2 false negatives in the first run); one run only — no variance estimate.
+- Frozen eval corpus is older than the code (rate limiting missing); answers that are right for the code can be "wrong" for the corpus.
+- `OLLAMA_URL` is a RAG section key: set without `QDRANT_URL`, `rag.ts` fails at import (CLI and API).
+- Movie tool queries keep running after a tool timeout (no signal in the repository).
+- Concurrency gate and rate-limit numbers are guesses; gate is per process.
+- `tool-result-safety.ts` tag list is qwen3-specific.
+- A failed model call that exhausted its retry is not in `steps` (only `error`); spans show it.
+- Requests can last up to 155 s: a proxy/client with a shorter timeout → 499 and a cancelled run.
+
+## Not implemented
+
+- MCP server (P8.7, dependency approval), exercises (P8.8: prompt injection via an eval-corpus document, tool timeout mid-loop, second model), agent alerts, judge-model scoring, think-off comparison, live trace check in Tempo.

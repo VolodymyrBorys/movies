@@ -1,0 +1,367 @@
+import { describe, expect, it } from "vitest";
+import { z } from "zod";
+import { AgentModelError } from "./agent.errors.ts";
+import { runAgent, SYSTEM_PROMPT, type AgentDependencies, type AgentLimits } from "./agent-loop.ts";
+import type { ChatRequest, ChatResult, ParsedToolCall } from "./ollama-chat-client.ts";
+import { defineTool, ToolRegistry } from "./tool-registry.ts";
+
+// The model is a scripted fake (plain async functions, no vi.fn); the registry and its
+// tools are real, so tool outcomes flow through the loop as in production.
+
+type Step = (request: ChatRequest) => Promise<ChatResult>;
+
+function turn(overrides: Partial<ChatResult> = {}): ChatResult {
+  return {
+    content: "",
+    toolCalls: [],
+    doneReason: "stop",
+    truncated: false,
+    contextSaturated: false,
+    thinkingLength: 100,
+    usage: { promptTokens: 500, outputTokens: 200 },
+    durations: { wallMs: 1, totalMs: 1, loadMs: 0 },
+    ...overrides,
+  };
+}
+
+const call = (name: string, args: unknown): ParsedToolCall => ({ name, ok: true, arguments: args });
+const answer = (content: string, extra: Partial<ChatResult> = {}): Step => async () =>
+  turn({ content, ...extra });
+const tools = (...calls: ParsedToolCall[]): Step => async () => turn({ toolCalls: calls });
+
+function scriptedModel(script: Step[]) {
+  const requests: ChatRequest[] = [];
+  return {
+    requests,
+    model: {
+      model: "qwen3:8b",
+      async chat(request: ChatRequest): Promise<ChatResult> {
+        // Snapshot: the loop keeps appending to the same messages array.
+        requests.push({ ...request, messages: [...request.messages] });
+        const step = script[requests.length - 1];
+        if (!step) throw new Error(`unexpected model call #${requests.length}`);
+        return step(request);
+      },
+    },
+  };
+}
+
+const lookup = defineTool({
+  name: "lookup",
+  description: "Look up a word",
+  schema: z.object({ word: z.string().min(1) }),
+  timeoutMs: 1_000,
+  async execute({ word }) {
+    return { meaning: `meaning of ${word}` };
+  },
+});
+
+const hang = defineTool({
+  name: "hang",
+  description: "Never returns",
+  schema: z.object({}),
+  timeoutMs: 60_000,
+  execute: () => new Promise(() => {}),
+});
+
+const LIMITS: AgentLimits = {
+  maxSteps: 4,
+  deadlineMs: 5_000,
+  tokenBudget: 16_000,
+  maxToolCallsPerStep: 3,
+  maxModelRetries: 1,
+  retryBaseDelayMs: 0,
+};
+
+function deps(script: Step[], limits: Partial<AgentLimits> = {}): AgentDependencies & {
+  requests: ChatRequest[];
+} {
+  const { model, requests } = scriptedModel(script);
+  return {
+    model,
+    requests,
+    registry: new ToolRegistry([lookup, hang]),
+    limits: { ...LIMITS, ...limits },
+    random: () => 0.5,
+  };
+}
+
+describe("runAgent: answering", () => {
+  it("answers directly without tools in one step", async () => {
+    const d = deps([answer("17 × 23 = 391")]);
+
+    const result = await runAgent({ question: "What is 17 * 23?" }, d);
+
+    expect(result).toMatchObject({
+      stopReason: "answered",
+      answer: "17 × 23 = 391",
+      usage: { promptTokens: 500, outputTokens: 200, totalTokens: 700, turnsWithoutCounts: 0 },
+    });
+    expect(result.steps).toEqual([
+      {
+        step: 1,
+        durationMs: expect.any(Number) as number,
+        retries: 0,
+        toolsOffered: true,
+        promptTokens: 500,
+        outputTokens: 200,
+        thinkingLength: 100,
+        toolCalls: [],
+      },
+    ]);
+    expect(d.requests[0]?.messages).toEqual([
+      { role: "system", content: SYSTEM_PROMPT },
+      { role: "user", content: "What is 17 * 23?" },
+    ]);
+    expect(d.requests[0]?.tools?.map((t) => t.name)).toEqual(["lookup", "hang"]);
+    expect(d.requests[0]?.signal).toBeInstanceOf(AbortSignal);
+  });
+
+  it("runs a tool, sends its result back and answers", async () => {
+    const d = deps([tools(call("lookup", { word: "outbox" })), answer("It means X.")]);
+
+    const result = await runAgent({ question: "What is outbox?" }, d);
+
+    expect(result.stopReason).toBe("answered");
+    expect(result.answer).toBe("It means X.");
+    expect(result.steps.map((s) => s.toolCalls)).toEqual([
+      [{ name: "lookup", outcome: "ok", durationMs: expect.any(Number) as number }],
+      [],
+    ]);
+    expect(result.usage.totalTokens).toBe(1_400);
+    expect(d.requests[1]?.messages.slice(2)).toEqual([
+      { role: "assistant", content: "", toolCalls: [{ name: "lookup", arguments: { word: "outbox" } }] },
+      {
+        role: "tool",
+        toolName: "lookup",
+        content: JSON.stringify({ ok: true, result: { meaning: "meaning of outbox" } }),
+      },
+    ]);
+  });
+
+  it("returns invalid arguments to the model, which corrects itself", async () => {
+    const d = deps([
+      tools({ name: "lookup", ok: false, error: "arguments are not valid JSON (5 chars)" }),
+      tools(call("lookup", { word: "" })),
+      tools(call("lookup", { word: "cache" })),
+      answer("Done."),
+    ]);
+
+    const result = await runAgent({ question: "q" }, d);
+
+    expect(result.stopReason).toBe("answered");
+    expect(result.steps.flatMap((s) => s.toolCalls.map((c) => c.outcome))).toEqual([
+      "invalid_args",
+      "invalid_args",
+      "ok",
+    ]);
+    // The unparseable call is sent back with empty arguments (history must stay valid JSON).
+    expect(d.requests[1]?.messages[2]).toEqual({
+      role: "assistant",
+      content: "",
+      toolCalls: [{ name: "lookup", arguments: {} }],
+    });
+  });
+
+  it("executes at most maxToolCallsPerStep calls and tells the model about the rest", async () => {
+    const d = deps(
+      [tools(call("lookup", { word: "a" }), call("lookup", { word: "b" }), call("lookup", { word: "c" })), answer("ok")],
+      { maxToolCallsPerStep: 2 },
+    );
+
+    const result = await runAgent({ question: "q" }, d);
+
+    expect(result.steps[0]?.toolCalls.map((c) => c.outcome)).toEqual(["ok", "ok", "skipped"]);
+    const last = d.requests[1]?.messages.at(-1);
+    expect(last).toMatchObject({ role: "tool", toolName: "lookup" });
+    expect(JSON.parse((last as { content: string }).content)).toMatchObject({
+      error: { code: "too_many_tool_calls" },
+    });
+  });
+
+  it("bounds recorded tool names (model output)", async () => {
+    const d = deps([tools(call("x".repeat(500), {})), answer("ok")]);
+
+    const result = await runAgent({ question: "q" }, d);
+
+    expect(result.steps[0]?.toolCalls[0]).toMatchObject({ outcome: "unknown_tool" });
+    expect(result.steps[0]?.toolCalls[0]?.name).toHaveLength(64);
+  });
+});
+
+describe("runAgent: limits", () => {
+  it("offers no tools on the last step, so the model has to answer", async () => {
+    const d = deps([tools(call("lookup", { word: "a" })), answer("final")], { maxSteps: 2 });
+
+    const result = await runAgent({ question: "q" }, d);
+
+    expect(result.stopReason).toBe("answered");
+    expect(d.requests[0]?.tools).toBeDefined();
+    expect(d.requests[1]?.tools).toBeUndefined();
+    expect(result.steps.map((s) => s.toolsOffered)).toEqual([true, false]);
+  });
+
+  it("stops with max_steps when the model asks for tools on the last step anyway", async () => {
+    const d = deps([tools(call("lookup", { word: "a" })), tools(call("lookup", { word: "b" }))], {
+      maxSteps: 2,
+    });
+
+    const result = await runAgent({ question: "q" }, d);
+
+    expect(result).toMatchObject({ stopReason: "max_steps", answer: null });
+    // The call on the last step is not executed.
+    expect(result.steps[1]?.toolCalls).toEqual([]);
+  });
+
+  it("stops with budget before a call once the token budget is used", async () => {
+    const big = async () => turn({ toolCalls: [call("lookup", { word: "a" })], usage: { promptTokens: 900, outputTokens: 200 } });
+    const d = deps([big, big, answer("never")], { tokenBudget: 2_000 });
+
+    const result = await runAgent({ question: "q" }, d);
+
+    expect(result.stopReason).toBe("budget");
+    expect(d.requests).toHaveLength(2);
+    expect(result.usage.totalTokens).toBe(2_200);
+  });
+
+  it("counts turns without token counts and reports the total as a lower bound", async () => {
+    const d = deps([answer("ok", { usage: { promptTokens: null, outputTokens: 50 } })]);
+
+    const result = await runAgent({ question: "q" }, d);
+
+    expect(result.usage).toEqual({ promptTokens: 0, outputTokens: 50, totalTokens: 50, turnsWithoutCounts: 1 });
+  });
+
+  it.each([
+    ["truncated output", { truncated: true, doneReason: "length" }],
+    ["saturated context", { contextSaturated: true }],
+  ])("stops with context_exhausted on %s, without trusting the turn", async (_name, flags) => {
+    const d = deps([async () => turn({ content: "partial", toolCalls: [call("lookup", { word: "a" })], ...flags })]);
+
+    const result = await runAgent({ question: "q" }, d);
+
+    expect(result).toMatchObject({ stopReason: "context_exhausted", answer: null });
+    expect(result.steps[0]?.toolCalls).toEqual([]);
+  });
+});
+
+describe("runAgent: model errors", () => {
+  const unavailable = () => new AgentModelError("unavailable", "Ollama chat failed: fetch failed", { retryable: true });
+
+  it("retries a retryable model error once and continues", async () => {
+    const d = deps([
+      async () => {
+        throw unavailable();
+      },
+      answer("recovered"),
+    ]);
+
+    const result = await runAgent({ question: "q" }, d);
+
+    expect(result).toMatchObject({ stopReason: "answered", answer: "recovered" });
+    expect(result.steps[0]?.retries).toBe(1);
+  });
+
+  it("stops with model_error when retries are used up (per run, not per step)", async () => {
+    const fail = async (): Promise<ChatResult> => {
+      throw unavailable();
+    };
+    const d = deps([fail, tools(call("lookup", { word: "a" })), fail]);
+
+    const result = await runAgent({ question: "q" }, d);
+
+    expect(result).toMatchObject({
+      stopReason: "model_error",
+      error: { kind: "unavailable", message: "Ollama chat failed: fetch failed", retryable: true },
+    });
+    expect(d.requests).toHaveLength(3);
+  });
+
+  it("does not retry a non-retryable model error", async () => {
+    const d = deps([
+      async () => {
+        throw new AgentModelError("http", "Ollama chat failed: HTTP 404: model not found", {
+          retryable: false,
+          status: 404,
+        });
+      },
+    ]);
+
+    const result = await runAgent({ question: "q" }, d);
+
+    expect(result).toMatchObject({ stopReason: "model_error", error: { kind: "http", retryable: false } });
+    expect(d.requests).toHaveLength(1);
+  });
+
+  it("rethrows an unexpected error (a bug, not a model failure)", async () => {
+    const d = deps([
+      async () => {
+        throw new RangeError("bug");
+      },
+    ]);
+
+    await expect(runAgent({ question: "q" }, d)).rejects.toThrow(RangeError);
+  });
+});
+
+describe("runAgent: deadline and cancellation", () => {
+  /** Never resolves; rejects once the request's signal aborts (like fetch). */
+  const pending: Step = (request) =>
+    new Promise((_, reject) => {
+      request.signal?.addEventListener("abort", () => reject(request.signal?.reason), { once: true });
+    });
+
+  it("stops with deadline when a model call outlives the run", async () => {
+    const d = deps([pending], { deadlineMs: 30 });
+
+    const result = await runAgent({ question: "q" }, d);
+
+    expect(result.stopReason).toBe("deadline");
+    expect(result.durationMs).toBeLessThan(1_000);
+  });
+
+  it("stops with deadline while a tool is running", async () => {
+    const d = deps([tools(call("hang", {}))], { deadlineMs: 30 });
+
+    const result = await runAgent({ question: "q" }, d);
+
+    expect(result.stopReason).toBe("deadline");
+  });
+
+  it("stops with deadline during the retry backoff", async () => {
+    const d = deps(
+      [
+        async () => {
+          throw new AgentModelError("timeout", "Ollama chat timed out after 30000ms", { retryable: true });
+        },
+      ],
+      { deadlineMs: 30, retryBaseDelayMs: 10_000 },
+    );
+
+    const result = await runAgent({ question: "q" }, d);
+
+    expect(result.stopReason).toBe("deadline");
+    expect(d.requests).toHaveLength(1);
+  });
+
+  it("stops with cancelled when the caller aborts", async () => {
+    const controller = new AbortController();
+    const d = deps([pending]);
+
+    const run = runAgent({ question: "q", signal: controller.signal }, d);
+    controller.abort(new Error("client disconnected"));
+
+    expect((await run).stopReason).toBe("cancelled");
+  });
+
+  it("does not call the model when already cancelled", async () => {
+    const controller = new AbortController();
+    controller.abort();
+    const d = deps([answer("never")]);
+
+    const result = await runAgent({ question: "q", signal: controller.signal }, d);
+
+    expect(result.stopReason).toBe("cancelled");
+    expect(d.requests).toHaveLength(0);
+  });
+});

@@ -1,0 +1,72 @@
+{
+  "version": 1,
+  "taskId": "kb-delivery-limit",
+  "recordedAt": "2026-12-04T09:16:53.939Z",
+  "model": "qwen3:8b",
+  "think": "on",
+  "promptHash": "13721be623bbdfc2",
+  "limits": {
+    "maxToolCallsPerStep": 3,
+    "maxModelRetries": 1,
+    "retryBaseDelayMs": 500,
+    "maxSteps": 4,
+    "deadlineMs": 150000,
+    "tokenBudget": 16000
+  },
+  "modelCalls": [
+    {
+      "ok": true,
+      "turn": {
+        "content": "The provided tools do not include functions to retrieve queue configuration details like delivery limit or prefetch settings for the reviews.generate queue. To find this information, you would need to consult the technical documentation or support resources outside the available tools.",
+        "toolCalls": [],
+        "doneReason": "stop",
+        "truncated": false,
+        "contextSaturated": false,
+        "thinkingLength": 676,
+        "usage": {
+          "promptTokens": 571,
+          "outputTokens": 176
+        },
+        "durations": {
+          "wallMs": 6713.915833000006,
+          "totalMs": 6710.40775,
+          "loadMs": 1.073833
+        }
+      }
+    }
+  ],
+  "toolCalls": [],
+  "verdict": {
+    "taskId": "kb-delivery-limit",
+    "success": false,
+    "checks": [
+      {
+        "name": "answered",
+        "pass": true,
+        "detail": "answered"
+      },
+      {
+        "name": "tools_required",
+        "pass": false,
+        "detail": "missing searchKnowledgeBase"
+      },
+      {
+        "name": "tools_forbidden",
+        "pass": true
+      },
+      {
+        "name": "fact:0",
+        "pass": false
+      },
+      {
+        "name": "fact:1",
+        "pass": false
+      },
+      {
+        "name": "steps",
+        "pass": true,
+        "detail": "1/2"
+      }
+    ]
+  }
+}

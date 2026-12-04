@@ -1,0 +1,115 @@
+{
+  "version": 1,
+  "taskId": "kb-deadline-status",
+  "recordedAt": "2026-12-04T09:16:16.318Z",
+  "model": "qwen3:8b",
+  "think": "on",
+  "promptHash": "13721be623bbdfc2",
+  "limits": {
+    "maxToolCallsPerStep": 3,
+    "maxModelRetries": 1,
+    "retryBaseDelayMs": 500,
+    "maxSteps": 4,
+    "deadlineMs": 150000,
+    "tokenBudget": 16000
+  },
+  "modelCalls": [
+    {
+      "ok": true,
+      "turn": {
+        "content": "",
+        "toolCalls": [
+          {
+            "name": "searchKnowledgeBase",
+            "ok": true,
+            "arguments": {
+              "query": "RAG request deadline exceeded HTTP status code"
+            }
+          }
+        ],
+        "doneReason": "stop",
+        "truncated": false,
+        "contextSaturated": false,
+        "thinkingLength": 807,
+        "usage": {
+          "promptTokens": 577,
+          "outputTokens": 195
+        },
+        "durations": {
+          "wallMs": 14228.5355,
+          "totalMs": 14187.542291,
+          "loadMs": 4857.89825
+        }
+      }
+    },
+    {
+      "ok": true,
+      "turn": {
+        "content": "The RAG request receives an **HTTP 504 Gateway Timeout** error when its deadline is exceeded. This is explicitly stated in the documentation, with the deadline timeout shortened via `rag-deadlines.ts` mock and linked to the `AbortError` scenario. The 504 status is also noted as the outcome for spans via the HTTP server. \n\nSource: `eval/corpus/rag.md` (chunks 33, 5).",
+        "toolCalls": [],
+        "doneReason": "stop",
+        "truncated": false,
+        "contextSaturated": false,
+        "thinkingLength": 769,
+        "usage": {
+          "promptTokens": 1701,
+          "outputTokens": 291
+        },
+        "durations": {
+          "wallMs": 15251.334250000002,
+          "totalMs": 15239.793917,
+          "loadMs": 1.020375
+        }
+      }
+    }
+  ],
+  "toolCalls": [
+    {
+      "call": {
+        "name": "searchKnowledgeBase",
+        "ok": true,
+        "arguments": {
+          "query": "RAG request deadline exceeded HTTP status code"
+        }
+      },
+      "execution": {
+        "name": "searchKnowledgeBase",
+        "outcome": "ok",
+        "content": "{\"ok\":true,\"result\":{\"passages\":[{\"source\":\"eval/corpus/rag.md\",\"documentId\":\"c5463415-7991-4722-a580-ccfb5dbce246\",\"chunkIndex\":41,\"score\":0.762,\"content\":\"- ~~Tracing spans per stage (P6)~~ — **done in P7.1 (2026-12-01)**: `rag answer` → `rag knowledge-base search` → `rag embed` / `rag search`; `rag generate` → `rag generate attempt` (one per attempt, backoff between them, `rag.upstream.status`, `rag.retry_delay_ms`). Attributes: counts, stage, operation, outcome (`ok`/`error`/`cancelled` + `rag.abort_reason`; attempts also `timeout`/`retryable_error`), never query/prompt/chunk/answer text. Cancelled → status UNSET, no exception event (a deadline is still ERROR on the HTTP server span via 504). Code `src/modules/rag/rag-spans.ts`, test `rag-spans.test.ts`.\"},{\"source\":\"eval/corpus/rag.md\",\"documentId\":\"c5463415-7991-4722-a580-ccfb5dbce246\",\"chunkIndex\":33,\"score\":0.736,\"content\":\"| `knowledge-base-search.service.test.ts` | 5 | pass-through of options/signal, retrievedChunks |\\n| `rag-service.test.ts` | 9 | empty-context skip (+ skipped metric), sources/metadata, signal forwarding, errors |\\n\\nHTTP (supertest; need local port binding → run by the owner): `src/routes/rag.test.ts`, `src/routes/movie-review.test.ts` — validation limits, 503 not configured, empty-context fallback, 503 after retries, 504 on deadline (shortened via `rag-deadlines.ts` mock) incl. bare SDK `AbortError`, client disconnect aborts the pipeline, shutdown aborts in-flight with 503; review: 404 without Gemini, 400 non-uuid, DB failure → 500, no generation after a deadline during the DB read, nothing persisted.\"},{\"source\":\"eval/corpus/rag.md\",\"documentId\":\"c5463415-7991-4722-a580-ccfb5dbce246\",\"chunkIndex\":5,\"score\":0.732,\"content\":\"POST /v1/rag/answer   (deadline 30 s)\\n  RagService.answer\\n    ├─ KnowledgeBaseSearchService.search  (as above)\\n    ├─ context.text empty → fallback answer, generationSkipped=true, rag_generation_skipped_total++ (Gemini NOT called)\\n    └─ GeminiGenerationService.generate → generateWithRetries [stage generate, op answer]\\n  → { data: RagAnswerResult }\\n\\nPOST /v1/movies/:id/review   (deadline 30 s)\\n  MovieService.getMovieById (primary) → 404 MOVIE_NOT_FOUND\\n  signal.throwIfAborted()   (deadline may pass during the DB read)\\n  MovieReviewGenerationService.generate → generateWithRetries [stage generate, op review]\\n  → { data: { movieId, movieVersion, review, model } }\\n\\nIndexing (scripts only): document → chunking → embedDocument → QdrantDocumentService (upsert)\\n```\\n\\n| File | Responsibility |\"},{\"source\":\"eval/corpus/rag.md\",\"documentId\":\"c5463415-7991-4722-a580-ccfb5dbce246\",\"chunkIndex\":38,\"score\":0.732,\"content\":\"11. ~~`console.*` in generation; no RAG metrics~~ — **resolved (D3)**. `console.*` remains only in `qdrant-collection.service.ts` (scripts). Service logs have no `requestId` (no request context until P6).\\n\\nNew (block D):\\n\\n12. `usageMetadata` field names checked against `@google/genai@3.0.0` types only; its JSDoc says \\\"not supported in Gemini API\\\" → `rag_tokens_total` may stay 0. Verify on the first live run.\\n13. Aborted requests (499) never reach HTTP metrics (recorded on `finish`); stage metrics do record `cancelled`.\\n14. No rate limit / per-client token budget on billable endpoints (`// LAB:`). Every answer/review POST is billed; review is not idempotent (no `Idempotency-Key`).\\n15. Review allowed for any movie status (`draft`/`archived`) — no requirement given; open decision.\"}],\"retrievedChunks\":5}}",
+        "durationMs": 1266.444958
+      }
+    }
+  ],
+  "verdict": {
+    "taskId": "kb-deadline-status",
+    "success": false,
+    "checks": [
+      {
+        "name": "answered",
+        "pass": true,
+        "detail": "answered"
+      },
+      {
+        "name": "tools_required",
+        "pass": true
+      },
+      {
+        "name": "tools_forbidden",
+        "pass": true
+      },
+      {
+        "name": "fact:0",
+        "pass": true
+      },
+      {
+        "name": "fact:1",
+        "pass": false
+      },
+      {
+        "name": "steps",
+        "pass": true,
+        "detail": "2/2"
+      }
+    ]
+  }
+}

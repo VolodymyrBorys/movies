@@ -7,6 +7,12 @@ import {
 } from "prom-client";
 import type { Request, Response, NextFunction } from "express";
 import { RATE_LIMITED_ROUTES } from "../config/rate-limit.ts";
+import {
+  AGENT_MODEL_CALL_OUTCOMES,
+  AGENT_STOP_REASONS,
+  AGENT_TOOL_CALL_OUTCOMES,
+  AGENT_TOOL_NAMES,
+} from "../modules/agent/agent-labels.ts";
 
 export const metricsRegistry = new Registry();
 
@@ -350,6 +356,82 @@ export const rateLimitDecisionsTotal = new Counter({
 for (const route of RATE_LIMITED_ROUTES) {
   for (const outcome of RATE_LIMIT_OUTCOMES) rateLimitDecisionsTotal.inc({ route, outcome }, 0);
 }
+
+// --- Agent (P8.4) -----------------------------------------------------------
+// Labels are fixed enums from agent-labels.ts: a tool name the model invents is "unknown".
+// Buckets: a warm model call takes 6–22 s with thinking, a cold one +14 s (P8.0, P8.3); the
+// run deadline is 150 s.
+
+export const agentRunsTotal = new Counter({
+  name: "agent_runs_total",
+  help: "Agent runs by stop reason (answered, or the limit / failure that stopped the run)",
+  labelNames: ["stop_reason"] as const,
+  registers: [metricsRegistry],
+});
+
+export const agentRunDuration = new Histogram({
+  name: "agent_run_duration_seconds",
+  help: "Agent run wall time by stop reason",
+  labelNames: ["stop_reason"] as const,
+  buckets: [1, 2.5, 5, 10, 20, 30, 45, 60, 90, 120, 150, 180],
+  registers: [metricsRegistry],
+});
+
+export const agentRunSteps = new Histogram({
+  name: "agent_run_steps",
+  help: "Model calls (steps) per agent run, retries not counted",
+  buckets: [1, 2, 3, 4, 5, 6, 8, 10],
+  registers: [metricsRegistry],
+});
+
+/** One observation per model call attempt (a retry is a second attempt). */
+export const agentModelCallDuration = new Histogram({
+  name: "agent_model_call_duration_seconds",
+  help: "Agent chat model call duration by outcome (ok, error kind, cancelled by the run)",
+  labelNames: ["outcome"] as const,
+  buckets: [0.5, 1, 2.5, 5, 10, 15, 20, 30, 45, 60],
+  registers: [metricsRegistry],
+});
+
+export const agentToolCallsTotal = new Counter({
+  name: "agent_tool_calls_total",
+  help: "Agent tool calls by tool and outcome",
+  labelNames: ["tool", "outcome"] as const,
+  registers: [metricsRegistry],
+});
+
+/** As Ollama reports them (prompt_eval_count / eval_count); thinking is output. */
+export const agentTokensTotal = new Counter({
+  name: "agent_tokens_total",
+  help: "Agent chat model tokens by type (input = prompt, output incl. thinking)",
+  labelNames: ["type"] as const,
+  registers: [metricsRegistry],
+});
+
+/** API only (P8.6): runs holding a slot of the AGENT_MAX_CONCURRENT gate. */
+export const agentRunsInFlight = new Gauge({
+  name: "agent_runs_in_flight",
+  help: "Agent runs in flight in this API process",
+  registers: [metricsRegistry],
+});
+
+/** API only (P8.6): requests refused with 503 AGENT_BUSY (gate full). */
+export const agentBusyRejectionsTotal = new Counter({
+  name: "agent_busy_rejections_total",
+  help: "Agent requests refused because AGENT_MAX_CONCURRENT runs were already in flight",
+  registers: [metricsRegistry],
+});
+
+agentBusyRejectionsTotal.inc(0);
+for (const stopReason of AGENT_STOP_REASONS) {
+  agentRunsTotal.inc({ stop_reason: stopReason }, 0);
+  agentRunDuration.zero({ stop_reason: stopReason });
+}
+for (const outcome of AGENT_MODEL_CALL_OUTCOMES) agentModelCallDuration.zero({ outcome });
+for (const tool of [...AGENT_TOOL_NAMES, "unknown"] as const) {
+  for (const outcome of AGENT_TOOL_CALL_OUTCOMES) agentToolCallsTotal.inc({ tool, outcome }, 0);
+}
+for (const type of ["input", "output"] as const) agentTokensTotal.inc({ type }, 0);
 
 /**
  * When the backlog gauges were last refreshed. The two gauges above keep their last

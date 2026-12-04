@@ -1,0 +1,116 @@
+{
+  "version": 1,
+  "taskId": "kb-client-disconnect-uk",
+  "recordedAt": "2026-12-04T09:17:54.341Z",
+  "model": "qwen3:8b",
+  "think": "on",
+  "promptHash": "13721be623bbdfc2",
+  "limits": {
+    "maxToolCallsPerStep": 3,
+    "maxModelRetries": 1,
+    "retryBaseDelayMs": 500,
+    "maxSteps": 4,
+    "deadlineMs": 150000,
+    "tokenBudget": 16000
+  },
+  "modelCalls": [
+    {
+      "ok": true,
+      "turn": {
+        "content": "",
+        "toolCalls": [
+          {
+            "name": "searchKnowledgeBase",
+            "ok": true,
+            "arguments": {
+              "query": "status code when client closes connection before RAG response ready"
+            }
+          }
+        ],
+        "doneReason": "stop",
+        "truncated": false,
+        "contextSaturated": false,
+        "thinkingLength": 1314,
+        "usage": {
+          "promptTokens": 606,
+          "outputTokens": 287
+        },
+        "durations": {
+          "wallMs": 10759.191000000006,
+          "totalMs": 10753.059833,
+          "loadMs": 1.052916
+        }
+      }
+    },
+    {
+      "ok": true,
+      "turn": {
+        "content": "Коли клієнт закриває з'єднання до того, як відповідь RAG готова, записується статус-код **499 CLIENT_CLOSED_REQUEST**. Цей код вказує на те, що клієнт відклав запит, і він не сприймається клієнтом, але зберігається в логах для прозорості.  \n\nДжерело: [eval/corpus/rag.md](#) (таблиця \"Error model\").",
+        "toolCalls": [],
+        "doneReason": "stop",
+        "truncated": false,
+        "contextSaturated": false,
+        "thinkingLength": 941,
+        "usage": {
+          "promptTokens": 1659,
+          "outputTokens": 343
+        },
+        "durations": {
+          "wallMs": 16880.695166999998,
+          "totalMs": 16878.937959,
+          "loadMs": 3.51325
+        }
+      }
+    }
+  ],
+  "toolCalls": [
+    {
+      "call": {
+        "name": "searchKnowledgeBase",
+        "ok": true,
+        "arguments": {
+          "query": "status code when client closes connection before RAG response ready"
+        }
+      },
+      "execution": {
+        "name": "searchKnowledgeBase",
+        "outcome": "ok",
+        "content": "{\"ok\":true,\"result\":{\"passages\":[{\"source\":\"eval/corpus/rag.md\",\"documentId\":\"c5463415-7991-4722-a580-ccfb5dbce246\",\"chunkIndex\":17,\"score\":0.746,\"content\":\"### Error model\\n| Failure | Status | Code |\\n|---|---|---|\\n| Zod body/params | 400 | `VALIDATION_ERROR` |\\n| `RagInputError` (service-level guard; normally stopped by Zod) | 400 | `VALIDATION_ERROR` (same code as Zod) |\\n| signal: deadline | 504 | `DEADLINE_EXCEEDED` (retryable) |\\n| signal: client disconnected | 499 | `CLIENT_CLOSED_REQUEST` (never seen by the client; keeps logs honest) |\\n| signal: shutdown | 503 | `SERVICE_SHUTTING_DOWN` (retryable) |\\n| `RagNotConfiguredError` | 503 | `RAG_NOT_CONFIGURED` |\\n| `RagUpstreamError`, retryable (429/5xx, network `TypeError`, Qdrant client timeout / resource exhausted, generation attempt timeout) | 503 | `DEPENDENCY_UNAVAILABLE` |\\n| `RagUpstreamError`, not retryable (4xx, invalid/empty response, invalid payload) | 502 | `DEPENDENCY_FAILED` |\"},{\"source\":\"eval/corpus/rag.md\",\"documentId\":\"c5463415-7991-4722-a580-ccfb5dbce246\",\"chunkIndex\":33,\"score\":0.738,\"content\":\"| `knowledge-base-search.service.test.ts` | 5 | pass-through of options/signal, retrievedChunks |\\n| `rag-service.test.ts` | 9 | empty-context skip (+ skipped metric), sources/metadata, signal forwarding, errors |\\n\\nHTTP (supertest; need local port binding → run by the owner): `src/routes/rag.test.ts`, `src/routes/movie-review.test.ts` — validation limits, 503 not configured, empty-context fallback, 503 after retries, 504 on deadline (shortened via `rag-deadlines.ts` mock) incl. bare SDK `AbortError`, client disconnect aborts the pipeline, shutdown aborts in-flight with 503; review: 404 without Gemini, 400 non-uuid, DB failure → 500, no generation after a deadline during the DB read, nothing persisted.\"},{\"source\":\"eval/corpus/rag.md\",\"documentId\":\"c5463415-7991-4722-a580-ccfb5dbce246\",\"chunkIndex\":41,\"score\":0.736,\"content\":\"- ~~Tracing spans per stage (P6)~~ — **done in P7.1 (2026-12-01)**: `rag answer` → `rag knowledge-base search` → `rag embed` / `rag search`; `rag generate` → `rag generate attempt` (one per attempt, backoff between them, `rag.upstream.status`, `rag.retry_delay_ms`). Attributes: counts, stage, operation, outcome (`ok`/`error`/`cancelled` + `rag.abort_reason`; attempts also `timeout`/`retryable_error`), never query/prompt/chunk/answer text. Cancelled → status UNSET, no exception event (a deadline is still ERROR on the HTTP server span via 504). Code `src/modules/rag/rag-spans.ts`, test `rag-spans.test.ts`.\"},{\"source\":\"eval/corpus/messaging.md\",\"documentId\":\"d98906d3-ec70-4852-ae4c-bae859b17000\",\"chunkIndex\":36,\"score\":0.73,\"content\":\"- Review (`backend-reviewer`, 2026-11-23): fixed — signal during startup left the worker hanging with the relay on a closed pool; stale reopen timer from the old connection blocked the reopen on the new one; `blocked` burned attempts; reschedule logged outcomes on 0 rows. Documented — late `basic.return` (table above). Not covered by tests: `src/worker.ts` startup/shutdown (top-level script; check manually: Ctrl+C while the broker is stopped → exits within ~1 s).\"}],\"retrievedChunks\":5}}",
+        "durationMs": 124.33454200001142
+      }
+    }
+  ],
+  "verdict": {
+    "taskId": "kb-client-disconnect-uk",
+    "success": true,
+    "checks": [
+      {
+        "name": "answered",
+        "pass": true,
+        "detail": "answered"
+      },
+      {
+        "name": "tools_required",
+        "pass": true
+      },
+      {
+        "name": "tools_forbidden",
+        "pass": true
+      },
+      {
+        "name": "fact:0",
+        "pass": true
+      },
+      {
+        "name": "language",
+        "pass": true,
+        "detail": "cyrillic 79%"
+      },
+      {
+        "name": "steps",
+        "pass": true,
+        "detail": "2/2"
+      }
+    ]
+  }
+}

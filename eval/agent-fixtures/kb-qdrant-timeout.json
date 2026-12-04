@@ -1,0 +1,115 @@
+{
+  "version": 1,
+  "taskId": "kb-qdrant-timeout",
+  "recordedAt": "2026-12-04T09:17:26.571Z",
+  "model": "qwen3:8b",
+  "think": "on",
+  "promptHash": "13721be623bbdfc2",
+  "limits": {
+    "maxToolCallsPerStep": 3,
+    "maxModelRetries": 1,
+    "retryBaseDelayMs": 500,
+    "maxSteps": 4,
+    "deadlineMs": 150000,
+    "tokenBudget": 16000
+  },
+  "modelCalls": [
+    {
+      "ok": true,
+      "turn": {
+        "content": "",
+        "toolCalls": [
+          {
+            "name": "searchKnowledgeBase",
+            "ok": true,
+            "arguments": {
+              "query": "QDRANT_TIMEOUT_MS default"
+            }
+          }
+        ],
+        "doneReason": "stop",
+        "truncated": false,
+        "contextSaturated": false,
+        "thinkingLength": 1012,
+        "usage": {
+          "promptTokens": 583,
+          "outputTokens": 244
+        },
+        "durations": {
+          "wallMs": 9167.760792000001,
+          "totalMs": 9159.90075,
+          "loadMs": 1.040833
+        }
+      }
+    },
+    {
+      "ok": true,
+      "turn": {
+        "content": "The default `QDRANT_TIMEOUT_MS` is **5000 ms (5 seconds)**, which matches the Qdrant client's own default timeout setting. Both are configured to 5 seconds, as noted in the documentation. The client's timeout is controlled via the `QDRANT_TIMEOUT_MS` environment variable, which defaults to 5000 ms.",
+        "toolCalls": [],
+        "doneReason": "stop",
+        "truncated": false,
+        "contextSaturated": false,
+        "thinkingLength": 1760,
+        "usage": {
+          "promptTokens": 1493,
+          "outputTokens": 525
+        },
+        "durations": {
+          "wallMs": 23186.030750000005,
+          "totalMs": 23180.662291,
+          "loadMs": 3.836083
+        }
+      }
+    }
+  ],
+  "toolCalls": [
+    {
+      "call": {
+        "name": "searchKnowledgeBase",
+        "ok": true,
+        "arguments": {
+          "query": "QDRANT_TIMEOUT_MS default"
+        }
+      },
+      "execution": {
+        "name": "searchKnowledgeBase",
+        "outcome": "ok",
+        "content": "{\"ok\":true,\"result\":{\"passages\":[{\"source\":\"eval/corpus/rag.md\",\"documentId\":\"c5463415-7991-4722-a580-ccfb5dbce246\",\"chunkIndex\":16,\"score\":0.716,\"content\":\"- Unchanged from before: Qdrant search is a **soft cancel** (`@qdrant/js-client-rest@1.20` overwrites `init.signal`; the caller is released, the request runs until `QDRANT_TIMEOUT_MS`). Abort is client-side only: Gemini may still bill a request already sent. `// LAB:` production would propagate the remaining deadline upstream.\"},{\"source\":\"eval/corpus/rag.md\",\"documentId\":\"c5463415-7991-4722-a580-ccfb5dbce246\",\"chunkIndex\":35,\"score\":0.689,\"content\":\"## Known issues / limitations / TODO\\n\\nNumbering of the 2026-11-16 list is kept; resolved items are struck through.\\n\\n1. ~~No overall deadline~~ — **resolved (D1–D4)**: per-request deadline 5 s / 30 s; Qdrant client timeout 5 s (`QDRANT_TIMEOUT_MS`). Remaining: embedding has no timeout of its own (bounded by the caller's signal only — scripts have none); deadlines are unmeasured hypotheses.\\n2. `minScore` default 0 → weak context still calls Gemini. Needs an eval set to pick a threshold.\\n3. Chunks are very short (3 chunks ≈ 722 chars of context) — review chunking params.\\n4. ~~No max length for `question`/`query`~~ — **resolved (D2/D3)**: 1000 chars, `limit` ≤ 20.\"},{\"source\":\"eval/corpus/rag.md\",\"documentId\":\"c5463415-7991-4722-a580-ccfb5dbce246\",\"chunkIndex\":40,\"score\":0.678,\"content\":\"## Not implemented\\n\\n- Retrieval quality evaluation (golden set, recall@k / MRR, `minScore`, chunking).\\n- Async review via RabbitMQ (P5): 202 + job, prefetch as rate limit, DLX on 503, persisted reviews.\\n- Ingestion via queue with deterministic point IDs (P5).\\n- Agent tool wrapper for `KnowledgeBaseSearchService` (P8).\\n- Tests for `qdrant-document.service.ts` / `qdrant-collection.service.ts`; opt-in integration run against real Qdrant/Gemini (billable → approval).\"},{\"source\":\"eval/corpus/rag.md\",\"documentId\":\"c5463415-7991-4722-a580-ccfb5dbce246\",\"chunkIndex\":37,\"score\":0.667,\"content\":\"8. Empty Gemini response is not retried (→ 502); 408 not in retryable statuses (deliberate, revisit if seen).\\n9. ~~Clients load `.env` themselves; `QDRANT_URL!` unvalidated~~ — **resolved (D0)**. Side effect: RAG scripts that import generation now need `PG_*` again (logger → `env.ts`) and also load `metrics.ts` (`collectDefaultMetrics`); effect on script exit not checked.\\n10. ~~768 / collection name duplicated across files~~ — **resolved (P7.2)**: `EMBEDDING_PROFILES` is the only source.\\n19. `QdrantDocumentService.upsertDocuments` upserts every batch twice (same points, so idempotent but wasteful) and uses random point IDs → fix with deterministic IDs in P7.4.\"}],\"retrievedChunks\":5}}",
+        "durationMs": 271.87354099999357
+      }
+    }
+  ],
+  "verdict": {
+    "taskId": "kb-qdrant-timeout",
+    "success": false,
+    "checks": [
+      {
+        "name": "answered",
+        "pass": true,
+        "detail": "answered"
+      },
+      {
+        "name": "tools_required",
+        "pass": true
+      },
+      {
+        "name": "tools_forbidden",
+        "pass": true
+      },
+      {
+        "name": "fact:0",
+        "pass": true
+      },
+      {
+        "name": "fact:1",
+        "pass": false
+      },
+      {
+        "name": "steps",
+        "pass": true,
+        "detail": "2/2"
+      }
+    ]
+  }
+}

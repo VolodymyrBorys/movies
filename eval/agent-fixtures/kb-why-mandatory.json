@@ -1,0 +1,115 @@
+{
+  "version": 1,
+  "taskId": "kb-why-mandatory",
+  "recordedAt": "2026-12-04T09:16:47.216Z",
+  "model": "qwen3:8b",
+  "think": "on",
+  "promptHash": "13721be623bbdfc2",
+  "limits": {
+    "maxToolCallsPerStep": 3,
+    "maxModelRetries": 1,
+    "retryBaseDelayMs": 500,
+    "maxSteps": 4,
+    "deadlineMs": 150000,
+    "tokenBudget": 16000
+  },
+  "modelCalls": [
+    {
+      "ok": true,
+      "turn": {
+        "content": "",
+        "toolCalls": [
+          {
+            "name": "searchKnowledgeBase",
+            "ok": true,
+            "arguments": {
+              "query": "What happens to a message published to an exchange with no bound queues when the mandatory flag is not set?"
+            }
+          }
+        ],
+        "doneReason": "stop",
+        "truncated": false,
+        "contextSaturated": false,
+        "thinkingLength": 1250,
+        "usage": {
+          "promptTokens": 583,
+          "outputTokens": 286
+        },
+        "durations": {
+          "wallMs": 10942.993540999996,
+          "totalMs": 10934.077792,
+          "loadMs": 1.808542
+        }
+      }
+    },
+    {
+      "ok": true,
+      "turn": {
+        "content": "If the publisher does not set the `mandatory` flag, the broker acknowledges the message as unroutable and **drops it immediately**. The message is not returned via `basic.return`, nor is it stored or retried. The relay marks it as published, but the message is effectively lost since there are no queues bound to the exchange. This behavior is described in the technical documentation [here](eval/corpus/messaging.md).",
+        "toolCalls": [],
+        "doneReason": "stop",
+        "truncated": false,
+        "contextSaturated": false,
+        "thinkingLength": 1509,
+        "usage": {
+          "promptTokens": 1631,
+          "outputTokens": 406
+        },
+        "durations": {
+          "wallMs": 19373.290291999998,
+          "totalMs": 19368.849792,
+          "loadMs": 1.310667
+        }
+      }
+    }
+  ],
+  "toolCalls": [
+    {
+      "call": {
+        "name": "searchKnowledgeBase",
+        "ok": true,
+        "arguments": {
+          "query": "What happens to a message published to an exchange with no bound queues when the mandatory flag is not set?"
+        }
+      },
+      "execution": {
+        "name": "searchKnowledgeBase",
+        "outcome": "ok",
+        "content": "{\"ok\":true,\"result\":{\"passages\":[{\"source\":\"eval/corpus/messaging.md\",\"documentId\":\"d98906d3-ec70-4852-ae4c-bae859b17000\",\"chunkIndex\":31,\"score\":0.725,\"content\":\"### Decisions (owner, 2026-11-23)\\n\\n- Exchange `movies.events`; one topic exchange for all domain events (future `movie.updated` etc.).\\n- **`mandatory` + `basic.return` → retry.** Without `mandatory` the broker acks an unroutable message and drops it — the relay would mark it published and the message is gone. RabbitMQ sends `basic.return` before `basic.ack` on the same channel (amqplib processes frames in order), so the confirm callback knows. Consequence until P5.4 binds a queue: every `review.requested` cycles through retries and dead-letters after 20 attempts (1 + 2 + … + 256 s, then 256 s each ≈ 51 min). Alternative rejected for now: alternate exchange → `unroutable` queue.\"},{\"source\":\"eval/corpus/messaging.md\",\"documentId\":\"d98906d3-ec70-4852-ae4c-bae859b17000\",\"chunkIndex\":63,\"score\":0.683,\"content\":\"1. **Dead-lettered message ⇒ job `queued` forever.** Paths: delivery-limit after repeated crashes/restarts with the message in flight (channel close counts), or the P5.3 relay dead-lettering an outbox row. `POST` then returns the stuck job and the partial unique index blocks a new one until the movie is PATCHed. Options: (a) DLQ consumer marks `queued` → `failed` — race: a duplicate can be dead-lettered while the legit copy waits in a retry queue → false `failed` (recoverable by a new POST); (b) reconciliation re-enqueueing `queued` jobs older than N min (classic fix, also covers P5.3); (c) document + DLQ > 0 alert (P5.5). Assistant recommends (c) now + (b) as a separate step.\"},{\"source\":\"eval/corpus/messaging.md\",\"documentId\":\"d98906d3-ec70-4852-ae4c-bae859b17000\",\"chunkIndex\":42,\"score\":0.681,\"content\":\"## P5.4 — consumer + topology\\n\\n| File | Role |\\n|---|---|\\n| `src/messaging/topology.ts` | `movies.events` → `reviews.generate` (quorum, `x-delivery-limit` 10, DLX `movies.dlx`) → `reviews.generate.dlq`; retry queues `reviews.generate.retry.{10s,30s,2m,5m}` (quorum, `x-message-ttl`, dead-letter to `\\\"\\\"` / `reviews.generate`). All dead-lettering queues: `at-least-once` + `x-overflow: reject-publish`. Changing a queue argument needs the queue deleted first (406 otherwise → endless reconnect). |\"},{\"source\":\"eval/corpus/messaging.md\",\"documentId\":\"d98906d3-ec70-4852-ae4c-bae859b17000\",\"chunkIndex\":51,\"score\":0.676,\"content\":\"| Message dead-lettered while its job is not terminal (delivery-limit after repeated crashes before ack; or the P5.3 relay dead-lettering the outbox row in PG — that one never reaches the broker DLQ) | Job stays `queued`/`running` forever; `POST` returns the stuck job and the partial unique index blocks a new one until the movie is PATCHed. LAB (owner, 2026-11-27: option c): no DLQ consumer; detection = DLQ > 0 alert (P5.5), recovery = manual SQL below; reconciliation proposed as P5.4b. Rejected: a DLQ consumer marking the job `failed` (race with a legit copy waiting in a retry queue → false `failed`), also with a requeue counter (counter header lost through `publishRetry`; each round can crash the worker up to 10 times; doesn't cover the relay path) |\"}],\"retrievedChunks\":5}}",
+        "durationMs": 565.8221659999981
+      }
+    }
+  ],
+  "verdict": {
+    "taskId": "kb-why-mandatory",
+    "success": true,
+    "checks": [
+      {
+        "name": "answered",
+        "pass": true,
+        "detail": "answered"
+      },
+      {
+        "name": "tools_required",
+        "pass": true
+      },
+      {
+        "name": "tools_forbidden",
+        "pass": true
+      },
+      {
+        "name": "fact:0",
+        "pass": true
+      },
+      {
+        "name": "fact:1",
+        "pass": true
+      },
+      {
+        "name": "steps",
+        "pass": true,
+        "detail": "2/2"
+      }
+    ]
+  }
+}
