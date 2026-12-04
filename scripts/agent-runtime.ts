@@ -8,10 +8,9 @@
 import type { AgentConfig, AgentThinkMode } from "../src/config/agent.ts";
 import { logger } from "../src/infrastructure/logger.ts";
 import { shutdownTracing } from "../src/infrastructure/tracing.ts";
-import { DEFAULT_LOOP_LIMITS, type AgentDependencies } from "../src/modules/agent/agent-loop.ts";
-import { createAgentTools, type AgentToolDependencies } from "../src/modules/agent/agent-tools.ts";
-import { OllamaChatClient } from "../src/modules/agent/ollama-chat-client.ts";
-import { ToolRegistry } from "../src/modules/agent/tool-registry.ts";
+import { createAgentDependencies } from "../src/modules/agent/agent-factory.ts";
+import type { AgentDependencies } from "../src/modules/agent/agent-loop.ts";
+import type { AgentToolDependencies } from "../src/modules/agent/agent-tools.ts";
 import { knowledgeBaseSearchService } from "../src/modules/rag/knowledge-base-search.service.ts";
 
 function lazyMovies() {
@@ -67,22 +66,11 @@ export function createAgentRuntime(
   return {
     think,
     deps: {
-      model: new OllamaChatClient({
-        url: config.ollamaUrl,
-        model: config.chatModel,
-        think,
-        timeoutMs: config.turnTimeoutMs,
-        numCtx: config.numCtx,
-      }),
-      registry: new ToolRegistry(
-        createAgentTools({ knowledgeBase: knowledgeBaseSearchService, movies: db.movies }),
+      ...createAgentDependencies(
+        config,
+        { knowledgeBase: knowledgeBaseSearchService, movies: db.movies },
+        { think },
       ),
-      limits: {
-        ...DEFAULT_LOOP_LIMITS,
-        maxSteps: config.maxSteps,
-        deadlineMs: config.deadlineMs,
-        tokenBudget: config.tokenBudget,
-      },
       log: logger.child({ component: "agent" }),
     },
     async close() {

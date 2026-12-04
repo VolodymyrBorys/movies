@@ -9,6 +9,7 @@ import { router as metricsRoutes } from "./routes/metrics.ts";
 import { router as healthRoutes } from "./routes/health.ts";
 import { router as ragRoutes } from "./routes/rag.ts";
 import { router as reviewJobsRoutes } from "./routes/review-jobs.ts";
+import { router as agentRoutes } from "./routes/agent.ts";
 import helmet from "helmet";
 
 // Probes and Prometheus scrapes hit every few seconds per pod; access-logging them only adds
@@ -55,6 +56,7 @@ app.use("/v1", metricsRoutes);
 app.use("/v1", moviesRoutes);
 app.use("/v1", ragRoutes);
 app.use("/v1", reviewJobsRoutes);
+app.use("/v1", agentRoutes);
 
 app.use((_req, res) => {
   res.status(404).json({

@@ -1170,6 +1170,325 @@
           "mode": "multi"
         }
       }
+    },
+    {
+      "id": 28,
+      "type": "row",
+      "title": "Agent (P8)",
+      "collapsed": false,
+      "gridPos": {
+        "x": 0,
+        "y": 76,
+        "w": 24,
+        "h": 1
+      },
+      "panels": []
+    },
+    {
+      "id": 29,
+      "type": "timeseries",
+      "title": "Agent runs / min by stop reason",
+      "description": "agent_runs_total. answered = 200 with an answer; max_steps/budget/context_exhausted = 200 without one (a limit stopped the run); deadline = 504; model_error = 502/503; cancelled = client gone or shutdown. AGENT_BUSY refusals never start a run: see the next panel.",
+      "datasource": {
+        "type": "prometheus",
+        "uid": "prometheus"
+      },
+      "gridPos": {
+        "x": 0,
+        "y": 77,
+        "w": 12,
+        "h": 8
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "datasource": {
+            "type": "prometheus",
+            "uid": "prometheus"
+          },
+          "expr": "sum by (stop_reason) (increase(agent_runs_total{job=\"movies-api\"}[1m]))",
+          "legendFormat": "{{stop_reason}}"
+        }
+      ],
+      "fieldConfig": {
+        "defaults": {
+          "unit": "short"
+        },
+        "overrides": []
+      },
+      "options": {
+        "legend": {
+          "displayMode": "list",
+          "placement": "bottom"
+        },
+        "tooltip": {
+          "mode": "multi"
+        }
+      }
+    },
+    {
+      "id": 30,
+      "type": "timeseries",
+      "title": "POST /v1/agent/ask responses / min by status + busy refusals, runs in flight",
+      "description": "http_requests_total of the route; agent_busy_rejections_total = 503 AGENT_BUSY (AGENT_MAX_CONCURRENT reached, Retry-After 15 s); agent_runs_in_flight = gate slots held.",
+      "datasource": {
+        "type": "prometheus",
+        "uid": "prometheus"
+      },
+      "gridPos": {
+        "x": 12,
+        "y": 77,
+        "w": 12,
+        "h": 8
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "datasource": {
+            "type": "prometheus",
+            "uid": "prometheus"
+          },
+          "expr": "sum by (status_code) (increase(http_requests_total{job=\"movies-api\", route=\"/v1/agent/ask\"}[1m]))",
+          "legendFormat": "{{status_code}}"
+        },
+        {
+          "refId": "B",
+          "datasource": {
+            "type": "prometheus",
+            "uid": "prometheus"
+          },
+          "expr": "sum(increase(agent_busy_rejections_total{job=\"movies-api\"}[1m]))",
+          "legendFormat": "busy refusals"
+        },
+        {
+          "refId": "C",
+          "datasource": {
+            "type": "prometheus",
+            "uid": "prometheus"
+          },
+          "expr": "sum(agent_runs_in_flight{job=\"movies-api\"})",
+          "legendFormat": "in flight"
+        }
+      ],
+      "fieldConfig": {
+        "defaults": {
+          "unit": "short"
+        },
+        "overrides": []
+      },
+      "options": {
+        "legend": {
+          "displayMode": "list",
+          "placement": "bottom"
+        },
+        "tooltip": {
+          "mode": "multi"
+        }
+      }
+    },
+    {
+      "id": 31,
+      "type": "timeseries",
+      "title": "Agent run and model call latency p50 / p95",
+      "description": "agent_run_duration_seconds (whole run: all model calls, tools, backoff; deadline 150 s) and agent_model_call_duration_seconds{outcome=\"ok\"} (one attempt; ~6–22 s warm with thinking, +14 s cold). Few samples per minute: quantiles are coarse.",
+      "datasource": {
+        "type": "prometheus",
+        "uid": "prometheus"
+      },
+      "gridPos": {
+        "x": 0,
+        "y": 85,
+        "w": 12,
+        "h": 8
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "datasource": {
+            "type": "prometheus",
+            "uid": "prometheus"
+          },
+          "expr": "histogram_quantile(0.5, sum by (le) (rate(agent_run_duration_seconds_bucket{job=\"movies-api\", stop_reason!=\"cancelled\"}[$__rate_interval])))",
+          "legendFormat": "run p50"
+        },
+        {
+          "refId": "B",
+          "datasource": {
+            "type": "prometheus",
+            "uid": "prometheus"
+          },
+          "expr": "histogram_quantile(0.95, sum by (le) (rate(agent_run_duration_seconds_bucket{job=\"movies-api\", stop_reason!=\"cancelled\"}[$__rate_interval])))",
+          "legendFormat": "run p95"
+        },
+        {
+          "refId": "C",
+          "datasource": {
+            "type": "prometheus",
+            "uid": "prometheus"
+          },
+          "expr": "histogram_quantile(0.5, sum by (le) (rate(agent_model_call_duration_seconds_bucket{job=\"movies-api\", outcome=\"ok\"}[$__rate_interval])))",
+          "legendFormat": "model call p50"
+        },
+        {
+          "refId": "D",
+          "datasource": {
+            "type": "prometheus",
+            "uid": "prometheus"
+          },
+          "expr": "histogram_quantile(0.95, sum by (le) (rate(agent_model_call_duration_seconds_bucket{job=\"movies-api\", outcome=\"ok\"}[$__rate_interval])))",
+          "legendFormat": "model call p95"
+        }
+      ],
+      "fieldConfig": {
+        "defaults": {
+          "unit": "s"
+        },
+        "overrides": []
+      },
+      "options": {
+        "legend": {
+          "displayMode": "list",
+          "placement": "bottom"
+        },
+        "tooltip": {
+          "mode": "multi"
+        }
+      }
+    },
+    {
+      "id": 32,
+      "type": "timeseries",
+      "title": "Model call attempts / min by outcome",
+      "description": "agent_model_call_duration_seconds_count. A retry is a second attempt (one retry per run). timeout/unavailable = Ollama slow or down (retryable → 503); http/invalid_response = e.g. model not pulled (502); cancelled = the run's deadline or the client.",
+      "datasource": {
+        "type": "prometheus",
+        "uid": "prometheus"
+      },
+      "gridPos": {
+        "x": 12,
+        "y": 85,
+        "w": 12,
+        "h": 8
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "datasource": {
+            "type": "prometheus",
+            "uid": "prometheus"
+          },
+          "expr": "sum by (outcome) (increase(agent_model_call_duration_seconds_count{job=\"movies-api\"}[1m]))",
+          "legendFormat": "{{outcome}}"
+        }
+      ],
+      "fieldConfig": {
+        "defaults": {
+          "unit": "short"
+        },
+        "overrides": []
+      },
+      "options": {
+        "legend": {
+          "displayMode": "list",
+          "placement": "bottom"
+        },
+        "tooltip": {
+          "mode": "multi"
+        }
+      }
+    },
+    {
+      "id": 33,
+      "type": "timeseries",
+      "title": "Tool calls / min by tool and outcome",
+      "description": "agent_tool_calls_total. invalid_args / unknown_tool = model mistakes (returned to the model, which may correct itself); error / timeout = our side (the tool failed); skipped = over 3 calls in one step. Unknown tool names are labelled unknown.",
+      "datasource": {
+        "type": "prometheus",
+        "uid": "prometheus"
+      },
+      "gridPos": {
+        "x": 0,
+        "y": 93,
+        "w": 12,
+        "h": 8
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "datasource": {
+            "type": "prometheus",
+            "uid": "prometheus"
+          },
+          "expr": "sum by (tool, outcome) (increase(agent_tool_calls_total{job=\"movies-api\"}[1m]))",
+          "legendFormat": "{{tool}} {{outcome}}"
+        }
+      ],
+      "fieldConfig": {
+        "defaults": {
+          "unit": "short"
+        },
+        "overrides": []
+      },
+      "options": {
+        "legend": {
+          "displayMode": "list",
+          "placement": "bottom"
+        },
+        "tooltip": {
+          "mode": "multi"
+        }
+      }
+    },
+    {
+      "id": 34,
+      "type": "timeseries",
+      "title": "Tokens / min and steps per run",
+      "description": "agent_tokens_total as Ollama reports them (output includes thinking); agent_run_steps = model calls per run (max 4; the last step offers no tools). Budget: 16 000 tokens per run.",
+      "datasource": {
+        "type": "prometheus",
+        "uid": "prometheus"
+      },
+      "gridPos": {
+        "x": 12,
+        "y": 93,
+        "w": 12,
+        "h": 8
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "datasource": {
+            "type": "prometheus",
+            "uid": "prometheus"
+          },
+          "expr": "sum by (type) (increase(agent_tokens_total{job=\"movies-api\"}[1m]))",
+          "legendFormat": "tokens {{type}}"
+        },
+        {
+          "refId": "B",
+          "datasource": {
+            "type": "prometheus",
+            "uid": "prometheus"
+          },
+          "expr": "sum(rate(agent_run_steps_sum{job=\"movies-api\"}[$__rate_interval])) / sum(rate(agent_run_steps_count{job=\"movies-api\"}[$__rate_interval]))",
+          "legendFormat": "mean steps per run"
+        }
+      ],
+      "fieldConfig": {
+        "defaults": {
+          "unit": "short"
+        },
+        "overrides": []
+      },
+      "options": {
+        "legend": {
+          "displayMode": "list",
+          "placement": "bottom"
+        },
+        "tooltip": {
+          "mode": "multi"
+        }
+      }
     }
   ]
 }

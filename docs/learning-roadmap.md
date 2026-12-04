@@ -15,7 +15,7 @@ _Code is the source of truth. Phase plans are **plans**, not a description of wh
 | `docs/learning/phases.md` | Plans + status notes of all other phases | no |
 | `docs/learning/implementation-status.md` | Implemented / gaps / missing; testing strategy | no |
 | `docs/learning/target-architecture.md` | Learning objectives, target architecture | no |
-| `docs/progress/<topic>.md` | Technical source of truth per topic (`messaging`, `rag`, `postgres`, `observability`, `tracing`); perf: `docs/perf/baseline.md` | when the task needs it |
+| `docs/progress/<topic>.md` | Technical source of truth per topic (`messaging`, `rag`, `postgres`, `observability`, `tracing`, `agent`); perf: `docs/perf/baseline.md` | when the task needs it |
 | `docs/sessions/archive/` | Past session logs, roadmap snapshot | no (history only) |
 
 ## 1. Vision
@@ -42,7 +42,7 @@ Order and scope unchanged; details in `docs/learning/phases.md` (P7: `docs/learn
 | P5 RabbitMQ and workers | ✅ done 2026-11-27 (PR #1): outbox relay, review consumer, retry/DLQ, metrics/alerts/dashboard, graceful shutdown; `docs/progress/messaging.md` | ⏸ live drills (P5.4 live run, 5.5f, P5.6 SIGTERM) and P5.7 exercises not run; P5.4b reconciliation proposed |
 | P6 Tracing and centralized logging | ◐ **closed with open items 2026-12-01** (owner): one trace API → outbox → broker → worker (6.0–6.2), `trace_id` in pino (6.3), span safety + probe (6.4), `npm run verify:trace` (6.5a), logs in local ES correlated by `trace_id` (6B.0–6B.1), ILM `movies-logs` + collector dataset/de-dup (6B.2 steps 0–3); `docs/progress/tracing.md` | **risk: collector config `c806dce` not validated** (invalid OTTL would stop traces too); 6B.2 step 4 live check, 6B.3 Kibana views, 6B.4 drill + runbook, overhead numbers (6.5b), optional 6.5c/6B.5 — list in `phases.md` → Phase 6 "Open at closure" |
 | P7 RAG in production | ◐ **closed with open items 2026-12-03** (owner): endpoints, errors, deadlines, metrics, delimiters (D0–D6), RAG spans (P7.1), embedding provider switch / Ollama (P7.2), retrieval eval + chunking/`minScore` defaults (P7.3), queue ingestion with deterministic point IDs, live-run (P7.4), rate limiting, k6-proved (P7.5), fault client + `rag_*`/rate-limit alerts + answer SLO + Grafana row (P7.6); `docs/progress/rag.md` | ⏸ P7.6 drills (no alert seen firing live; 499-in-metrics hypothesis), exercises, contention re-run; token budget deferred; `minScore` 0.65 hypothesis, golden set review; answer-quality eval → P8 — list in `phases.md` → Phase 7 "Open at closure" |
-| **P8 Agents / MCP / evals** | ◐ **current** (2026-12-03): P8.0 spike done (`qwen3:8b` 35/35 first-turn tool calls, 5–12 s per turn with thinking), P8.1 `OllamaChatClient` + agent config, P8.2 tool registry (3 read-only tools), P8.3 bounded loop + CLI (live runs: listMovies bug fixed, timeouts 45 s / 150 s), P8.4 spans/metrics/logs, P8.5 eval (13 tasks, deterministic scoring, record/replay; first live run: 10/13 after fixing 2 scoring false negatives) | P8.6–P8.8 not started |
+| **P8 Agents / MCP / evals** | ◐ **current** (2026-12-03): P8.0–P8.5 done 2026-12-04 — spike, Ollama client, read-only tool registry, bounded loop + CLI, spans/metrics/logs, eval (13 tasks, recorded fixtures; first live run 10/13); P8.6 `POST /v1/agent/ask` code done, uncommitted; `docs/progress/agent.md` | P8.6 route tests + live call (owner); P8.7 MCP (dependency approval), P8.8 exercises not started |
 | P9 Containers and Kubernetes | ⏳ | — |
 | P10 Gateway API / Envoy / TLS | ⏳ | — |
 | P11 AWS / Terraform / EKS / CD | ⏳ | — |

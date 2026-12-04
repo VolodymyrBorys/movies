@@ -21,6 +21,10 @@ const config = {
     perClient: { capacity: 20, refillPerSecond: 20 / 60 },
     global: { capacity: 120, refillPerSecond: 2 },
   },
+  agent_ask: {
+    perClient: { capacity: 6, refillPerSecond: 6 / 60 },
+    global: { capacity: 20, refillPerSecond: 20 / 60 },
+  },
 };
 
 function fakeRes() {

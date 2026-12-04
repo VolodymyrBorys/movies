@@ -408,6 +408,21 @@ export const agentTokensTotal = new Counter({
   registers: [metricsRegistry],
 });
 
+/** API only (P8.6): runs holding a slot of the AGENT_MAX_CONCURRENT gate. */
+export const agentRunsInFlight = new Gauge({
+  name: "agent_runs_in_flight",
+  help: "Agent runs in flight in this API process",
+  registers: [metricsRegistry],
+});
+
+/** API only (P8.6): requests refused with 503 AGENT_BUSY (gate full). */
+export const agentBusyRejectionsTotal = new Counter({
+  name: "agent_busy_rejections_total",
+  help: "Agent requests refused because AGENT_MAX_CONCURRENT runs were already in flight",
+  registers: [metricsRegistry],
+});
+
+agentBusyRejectionsTotal.inc(0);
 for (const stopReason of AGENT_STOP_REASONS) {
   agentRunsTotal.inc({ stop_reason: stopReason }, 0);
   agentRunDuration.zero({ stop_reason: stopReason });

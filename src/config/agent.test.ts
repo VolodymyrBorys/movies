@@ -12,6 +12,7 @@ describe("loadAgentConfig", () => {
       deadlineMs: 150_000,
       maxSteps: 4,
       tokenBudget: 16_000,
+      maxConcurrent: 1,
     });
   });
 
@@ -26,6 +27,7 @@ describe("loadAgentConfig", () => {
         AGENT_DEADLINE_MS: "120000",
         AGENT_MAX_STEPS: "6",
         AGENT_TOKEN_BUDGET: "30000",
+        AGENT_MAX_CONCURRENT: "2",
       }),
     ).toEqual({
       ollamaUrl: "http://ollama.local:11434",
@@ -36,6 +38,7 @@ describe("loadAgentConfig", () => {
       deadlineMs: 120_000,
       maxSteps: 6,
       tokenBudget: 30_000,
+      maxConcurrent: 2,
     });
   });
 
@@ -50,6 +53,7 @@ describe("loadAgentConfig", () => {
     ["too many steps", { AGENT_MAX_STEPS: "11" }],
     ["tiny token budget", { AGENT_TOKEN_BUDGET: "100" }],
     ["deadline above 10 min", { AGENT_DEADLINE_MS: "700000" }],
+    ["zero concurrency", { AGENT_MAX_CONCURRENT: "0" }],
   ])("fails fast on %s", (_name, env) => {
     expect(() => loadAgentConfig(env)).toThrow(/^Invalid agent configuration/);
   });

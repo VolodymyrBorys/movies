@@ -15,6 +15,8 @@ import { httpUrl } from "./rag.ts";
 //   AGENT_DEADLINE_MS        whole run (all model calls + tools), default 150000 (3 steps + 1 retry)
 //   AGENT_MAX_STEPS          model calls per run, default 4 (the last one is offered no tools)
 //   AGENT_TOKEN_BUDGET       prompt + output tokens per run as Ollama reports them, default 16000
+//   AGENT_MAX_CONCURRENT     agent runs in flight per API process, default 1 (P8.6): one run keeps
+//                            the local Ollama busy ~25 s, a second one doubles both latencies
 //
 // LAB: timeout, num_ctx, deadline, steps and token budget are hypotheses from the P8.0
 // first-turn numbers only (prompt ≤ 506, output ≤ 328 tokens); later turns with tool results
@@ -32,6 +34,7 @@ const AgentEnvSchema = z.object({
   AGENT_DEADLINE_MS: z.coerce.number().int().min(1_000).max(600_000).default(150_000),
   AGENT_MAX_STEPS: z.coerce.number().int().min(1).max(10).default(4),
   AGENT_TOKEN_BUDGET: z.coerce.number().int().min(1_000).max(200_000).default(16_000),
+  AGENT_MAX_CONCURRENT: z.coerce.number().int().min(1).max(16).default(1),
 });
 
 export interface AgentConfig {
@@ -43,6 +46,7 @@ export interface AgentConfig {
   readonly deadlineMs: number;
   readonly maxSteps: number;
   readonly tokenBudget: number;
+  readonly maxConcurrent: number;
 }
 
 export function loadAgentConfig(source: NodeJS.ProcessEnv): AgentConfig {
@@ -66,5 +70,6 @@ export function loadAgentConfig(source: NodeJS.ProcessEnv): AgentConfig {
     deadlineMs: env.AGENT_DEADLINE_MS,
     maxSteps: env.AGENT_MAX_STEPS,
     tokenBudget: env.AGENT_TOKEN_BUDGET,
+    maxConcurrent: env.AGENT_MAX_CONCURRENT,
   });
 }
