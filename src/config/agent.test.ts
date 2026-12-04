@@ -9,6 +9,9 @@ describe("loadAgentConfig", () => {
       think: "on",
       turnTimeoutMs: 30_000,
       numCtx: 8_192,
+      deadlineMs: 90_000,
+      maxSteps: 4,
+      tokenBudget: 16_000,
     });
   });
 
@@ -20,6 +23,9 @@ describe("loadAgentConfig", () => {
         AGENT_THINK: "omit",
         AGENT_TURN_TIMEOUT_MS: "45000",
         AGENT_NUM_CTX: "16384",
+        AGENT_DEADLINE_MS: "120000",
+        AGENT_MAX_STEPS: "6",
+        AGENT_TOKEN_BUDGET: "30000",
       }),
     ).toEqual({
       ollamaUrl: "http://ollama.local:11434",
@@ -27,6 +33,9 @@ describe("loadAgentConfig", () => {
       think: "omit",
       turnTimeoutMs: 45_000,
       numCtx: 16_384,
+      deadlineMs: 120_000,
+      maxSteps: 6,
+      tokenBudget: 30_000,
     });
   });
 
@@ -37,6 +46,10 @@ describe("loadAgentConfig", () => {
     ["timeout below 1 s", { AGENT_TURN_TIMEOUT_MS: "500" }],
     ["non-integer timeout", { AGENT_TURN_TIMEOUT_MS: "1.5e3x" }],
     ["tiny context", { AGENT_NUM_CTX: "1024" }],
+    ["zero steps", { AGENT_MAX_STEPS: "0" }],
+    ["too many steps", { AGENT_MAX_STEPS: "11" }],
+    ["tiny token budget", { AGENT_TOKEN_BUDGET: "100" }],
+    ["deadline above 10 min", { AGENT_DEADLINE_MS: "700000" }],
   ])("fails fast on %s", (_name, env) => {
     expect(() => loadAgentConfig(env)).toThrow(/^Invalid agent configuration/);
   });

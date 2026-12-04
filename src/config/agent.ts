@@ -11,9 +11,13 @@ import { httpUrl } from "./rag.ts";
 //                            (model default; needed for models without a thinking mode)
 //   AGENT_TURN_TIMEOUT_MS    one model call, default 30000 (spike: warm max 12 s, cold 14.4 s)
 //   AGENT_NUM_CTX            context window sent as options.num_ctx, default 8192
+//   AGENT_DEADLINE_MS        whole run (all model calls + tools), default 90000
+//   AGENT_MAX_STEPS          model calls per run, default 4 (the last one is offered no tools)
+//   AGENT_TOKEN_BUDGET       prompt + output tokens per run as Ollama reports them, default 16000
 //
-// LAB: timeout and num_ctx are hypotheses from the P8.0 first-turn numbers only; the second
-// turn (tool results in the prompt) is not measured yet (P8.3).
+// LAB: timeout, num_ctx, deadline, steps and token budget are hypotheses from the P8.0
+// first-turn numbers only (prompt ≤ 506, output ≤ 328 tokens); later turns with tool results
+// in the prompt are measured with scripts/agent-ask.ts (P8.3).
 
 export const AGENT_THINK_MODES = ["on", "off", "omit"] as const;
 export type AgentThinkMode = (typeof AGENT_THINK_MODES)[number];
@@ -24,6 +28,9 @@ const AgentEnvSchema = z.object({
   AGENT_THINK: z.enum(AGENT_THINK_MODES).default("on"),
   AGENT_TURN_TIMEOUT_MS: z.coerce.number().int().min(1_000).max(600_000).default(30_000),
   AGENT_NUM_CTX: z.coerce.number().int().min(2_048).max(131_072).default(8_192),
+  AGENT_DEADLINE_MS: z.coerce.number().int().min(1_000).max(600_000).default(90_000),
+  AGENT_MAX_STEPS: z.coerce.number().int().min(1).max(10).default(4),
+  AGENT_TOKEN_BUDGET: z.coerce.number().int().min(1_000).max(200_000).default(16_000),
 });
 
 export interface AgentConfig {
@@ -32,6 +39,9 @@ export interface AgentConfig {
   readonly think: AgentThinkMode;
   readonly turnTimeoutMs: number;
   readonly numCtx: number;
+  readonly deadlineMs: number;
+  readonly maxSteps: number;
+  readonly tokenBudget: number;
 }
 
 export function loadAgentConfig(source: NodeJS.ProcessEnv): AgentConfig {
@@ -52,5 +62,8 @@ export function loadAgentConfig(source: NodeJS.ProcessEnv): AgentConfig {
     think: env.AGENT_THINK,
     turnTimeoutMs: env.AGENT_TURN_TIMEOUT_MS,
     numCtx: env.AGENT_NUM_CTX,
+    deadlineMs: env.AGENT_DEADLINE_MS,
+    maxSteps: env.AGENT_MAX_STEPS,
+    tokenBudget: env.AGENT_TOKEN_BUDGET,
   });
 }
