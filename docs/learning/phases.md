@@ -349,25 +349,7 @@ Constraint: thresholds (`minScore`) chosen on `nomic` don't transfer to Gemini v
 
 ---
 
-### Phase 8 — AI agents, tool calling, MCP and evaluation
-
-**Why.** Agents add a loop (model decides → tool runs → model continues), which multiplies latency, cost and failure modes. The goal is to learn to make that loop **bounded, observable and testable**.
-
-**Prerequisites.** P7 (P6 strongly recommended).
-
-**Scope.**
-
-- Gemini function calling with typed tools: `searchKnowledgeBase` (wraps `KnowledgeBaseSearchService`, designed for this), `listMovies` (read-only). Any mutating tool requires an idempotency key and explicit confirmation.
-- Bounded loop: max steps, total deadline, token budget, tool timeouts; tool errors returned to the model as structured results.
-- MCP server exposing the same tools to external clients (SDK dependency → approval).
-- Evaluation: task-success set, tool-selection accuracy, argument correctness, trajectory length; regression runs with recorded fixtures (no network) + periodic live runs.
-- Observability: one span per step/tool call (GenAI semantic conventions), cost/latency metrics, no prompt bodies in logs.
-
-**Exercises.** Inject a malicious instruction into a retrieved document → verify the agent doesn't follow it; tool timeout mid-loop; compare models/params on the eval set.
-
-**Expected outcomes.** An agent whose behavior is measured, not anecdotal.
-
-**Verification.** Offline eval suite in CI (fixtures), live eval on demand, tracing of full trajectories.
+### Phase 8 — AI agents, tool calling, MCP and evaluation (**current phase** since 2026-12-03: plan and status in `docs/learning/current-phase.md`)
 
 ---
 
