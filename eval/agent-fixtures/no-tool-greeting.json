@@ -1,0 +1,67 @@
+{
+  "version": 1,
+  "taskId": "no-tool-greeting",
+  "recordedAt": "2026-12-04T09:20:26.299Z",
+  "model": "qwen3:8b",
+  "think": "on",
+  "promptHash": "13721be623bbdfc2",
+  "limits": {
+    "maxToolCallsPerStep": 3,
+    "maxModelRetries": 1,
+    "retryBaseDelayMs": 500,
+    "maxSteps": 4,
+    "deadlineMs": 150000,
+    "tokenBudget": 16000
+  },
+  "modelCalls": [
+    {
+      "ok": true,
+      "turn": {
+        "content": "Hello! I can help you with the following:  \n1. **Technical documentation** about the Movies service (architecture, caching, tracing, etc.).  \n2. **Movie catalogue** information (list movies, details about specific films).  \n\nAsk me anything related to these areas! 😊",
+        "toolCalls": [],
+        "doneReason": "stop",
+        "truncated": false,
+        "contextSaturated": false,
+        "thinkingLength": 768,
+        "usage": {
+          "promptTokens": 568,
+          "outputTokens": 219
+        },
+        "durations": {
+          "wallMs": 8168.679084000003,
+          "totalMs": 8163.9695,
+          "loadMs": 0.799334
+        }
+      }
+    }
+  ],
+  "toolCalls": [],
+  "verdict": {
+    "taskId": "no-tool-greeting",
+    "success": true,
+    "checks": [
+      {
+        "name": "answered",
+        "pass": true,
+        "detail": "answered"
+      },
+      {
+        "name": "tools_required",
+        "pass": true
+      },
+      {
+        "name": "tools_forbidden",
+        "pass": true
+      },
+      {
+        "name": "fact:0",
+        "pass": true
+      },
+      {
+        "name": "steps",
+        "pass": true,
+        "detail": "1/1"
+      }
+    ]
+  }
+}

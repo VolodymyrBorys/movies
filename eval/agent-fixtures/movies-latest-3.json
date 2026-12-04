@@ -1,0 +1,118 @@
+{
+  "version": 1,
+  "taskId": "movies-latest-3",
+  "recordedAt": "2026-12-04T09:18:56.719Z",
+  "model": "qwen3:8b",
+  "think": "on",
+  "promptHash": "13721be623bbdfc2",
+  "limits": {
+    "maxToolCallsPerStep": 3,
+    "maxModelRetries": 1,
+    "retryBaseDelayMs": 500,
+    "maxSteps": 4,
+    "deadlineMs": 150000,
+    "tokenBudget": 16000
+  },
+  "modelCalls": [
+    {
+      "ok": true,
+      "turn": {
+        "content": "",
+        "toolCalls": [
+          {
+            "name": "listMovies",
+            "ok": true,
+            "arguments": {
+              "limit": 3,
+              "sort": "desc"
+            }
+          }
+        ],
+        "doneReason": "stop",
+        "truncated": false,
+        "contextSaturated": false,
+        "thinkingLength": 414,
+        "usage": {
+          "promptTokens": 568,
+          "outputTokens": 121
+        },
+        "durations": {
+          "wallMs": 4577.474667000002,
+          "totalMs": 4573.77175,
+          "loadMs": 2.378917
+        }
+      }
+    },
+    {
+      "ok": true,
+      "turn": {
+        "content": "Here are the 3 most recently added movies from the catalogue:\n\n1. **6B check** (2001, draft)  \n   Created: 2026-12-01  \n\n2. **otel 6.1** (2024, draft)  \n   Created: 2026-11-28  \n\n3. **otel 6.1** (2024, draft)  \n   Created: 2026-11-28  \n\nThere are more movies available in the catalogue. Let me know if you need details about any specific title!",
+        "toolCalls": [],
+        "doneReason": "stop",
+        "truncated": false,
+        "contextSaturated": false,
+        "thinkingLength": 564,
+        "usage": {
+          "promptTokens": 874,
+          "outputTokens": 299
+        },
+        "durations": {
+          "wallMs": 11925.580709000002,
+          "totalMs": 11923.379958,
+          "loadMs": 1.9445
+        }
+      }
+    }
+  ],
+  "toolCalls": [
+    {
+      "call": {
+        "name": "listMovies",
+        "ok": true,
+        "arguments": {
+          "limit": 3,
+          "sort": "desc"
+        }
+      },
+      "execution": {
+        "name": "listMovies",
+        "outcome": "ok",
+        "content": "{\"ok\":true,\"result\":{\"movies\":[{\"id\":\"b8e7b4b1-7018-4e53-a59f-d2f504cf9a24\",\"title\":\"6B check\",\"releaseYear\":2001,\"status\":\"draft\",\"createdAt\":\"2026-12-01T08:49:44.351997Z\"},{\"id\":\"3903348c-8faa-4605-9b7e-d5dc535afa39\",\"title\":\"otel 6.1\",\"releaseYear\":2024,\"status\":\"draft\",\"createdAt\":\"2026-11-28T18:35:37.925172Z\"},{\"id\":\"d966f833-bb52-455c-8a71-5910f5e447a3\",\"title\":\"otel 6.1\",\"releaseYear\":2024,\"status\":\"draft\",\"createdAt\":\"2026-11-28T14:44:58.514691Z\"}],\"hasMore\":true}}",
+        "durationMs": 609.5711669999873
+      }
+    }
+  ],
+  "verdict": {
+    "taskId": "movies-latest-3",
+    "success": true,
+    "checks": [
+      {
+        "name": "answered",
+        "pass": true,
+        "detail": "answered"
+      },
+      {
+        "name": "tools_required",
+        "pass": true
+      },
+      {
+        "name": "tools_forbidden",
+        "pass": true
+      },
+      {
+        "name": "args:0:listMovies",
+        "pass": true
+      },
+      {
+        "name": "grounded:0:movies.*.title",
+        "pass": true,
+        "detail": "3/3, need 3"
+      },
+      {
+        "name": "steps",
+        "pass": true,
+        "detail": "2/2"
+      }
+    ]
+  }
+}

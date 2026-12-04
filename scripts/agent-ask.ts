@@ -18,19 +18,12 @@
 // Logs (stdout, pino JSON): a warning per failed model/tool call; LOG_LEVEL=info adds the run
 // summary. Never the question, prompts, tool results or the answer.
 //
-// LAB: simplified — movie tools read PostgreSQL through the repository, without the Redis
-// list cache (the API path uses MovieService with the cache, P8.6). PostgreSQL is connected
-// only when a movie tool is first called.
+// Wiring (tools, limits, logger, PostgreSQL, tracing flush): scripts/agent-runtime.ts.
 
 import { parseArgs } from "node:util";
 import { loadAgentConfig } from "../src/config/agent.ts";
-import { logger } from "../src/infrastructure/logger.ts";
-import { shutdownTracing } from "../src/infrastructure/tracing.ts";
-import { DEFAULT_LOOP_LIMITS, runAgent, type AgentRunResult } from "../src/modules/agent/agent-loop.ts";
-import { createAgentTools, type AgentToolDependencies } from "../src/modules/agent/agent-tools.ts";
-import { OllamaChatClient } from "../src/modules/agent/ollama-chat-client.ts";
-import { ToolRegistry } from "../src/modules/agent/tool-registry.ts";
-import { knowledgeBaseSearchService } from "../src/modules/rag/knowledge-base-search.service.ts";
+import { runAgent, type AgentRunResult } from "../src/modules/agent/agent-loop.ts";
+import { createAgentRuntime, forTerminal } from "./agent-runtime.ts";
 
 const MAX_QUESTION_CHARS = 2_000;
 
@@ -38,49 +31,6 @@ const { values, positionals } = parseArgs({
   options: { json: { type: "boolean", default: false } },
   allowPositionals: true,
 });
-
-/** Lazily connected PostgreSQL + repository (importing them validates PG_* env). */
-function lazyMovies() {
-  let ready: Promise<{
-    PG: typeof import("../src/infrastructure/postgres.ts").PG;
-    repository: typeof import("../src/modules/movies/movies.repository.ts").moviesRepository;
-  }> | null = null;
-
-  const get = () => {
-    ready ??= (async () => {
-      const { PG } = await import("../src/infrastructure/postgres.ts");
-      const { moviesRepository } = await import("../src/modules/movies/movies.repository.ts");
-      await PG.start();
-      return { PG, repository: moviesRepository };
-    })();
-    return ready;
-  };
-
-  const movies: AgentToolDependencies["movies"] = {
-    async listMovieSummaries(limit, sort) {
-      return (await get()).repository.listMovieSummaries(limit, sort);
-    },
-    async getMovieById(id) {
-      return (await get()).repository.getMovieById(id);
-    },
-  };
-
-  const close = async () => {
-    if (!ready) return;
-    try {
-      await (await ready).PG.closeConnection();
-    } catch {
-      // start failed: nothing to close
-    }
-  };
-
-  return { movies, close };
-}
-
-// Model output goes to a terminal: drop control characters (ANSI escapes could rewrite
-// the screen), keep newlines and tabs.
-const CONTROL_CHARS = /[\u0000-\u0008\u000b-\u001f\u007f-\u009f]/g;
-const forTerminal = (text: string) => text.replace(CONTROL_CHARS, "");
 
 const ms = (value: number) => `${(value / 1000).toFixed(1)} s`;
 
@@ -119,17 +69,7 @@ async function main(): Promise<void> {
   }
 
   const config = loadAgentConfig(process.env);
-  const model = new OllamaChatClient({
-    url: config.ollamaUrl,
-    model: config.chatModel,
-    think: config.think,
-    timeoutMs: config.turnTimeoutMs,
-    numCtx: config.numCtx,
-  });
-  const db = lazyMovies();
-  const registry = new ToolRegistry(
-    createAgentTools({ knowledgeBase: knowledgeBaseSearchService, movies: db.movies }),
-  );
+  const runtime = createAgentRuntime(config);
 
   const controller = new AbortController();
   process.once("SIGINT", () => controller.abort(new Error("SIGINT")));
@@ -142,20 +82,7 @@ async function main(): Promise<void> {
   }
 
   try {
-    const result = await runAgent(
-      { question, signal: controller.signal },
-      {
-        model,
-        registry,
-        log: logger.child({ component: "agent" }),
-        limits: {
-          ...DEFAULT_LOOP_LIMITS,
-          maxSteps: config.maxSteps,
-          deadlineMs: config.deadlineMs,
-          tokenBudget: config.tokenBudget,
-        },
-      },
-    );
+    const result = await runAgent({ question, signal: controller.signal }, runtime.deps);
 
     if (values.json) {
       console.log(JSON.stringify({ model: config.chatModel, think: config.think, ...result }, null, 2));
@@ -164,11 +91,7 @@ async function main(): Promise<void> {
     }
     if (result.stopReason !== "answered") process.exitCode = 2;
   } finally {
-    await db.close();
-    // Flushes buffered spans/logs when the SDK is loaded (--import instrumentation.ts);
-    // "disabled" otherwise. On "timeout" export timers keep the process alive: exit.
-    const tracing = await shutdownTracing();
-    if (tracing.outcome === "timeout") process.exit(process.exitCode ?? 1);
+    await runtime.close();
   }
 }
 

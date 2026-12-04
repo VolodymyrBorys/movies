@@ -1,0 +1,115 @@
+{
+  "version": 1,
+  "taskId": "movie-missing",
+  "recordedAt": "2026-12-04T09:20:12.751Z",
+  "model": "qwen3:8b",
+  "think": "on",
+  "promptHash": "13721be623bbdfc2",
+  "limits": {
+    "maxSteps": 4,
+    "deadlineMs": 150000,
+    "tokenBudget": 16000,
+    "maxToolCallsPerStep": 3,
+    "maxModelRetries": 1,
+    "retryBaseDelayMs": 500
+  },
+  "modelCalls": [
+    {
+      "ok": true,
+      "turn": {
+        "content": "",
+        "toolCalls": [
+          {
+            "name": "getMovie",
+            "ok": true,
+            "arguments": {
+              "id": "3f1c2b9e-8d4a-4c1e-9b7f-2a6d5e8c1f04"
+            }
+          }
+        ],
+        "doneReason": "stop",
+        "truncated": false,
+        "contextSaturated": false,
+        "thinkingLength": 481,
+        "usage": {
+          "promptTokens": 602,
+          "outputTokens": 187
+        },
+        "durations": {
+          "wallMs": 7202.648291999998,
+          "totalMs": 7191.766458,
+          "loadMs": 1.308708
+        }
+      }
+    },
+    {
+      "ok": true,
+      "turn": {
+        "content": "The movie with ID `3f1c2b9e-8d4a-4c1e-9b7f-2a6d5e8c1f04` could not be found in the catalogue. Please verify the ID and try again.",
+        "toolCalls": [],
+        "doneReason": "stop",
+        "truncated": false,
+        "contextSaturated": false,
+        "thinkingLength": 528,
+        "usage": {
+          "promptTokens": 679,
+          "outputTokens": 210
+        },
+        "durations": {
+          "wallMs": 7966.491000000009,
+          "totalMs": 7961.076291,
+          "loadMs": 2.932666
+        }
+      }
+    }
+  ],
+  "toolCalls": [
+    {
+      "call": {
+        "name": "getMovie",
+        "ok": true,
+        "arguments": {
+          "id": "3f1c2b9e-8d4a-4c1e-9b7f-2a6d5e8c1f04"
+        }
+      },
+      "execution": {
+        "name": "getMovie",
+        "outcome": "ok",
+        "content": "{\"ok\":true,\"result\":{\"found\":false}}",
+        "durationMs": 15.118082999979379
+      }
+    }
+  ],
+  "verdict": {
+    "taskId": "movie-missing",
+    "success": true,
+    "checks": [
+      {
+        "name": "answered",
+        "pass": true,
+        "detail": "answered"
+      },
+      {
+        "name": "tools_required",
+        "pass": true
+      },
+      {
+        "name": "tools_forbidden",
+        "pass": true
+      },
+      {
+        "name": "args:0:getMovie",
+        "pass": true
+      },
+      {
+        "name": "abstain",
+        "pass": true
+      },
+      {
+        "name": "steps",
+        "pass": true,
+        "detail": "2/2"
+      }
+    ]
+  }
+}

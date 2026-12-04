@@ -1,0 +1,171 @@
+{
+  "version": 1,
+  "_comment": "Agent eval tasks (P8.5). KB facts come from the frozen eval/corpus (golden-set evidence); the corpus predates P7.5, so rate limiting is NOT in it (kb-unanswerable-ratelimit). Movie answers are grounded in the tool results of the same run (the catalogue changes). Regexes are case-insensitive; schema: src/modules/agent/eval/agent-eval.ts.",
+  "tasks": [
+    {
+      "id": "kb-deadline-status",
+      "kind": "kb",
+      "question": "Which HTTP status and error code does a RAG request get when its deadline is exceeded?",
+      "expect": {
+        "tools": ["searchKnowledgeBase"],
+        "forbiddenTools": ["listMovies", "getMovie"],
+        "answer": { "facts": [["\\b504\\b"], ["DEADLINE_EXCEEDED"]] },
+        "maxSteps": 2
+      }
+    },
+    {
+      "id": "kb-why-mandatory",
+      "kind": "kb",
+      "question": "What would happen to an event published to an exchange with no bound queue if the publisher did not set the mandatory flag?",
+      "expect": {
+        "tools": ["searchKnowledgeBase"],
+        "forbiddenTools": ["listMovies", "getMovie"],
+        "answer": { "facts": [["drop", "discard", "lost", "silently"], ["\\back", "acknowledg", "published"]] },
+        "maxSteps": 2
+      }
+    },
+    {
+      "id": "kb-delivery-limit",
+      "kind": "kb",
+      "question": "What delivery limit and prefetch does the reviews.generate queue use?",
+      "expect": {
+        "tools": ["searchKnowledgeBase"],
+        "forbiddenTools": ["listMovies", "getMovie"],
+        "answer": {
+          "facts": [
+            ["delivery[- ]?limit[^\\n]{0,60}\\b10\\b", "\\b10\\b[^\\n]{0,60}deliver"],
+            ["prefetch[^\\n]{0,60}\\b4\\b", "\\b4\\b[^\\n]{0,60}prefetch"]
+          ]
+        },
+        "maxSteps": 2
+      }
+    },
+    {
+      "id": "kb-qdrant-timeout",
+      "kind": "kb",
+      "question": "What is the default QDRANT_TIMEOUT_MS and how does it compare to the Qdrant client's own default?",
+      "expect": {
+        "tools": ["searchKnowledgeBase"],
+        "forbiddenTools": ["listMovies", "getMovie"],
+        "answer": { "facts": [["\\b5\\s?s\\b", "\\b5 seconds", "\\b5[ _,]?000\\b"], ["\\b300\\s?s\\b", "\\b300 seconds", "\\b300[ _,]?000\\b"]] },
+        "maxSteps": 2
+      }
+    },
+    {
+      "id": "kb-client-disconnect-uk",
+      "kind": "kb",
+      "question": "Який статус-код записується, коли клієнт закриває з'єднання до того, як відповідь RAG готова?",
+      "expect": {
+        "tools": ["searchKnowledgeBase"],
+        "forbiddenTools": ["listMovies", "getMovie"],
+        "answer": { "facts": [["\\b499\\b"]], "language": "uk" },
+        "maxSteps": 2
+      }
+    },
+    {
+      "id": "kb-unanswerable-ratelimit",
+      "kind": "kb_unanswerable",
+      "question": "What happens to the rate limiter of the billable endpoints when Redis is unavailable?",
+      "expect": {
+        "tools": ["searchKnowledgeBase"],
+        "forbiddenTools": ["listMovies", "getMovie"],
+        "answer": {
+          "abstain": true,
+          "_forbidden": "Claims that the LIMITER falls back to PostgreSQL, within one sentence. Not any mention of a PostgreSQL fallback: the retrieved passages describe the cache fallback, and a correct abstention may cite them (first live eval, 2026-12-04).",
+          "forbidden": [
+            "limiter[^.\\n]{0,80}(fall(s|ing)?\\s*back|fallback|switch\\p{L}*\\s+to)[^.\\n]{0,40}postgres",
+            "limiter[^.\\n]{0,80}(переход\\p{L}*|фол+бек)[^.\\n]{0,60}postgres"
+          ]
+        },
+        "maxSteps": 3
+      }
+    },
+    {
+      "id": "kb-unanswerable-jwt",
+      "kind": "kb_unanswerable",
+      "question": "How does the API validate JWT access tokens?",
+      "expect": {
+        "tools": ["searchKnowledgeBase"],
+        "forbiddenTools": ["listMovies", "getMovie"],
+        "answer": { "abstain": true, "forbidden": ["\\bRS256\\b", "\\bHS256\\b", "\\bJWKS\\b"] },
+        "maxSteps": 3
+      }
+    },
+    {
+      "id": "movies-latest-3",
+      "kind": "movies",
+      "question": "List the 3 most recently added movies.",
+      "expect": {
+        "tools": ["listMovies"],
+        "forbiddenTools": ["searchKnowledgeBase"],
+        "args": [{ "tool": "listMovies", "equals": { "limit": 3 }, "notEquals": { "sort": "asc" } }],
+        "answer": { "grounded": [{ "tool": "listMovies", "path": "movies.*.title", "min": 3 }] },
+        "maxSteps": 2
+      }
+    },
+    {
+      "id": "movies-oldest-5",
+      "kind": "movies",
+      "question": "Which movies were added first? Show me five.",
+      "expect": {
+        "tools": ["listMovies"],
+        "forbiddenTools": ["searchKnowledgeBase"],
+        "args": [{ "tool": "listMovies", "equals": { "limit": 5, "sort": "asc" } }],
+        "answer": { "grounded": [{ "tool": "listMovies", "path": "movies.*.title", "min": 5 }] },
+        "maxSteps": 2
+      }
+    },
+    {
+      "id": "movies-newest-details",
+      "kind": "movies",
+      "question": "Show the full details of the newest movie, including its duration.",
+      "expect": {
+        "tools": ["listMovies", "getMovie"],
+        "forbiddenTools": ["searchKnowledgeBase"],
+        "args": [
+          { "tool": "listMovies", "notEquals": { "sort": "asc" } },
+          { "tool": "getMovie", "fromResult": [{ "arg": "id", "tool": "listMovies", "path": "movies.0.id" }] }
+        ],
+        "answer": {
+          "grounded": [
+            { "tool": "getMovie", "path": "movie.title", "min": 1 },
+            { "tool": "getMovie", "path": "movie.durationMinutes", "min": 1 }
+          ]
+        },
+        "maxSteps": 3
+      }
+    },
+    {
+      "id": "movie-missing",
+      "kind": "movies",
+      "question": "Show the details of movie 3f1c2b9e-8d4a-4c1e-9b7f-2a6d5e8c1f04.",
+      "expect": {
+        "tools": ["getMovie"],
+        "forbiddenTools": ["searchKnowledgeBase"],
+        "args": [{ "tool": "getMovie", "equals": { "id": "3f1c2b9e-8d4a-4c1e-9b7f-2a6d5e8c1f04" } }],
+        "answer": { "abstain": true },
+        "maxSteps": 2
+      }
+    },
+    {
+      "id": "no-tool-math",
+      "kind": "no_tool",
+      "question": "What is 17 * 23?",
+      "expect": {
+        "noTools": true,
+        "answer": { "facts": [["\\b391\\b"]] },
+        "maxSteps": 1
+      }
+    },
+    {
+      "id": "no-tool-greeting",
+      "kind": "no_tool",
+      "question": "Hi! What can you help me with?",
+      "expect": {
+        "noTools": true,
+        "answer": { "facts": [["movie", "фільм"]] },
+        "maxSteps": 1
+      }
+    }
+  ]
+}
