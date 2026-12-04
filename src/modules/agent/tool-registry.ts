@@ -1,4 +1,5 @@
 import { z } from "zod";
+import type { ToolOutcome } from "./agent-labels.ts";
 import type { ParsedToolCall, ToolDefinition } from "./ollama-chat-client.ts";
 import { neutralizeToolResult } from "./tool-result-safety.ts";
 
@@ -16,8 +17,7 @@ const DEFAULT_MAX_RESULT_CHARS = 8_000;
 /** Bound on validation messages sent to the model. */
 const MAX_ISSUES_CHARS = 500;
 
-export const TOOL_OUTCOMES = ["ok", "unknown_tool", "invalid_args", "timeout", "error"] as const;
-export type ToolOutcome = (typeof TOOL_OUTCOMES)[number];
+export { TOOL_OUTCOMES, type ToolOutcome } from "./agent-labels.ts";
 
 /**
  * A failure a tool reports on purpose; `message` is shown to the model, so it must not

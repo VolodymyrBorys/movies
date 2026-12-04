@@ -1,5 +1,18 @@
 import { setTimeout as sleep } from "node:timers/promises";
+import type { Logger } from "pino";
 import { AgentModelError, type AgentModelErrorKind } from "./agent.errors.ts";
+import {
+  agentToolLabel,
+  type AgentStopReason,
+  type AgentToolCallOutcome,
+} from "./agent-labels.ts";
+import {
+  recordSkippedToolCall,
+  withChatSpan,
+  withInvokeAgentSpan,
+  withToolSpan,
+  type AbortKind,
+} from "./agent-telemetry.ts";
 import type {
   ChatMessage,
   ChatResult,
@@ -7,7 +20,7 @@ import type {
   ParsedToolCall,
   ToolCallRequest,
 } from "./ollama-chat-client.ts";
-import type { ToolOutcome, ToolRegistry } from "./tool-registry.ts";
+import type { ToolRegistry } from "./tool-registry.ts";
 
 // The bounded agent loop (P8.3): model decides → tools run → model continues, until it
 // answers or a limit stops it. Every limit has its own stop reason, so a run that didn't
@@ -24,19 +37,14 @@ import type { ToolOutcome, ToolRegistry } from "./tool-registry.ts";
 //                      cut or the prompt may have lost its start, so it is not trusted
 //
 // Tool problems are NOT stop reasons: the registry turns them into results for the model,
-// which may correct itself on the next step. The loop never logs (prompts and tool results
-// hold user data); the result carries counts and outcomes only, plus the answer.
+// which may correct itself on the next step.
+//
+// Observability (P8.4, agent-telemetry.ts): spans invoke_agent → chat / execute_tool and
+// agent_* metrics. Logs (optional `log`): one summary per run, one warning per failed model
+// call or failed/timed-out tool call — ids, counts, outcomes and errors only, never the
+// question, prompts, tool results or the answer.
 
-export const AGENT_STOP_REASONS = [
-  "answered",
-  "max_steps",
-  "budget",
-  "deadline",
-  "cancelled",
-  "model_error",
-  "context_exhausted",
-] as const;
-export type AgentStopReason = (typeof AGENT_STOP_REASONS)[number];
+export { AGENT_STOP_REASONS, type AgentStopReason } from "./agent-labels.ts";
 
 export const SYSTEM_PROMPT = [
   "You are an assistant for the Movies service.",
@@ -64,23 +72,25 @@ export interface AgentLimits {
 export const DEFAULT_LOOP_LIMITS = {
   // P8.0: 0 multiple calls in 35 turns; a cap keeps one turn from fanning out.
   maxToolCallsPerStep: 3,
-  // One retry: a turn costs 5–12 s, a timed-out turn 30 s, the run has 90 s.
+  // One retry: a warm turn costs 6–22 s, a timed-out turn 45 s, the run has 150 s.
   maxModelRetries: 1,
   retryBaseDelayMs: 500,
 } as const;
 
 export interface AgentDependencies {
-  model: Pick<OllamaChatClient, "chat">;
+  model: Pick<OllamaChatClient, "chat" | "model">;
   registry: Pick<ToolRegistry, "definitions" | "execute">;
   limits: AgentLimits;
+  /** Injected (not imported): the project logger needs PG_* env at import time. */
+  log?: Pick<Logger, "info" | "warn">;
   /** Injection point for tests (jitter). */
   random?: () => number;
 }
 
 export interface AgentToolCallRecord {
-  /** Model output, bounded; not a safe metric label (P8.4 maps unknown names). */
+  /** Model output, bounded; not a safe metric label (metrics/spans use agentToolLabel). */
   name: string;
-  outcome: ToolOutcome | "skipped";
+  outcome: AgentToolCallOutcome;
   durationMs: number;
 }
 
@@ -125,7 +135,30 @@ const MAX_RECORDED_NAME = 64;
 class RunAborted extends Error {}
 
 export async function runAgent(input: AgentRunInput, deps: AgentDependencies): Promise<AgentRunResult> {
+  return withInvokeAgentSpan(deps.model.model, async () => {
+    const result = await runLoop(input, deps);
+    // Inside the span, so the line carries its trace_id (logger mixin, P6.3).
+    deps.log?.info(
+      {
+        stopReason: result.stopReason,
+        steps: result.steps.length,
+        durationMs: Math.round(result.durationMs),
+        promptTokens: result.usage.promptTokens,
+        outputTokens: result.usage.outputTokens,
+        toolCalls: result.steps.flatMap((s) =>
+          s.toolCalls.map((c) => `${agentToolLabel(c.name)}:${c.outcome}`),
+        ),
+        ...(result.error ? { modelError: result.error.kind } : {}),
+      },
+      "Agent run finished",
+    );
+    return result;
+  });
+}
+
+async function runLoop(input: AgentRunInput, deps: AgentDependencies): Promise<AgentRunResult> {
   const { limits } = deps;
+  const model = deps.model.model;
   const random = deps.random ?? Math.random;
   const started = performance.now();
   const caller = input.signal;
@@ -157,7 +190,7 @@ export async function runAgent(input: AgentRunInput, deps: AgentDependencies): P
   const deadline = AbortSignal.timeout(limits.deadlineMs);
   const signal = caller ? AbortSignal.any([caller, deadline]) : deadline;
   // The caller wins a tie: a disconnect is not a deadline problem.
-  const abortReason = (): AgentStopReason => (caller?.aborted ? "cancelled" : "deadline");
+  const abortReason = (): AbortKind => (caller?.aborted ? "cancelled" : "deadline");
 
   const messages: ChatMessage[] = [
     { role: "system", content: SYSTEM_PROMPT },
@@ -180,14 +213,18 @@ export async function runAgent(input: AgentRunInput, deps: AgentDependencies): P
     try {
       for (;;) {
         try {
-          turn = await deps.model.chat({
-            messages,
-            ...(toolsOffered ? { tools } : {}),
-            signal,
-          });
+          turn = await withChatSpan(model, step, signal, abortReason, () =>
+            deps.model.chat({ messages, ...(toolsOffered ? { tools } : {}), signal }),
+          );
           break;
         } catch (error: unknown) {
           if (signal.aborted) throw new RunAborted();
+          if (error instanceof AgentModelError) {
+            deps.log?.warn(
+              { step, kind: error.kind, retryable: error.retryable, err: error },
+              "Agent model call failed",
+            );
+          }
           if (!(error instanceof AgentModelError) || !error.retryable || retriesLeft === 0) {
             throw error;
           }
@@ -237,7 +274,9 @@ export async function runAgent(input: AgentRunInput, deps: AgentDependencies): P
 
     for (const [index, call] of turn.toolCalls.entries()) {
       const name = call.name.slice(0, MAX_RECORDED_NAME);
+      const label = agentToolLabel(call.name);
       if (index >= limits.maxToolCallsPerStep) {
+        recordSkippedToolCall(label);
         record.toolCalls.push({ name, outcome: "skipped", durationMs: 0 });
         messages.push({
           role: "tool",
@@ -257,10 +296,18 @@ export async function runAgent(input: AgentRunInput, deps: AgentDependencies): P
       // Sequential on purpose: KB searches embed on the same local Ollama as the chat model.
       let execution;
       try {
-        execution = await deps.registry.execute(call, signal);
+        execution = await withToolSpan(label, signal, abortReason, () =>
+          deps.registry.execute(call, signal),
+        );
       } catch (error: unknown) {
         if (signal.aborted) return finish(abortReason());
         throw error;
+      }
+      if (execution.outcome === "error" || execution.outcome === "timeout") {
+        deps.log?.warn(
+          { step, tool: label, outcome: execution.outcome, err: execution.error },
+          "Agent tool call failed",
+        );
       }
       record.toolCalls.push({ name, outcome: execution.outcome, durationMs: execution.durationMs });
       messages.push({ role: "tool", toolName: call.name, content: execution.content });

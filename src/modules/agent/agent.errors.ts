@@ -4,11 +4,12 @@
 // signal aborts, the client rethrows what fetch threw and the caller decides by
 // `signal.reason` (deadline vs client disconnect vs shutdown).
 
-export type AgentModelErrorKind =
-  | "http" // Ollama answered with a non-2xx status
-  | "timeout" // the per-turn timeout fired
-  | "unavailable" // connection refused / reset (Ollama not running)
-  | "invalid_response"; // 2xx with a body we can't use
+// Kinds (agent-labels.ts): http = non-2xx from Ollama; timeout = the per-turn timeout fired;
+// unavailable = connection refused / reset (Ollama not running); invalid_response = 2xx with a
+// body we can't use.
+import type { AgentModelErrorKind } from "./agent-labels.ts";
+
+export type { AgentModelErrorKind };
 
 /** The chat model call failed or returned something unusable. */
 export class AgentModelError extends Error {

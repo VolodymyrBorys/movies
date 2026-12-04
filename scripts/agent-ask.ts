@@ -10,12 +10,22 @@
 //   --json     print the whole run result as JSON (answer, steps, usage, stop reason)
 // Limits and model: AGENT_* / OLLAMA_* env (src/config/agent.ts). Ctrl+C cancels the run.
 //
+// Traces (P8.4): with the observability stack up, export the run to Tempo
+// (invoke_agent → chat / execute_tool → rag spans) and the logs to Elasticsearch:
+//   SERVICE_NAME=movies-cli LOG_LEVEL=warn OTEL_TRACES_EXPORTER=otlp OTEL_LOGS_EXPORTER=otlp \
+//     OTEL_EXPORTER_OTLP_PROTOCOL=http/protobuf OTEL_EXPORTER_OTLP_ENDPOINT=http://localhost:4318 \
+//     node --env-file-if-exists=.env --import ./src/instrumentation.ts scripts/agent-ask.ts "…"
+// Logs (stdout, pino JSON): a warning per failed model/tool call; LOG_LEVEL=info adds the run
+// summary. Never the question, prompts, tool results or the answer.
+//
 // LAB: simplified — movie tools read PostgreSQL through the repository, without the Redis
 // list cache (the API path uses MovieService with the cache, P8.6). PostgreSQL is connected
 // only when a movie tool is first called.
 
 import { parseArgs } from "node:util";
 import { loadAgentConfig } from "../src/config/agent.ts";
+import { logger } from "../src/infrastructure/logger.ts";
+import { shutdownTracing } from "../src/infrastructure/tracing.ts";
 import { DEFAULT_LOOP_LIMITS, runAgent, type AgentRunResult } from "../src/modules/agent/agent-loop.ts";
 import { createAgentTools, type AgentToolDependencies } from "../src/modules/agent/agent-tools.ts";
 import { OllamaChatClient } from "../src/modules/agent/ollama-chat-client.ts";
@@ -137,6 +147,7 @@ async function main(): Promise<void> {
       {
         model,
         registry,
+        log: logger.child({ component: "agent" }),
         limits: {
           ...DEFAULT_LOOP_LIMITS,
           maxSteps: config.maxSteps,
@@ -154,6 +165,10 @@ async function main(): Promise<void> {
     if (result.stopReason !== "answered") process.exitCode = 2;
   } finally {
     await db.close();
+    // Flushes buffered spans/logs when the SDK is loaded (--import instrumentation.ts);
+    // "disabled" otherwise. On "timeout" export timers keep the process alive: exit.
+    const tracing = await shutdownTracing();
+    if (tracing.outcome === "timeout") process.exit(process.exitCode ?? 1);
   }
 }
 

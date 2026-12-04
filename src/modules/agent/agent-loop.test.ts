@@ -34,6 +34,7 @@ function scriptedModel(script: Step[]) {
   return {
     requests,
     model: {
+      model: "qwen3:8b",
       async chat(request: ChatRequest): Promise<ChatResult> {
         // Snapshot: the loop keeps appending to the same messages array.
         requests.push({ ...request, messages: [...request.messages] });
