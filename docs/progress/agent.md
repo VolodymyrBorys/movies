@@ -1,6 +1,6 @@
 # Agent (P8) — progress
 
-_Last updated: 2026-12-04 (P8.0–P8.6 committed `dd1b3f0`…`cabc45e`; P8.7 MCP server uncommitted) · Code is the source of truth. Plan and owner decisions: `docs/learning/current-phase.md`._
+_Last updated: 2026-12-04 (P8 closed with open items; P8.0–P8.8 committed `dd1b3f0`…`fdc00ae`) · Code is the source of truth. Plan and owner decisions: `docs/learning/current-phase.md`._
 
 ## Status
 
