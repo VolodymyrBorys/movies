@@ -188,6 +188,8 @@ export function withToolSpan(
         const execution = await execute();
         agentToolCallsTotal.inc({ tool, outcome: execution.outcome });
         span.setAttribute("agent.tool.outcome", execution.outcome);
+        // Only when the registry retried (P8.8): a recovered call is ok but slower.
+        if (execution.attempts > 1) span.setAttribute("agent.tool.attempts", execution.attempts);
         if (SYSTEM_FAILURES.has(execution.outcome)) {
           span.setAttribute("error.type", execution.outcome);
           span.setStatus({ code: SpanStatusCode.ERROR });

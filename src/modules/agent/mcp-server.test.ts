@@ -5,7 +5,7 @@ import { z } from "zod";
 import { installTestTracing } from "../../test/otel-test-context.ts";
 import { createAgentTools, type AgentToolDependencies } from "./agent-tools.ts";
 import { createMcpServer } from "./mcp-server.ts";
-import { defineTool, ToolRegistry } from "./tool-registry.ts";
+import { defineTool, TOOL_FAILURE_NOTE, ToolRegistry } from "./tool-registry.ts";
 
 // Client ↔ server over the SDK's in-memory transport: the real JSON-RPC framing, request
 // handlers and cancellation, no process and no network. The tools are the real agent tools
@@ -159,7 +159,11 @@ describe("MCP server", () => {
 
     expect(result.isError).toBe(true);
     const body = payload(result);
-    expect(body).toEqual({ ok: false, error: { code: "internal_error", message: "Tool failed", retryable: false } });
+    expect(body).toEqual({
+      ok: false,
+      error: { code: "internal_error", message: "Tool failed", retryable: false },
+      note: TOOL_FAILURE_NOTE,
+    });
     expect(JSON.stringify(body)).not.toContain("10.0.0.5");
     expect(warnings).toEqual([{ tool: "listMovies", outcome: "error", err: failure }]);
   });
@@ -169,7 +173,7 @@ describe("MCP server", () => {
       name: "slow",
       description: "never finishes",
       schema: z.object({}),
-      timeoutMs: 20,
+      timeoutMs: 20, idempotent: false,
       execute: () => new Promise(() => {}),
     });
     const { client, warnings } = await connect(new ToolRegistry([slow]));

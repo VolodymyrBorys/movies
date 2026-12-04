@@ -474,7 +474,9 @@ export function replayRegistry(
         throw new ReplayDivergedError(`tool call #${index} differs from the recording`);
       }
       replayed.push(recorded);
-      return { ...recorded.execution };
+      // attempts isn't recorded (fixtures predate P8.8 retries): a retry stays inside one
+      // recorded execution, so the trajectory is the same either way.
+      return { ...recorded.execution, attempts: 1 };
     },
   };
 }

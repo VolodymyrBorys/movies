@@ -52,14 +52,19 @@ interface LogLine {
   message: string;
 }
 
-function setup(script: Step[], toolImpl?: () => Promise<unknown>) {
+function setup(
+  script: Step[],
+  toolImpl?: () => Promise<unknown>,
+  toolOptions: { idempotent?: boolean; timeoutMs?: number } = {},
+) {
   let calls = 0;
   const logs: LogLine[] = [];
   const lookup = defineTool({
     name: "searchKnowledgeBase",
     description: "kb",
     schema: z.object({ query: z.string() }),
-    timeoutMs: 1_000,
+    timeoutMs: toolOptions.timeoutMs ?? 1_000,
+    idempotent: toolOptions.idempotent ?? false,
     execute: toolImpl ?? (async () => ({ passages: [TOOL_RESULT] })),
   });
   const deps: AgentDependencies = {
@@ -71,7 +76,7 @@ function setup(script: Step[], toolImpl?: () => Promise<unknown>) {
         return step();
       },
     },
-    registry: new ToolRegistry([lookup]),
+    registry: new ToolRegistry([lookup], { retryDelayMs: 0 }),
     limits: {
       maxSteps: 4,
       deadlineMs: 5_000,
@@ -313,5 +318,41 @@ describe("agent logs", () => {
       toolCalls: ["searchKnowledgeBase:error"],
     });
     expect(JSON.stringify(logs.map((l) => ({ ...l.fields, err: undefined })))).not.toMatch(/SECRET-/);
+  });
+});
+
+describe("tool retry telemetry (P8.8)", () => {
+  it("a recovered call: one execute_tool span, ok, agent.tool.attempts 2, a warn log, metric ok", async () => {
+    let toolCalls = 0;
+    const before = await metricValue(agentToolCallsTotal, { tool: "searchKnowledgeBase", outcome: "ok" });
+    const { deps, logs } = setup(
+      [async () => turn({ toolCalls: [call("searchKnowledgeBase", { query: "q" })] }), async () => turn({ content: ANSWER })],
+      () => (++toolCalls === 1 ? new Promise(() => {}) : Promise.resolve({ passages: [TOOL_RESULT] })),
+      { idempotent: true, timeoutMs: 20 },
+    );
+
+    const result = await runAgent({ question: QUESTION }, deps);
+
+    expect(result.stopReason).toBe("answered");
+    const tools = byName(tracing.spans(), "execute_tool searchKnowledgeBase");
+    expect(tools).toHaveLength(1);
+    expect(tools[0]?.attributes).toMatchObject({ "agent.tool.outcome": "ok", "agent.tool.attempts": 2 });
+    expect(tools[0]?.status.code).toBe(SpanStatusCode.UNSET);
+    expect(await metricValue(agentToolCallsTotal, { tool: "searchKnowledgeBase", outcome: "ok" })).toBe(before + 1);
+    expect(logs.filter((l) => l.level === "warn")).toEqual([
+      { level: "warn", fields: { step: 1, tool: "searchKnowledgeBase", attempts: 2 }, message: "Agent tool call recovered after a retry" },
+    ]);
+  });
+
+  it("a call without a retry has no attempts attribute", async () => {
+    const { deps } = setup([
+      async () => turn({ toolCalls: [call("searchKnowledgeBase", { query: "q" })] }),
+      async () => turn({ content: ANSWER }),
+    ]);
+
+    await runAgent({ question: QUESTION }, deps);
+
+    const [tool] = byName(tracing.spans(), "execute_tool searchKnowledgeBase");
+    expect(tool?.attributes).not.toHaveProperty("agent.tool.attempts");
   });
 });

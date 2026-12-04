@@ -3,7 +3,7 @@ import { z } from "zod";
 import { AgentModelError } from "./agent.errors.ts";
 import { runAgent, SYSTEM_PROMPT, type AgentDependencies, type AgentLimits } from "./agent-loop.ts";
 import type { ChatRequest, ChatResult, ParsedToolCall } from "./ollama-chat-client.ts";
-import { defineTool, ToolRegistry } from "./tool-registry.ts";
+import { defineTool, TOOL_FAILURE_NOTE, ToolRegistry } from "./tool-registry.ts";
 
 // The model is a scripted fake (plain async functions, no vi.fn); the registry and its
 // tools are real, so tool outcomes flow through the loop as in production.
@@ -50,7 +50,7 @@ const lookup = defineTool({
   name: "lookup",
   description: "Look up a word",
   schema: z.object({ word: z.string().min(1) }),
-  timeoutMs: 1_000,
+  timeoutMs: 1_000, idempotent: false,
   async execute({ word }) {
     return { meaning: `meaning of ${word}` };
   },
@@ -60,7 +60,7 @@ const hang = defineTool({
   name: "hang",
   description: "Never returns",
   schema: z.object({}),
-  timeoutMs: 60_000,
+  timeoutMs: 60_000, idempotent: false,
   execute: () => new Promise(() => {}),
 });
 
@@ -375,7 +375,7 @@ describe("runAgent: tool timeout mid-loop (P8.8)", () => {
       name: "search",
       description: "Search once slowly",
       schema: z.object({ query: z.string() }),
-      timeoutMs: 20,
+      timeoutMs: 20, idempotent: false,
       execute: () => (++calls === 1 ? new Promise(() => {}) : Promise.resolve({ passages: ["mandatory"] })),
     });
   }
@@ -400,6 +400,7 @@ describe("runAgent: tool timeout mid-loop (P8.8)", () => {
     expect(JSON.parse(afterTimeout?.content ?? "")).toEqual({
       ok: false,
       error: { code: "timeout", message: "Tool timed out after 20ms", retryable: true },
+      note: TOOL_FAILURE_NOTE,
     });
   });
 
@@ -410,7 +411,7 @@ describe("runAgent: tool timeout mid-loop (P8.8)", () => {
         answer("The search timed out, I couldn't retrieve the documentation."),
       ]),
       registry: new ToolRegistry([
-        defineTool({ name: "hang", description: "x", schema: z.object({}), timeoutMs: 20, execute: () => new Promise(() => {}) }),
+        defineTool({ name: "hang", description: "x", schema: z.object({}), timeoutMs: 20, idempotent: false, execute: () => new Promise(() => {}) }),
       ]),
     };
 

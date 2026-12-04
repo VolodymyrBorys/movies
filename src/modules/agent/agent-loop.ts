@@ -305,9 +305,11 @@ async function runLoop(input: AgentRunInput, deps: AgentDependencies): Promise<A
       }
       if (execution.outcome === "error" || execution.outcome === "timeout") {
         deps.log?.warn(
-          { step, tool: label, outcome: execution.outcome, err: execution.error },
+          { step, tool: label, outcome: execution.outcome, attempts: execution.attempts, err: execution.error },
           "Agent tool call failed",
         );
+      } else if (execution.attempts > 1) {
+        deps.log?.warn({ step, tool: label, attempts: execution.attempts }, "Agent tool call recovered after a retry");
       }
       record.toolCalls.push({ name, outcome: execution.outcome, durationMs: execution.durationMs });
       messages.push({ role: "tool", toolName: call.name, content: execution.content });
