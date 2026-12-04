@@ -27,14 +27,14 @@ Later owner decisions (2026-12-04): dependency cleanup (`redis` → `dependencie
 
 - [x] **P9.1 Image** (done 2026-12-04, `2b0c95a`) — multi-stage `Dockerfile`, non-root, pinned base, `.dockerignore` allow-list; typescript (qdrant peer dep) and npm removed from the image; trivy node-pkg 32 → 7, gobinary 15 → 0. Owner: build, run, probes, `docker stop`, scans, `test:integration` — passed.
 - [x] **P9.2 Cluster** (done 2026-12-04, `c475504`) — `deploy/kind/cluster.yaml` (1 control-plane + 2 workers, host 127.0.0.1:8080 → NodePort 30080); host deps reachable from a pod (owner).
-- [x] **P9.3 Manifests** (done 2026-12-04, `3858e4a`) — `deploy/k8s/` (kustomize): api ×2 + NodePort + PDB, worker ×1, hashed ConfigMap, ExternalName Services, PSA restricted. Owner: applied on kind, 2/2 API pods Ready on two nodes, `/readyz` 200, movies list + KB search ok, worker consumers started. `npm run k8s:validate` result not reported.
-- [ ] **P9.4 Migrations Job** before rollout — **plan proposed 2026-12-04, not approved** (below).
+- [x] **P9.3 Manifests** (done 2026-12-04, `3858e4a`) — `deploy/k8s/` (kustomize): api ×2 + NodePort + PDB, worker ×1, hashed ConfigMap, ExternalName Services, PSA restricted. Owner: applied on kind, 2/2 API pods Ready on two nodes, `/readyz` 200, movies list + KB search ok, worker consumers started; `npm run k8s:validate` 10/10 valid.
+- [x] **P9.4 Migrations Job** (done 2026-12-04, option A approved by the owner) — `deploy/k8s/{shared,app,migrate}`, `deploy/k8s/deploy.sh`, `k8s:validate` over both overlays. Owner: `k8s:validate` 7/7 + 10/10 valid; `deploy.sh` on kind: Job `nothing to do` → Complete, app objects `unchanged` (PDB reported `configured`, cause unchecked), both rollouts ok.
 - [ ] **P9.5 Exercises** — rolling update under k6 with zero errors; kill a pod mid-request; OOMKill; HPA on CPU (k6 runs are heavy: owner may defer). Prerequisite: decide how Prometheus scrapes pods.
 - [ ] P9.6 (optional) — StatefulSet + PVC for PG/Redis/RabbitMQ; compare with an operator.
 
 Open items found in P9 (details `docs/progress/kubernetes.md` → Known issues): API start failure logged as a raw stack trace (`src/server.ts:152`); Prometheus can't scrape pods; resources unmeasured; image size after the dependency cleanup not reported.
 
-### P9.4 proposal (assistant, 2026-12-04 — pending owner approval)
+### P9.4 design (approved by the owner 2026-12-04, option A; rationale `docs/progress/kubernetes.md` → Migrations Job)
 
 `scripts/migrate.ts` facts: idempotent (`nothing to do`), `advisoryLockMode: "fail"` (a concurrent runner fails immediately), `lock_timeout=5s` (transient failure under traffic), exit code 1 for every failure, needs only `config.postgres` + the `postgres` Service.
 
@@ -46,7 +46,7 @@ Open items found in P9 (details `docs/progress/kubernetes.md` → Known issues):
 
 Option A layout (restructures `deploy/k8s/`; applied objects unchanged): `shared/` (`kind: Component`: namespace, external Services, `configMapGenerator`, `images`, labels — one place for the image tag, so the Job and the Deployments always run the same tag), `app/` (api, worker), `migrate/` (Job: `restartPolicy: Never`, `backoffLimit: 2`, `activeDeadlineSeconds: 300`, `ttlSecondsAfterFinished: 86400`, `SERVICE_NAME=movies-cli`, same securityContext), `deploy.sh` (delete old Job — its pod template is immutable → apply migrate → wait complete → apply app → rollout status). `kubectl apply -k deploy/k8s` stops working; `k8s:validate` covers both overlays. Rule kept: migrations run while old pods still serve → expand/contract only.
 
-**Next task:** owner approves (or changes) the P9.4 proposal → assistant restructures `deploy/k8s/` and writes the Job + `deploy.sh`; owner runs `deploy.sh` on kind (expected Job log `nothing to do`).
+**Next task:** P9.5 prerequisite — decide how Prometheus scrapes pods. Optional P9.4 failure drill (owner): a broken migration in a throwaway branch → Job `Failed`, app not rolled out, old pods still serve.
 
 ## Phase plan (moved verbatim from `docs/learning/phases.md`, 2026-12-04)
 

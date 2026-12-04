@@ -1,13 +1,14 @@
 # Containers and Kubernetes (P9) — progress
 
-_Last updated: 2026-12-04 (P9.1–P9.3 done, commits `2b0c95a`, `c475504`, `3858e4a`; P9.4 plan proposed) · Code and manifests are the source of truth. Plan and owner decisions: `docs/learning/current-phase.md`._
+_Last updated: 2026-12-04 (P9.1–P9.3 done, commits `2b0c95a`, `c475504`, `3858e4a`; P9.4 done, run on kind by the owner) · Code and manifests are the source of truth. Plan and owner decisions: `docs/learning/current-phase.md`._
 
 ## Status
 
 - **Image** (P9.1): `Dockerfile` + `.dockerignore`; one image for api / worker / migrate. Built, run, scanned by the owner.
 - **Cluster** (P9.2): kind `deploy/kind/cluster.yaml`, 1 control-plane + 2 workers; stateful deps on the host.
 - **Manifests** (P9.3): `deploy/k8s/` (kustomize), applied on kind by the owner: 2 API pods Ready on two nodes, worker consumers running, `/readyz`, movies list and knowledge-base search ok through host `:8080`.
-- Not done: migrations Job (P9.4), exercises under load (P9.5), in-cluster stateful deps (P9.6, optional).
+- **Migrations Job** (P9.4): `deploy/k8s/{shared,app,migrate}` + `deploy/k8s/deploy.sh` — run on kind by the owner: Job `nothing to do`, app unchanged, rollouts ok.
+- Not done: exercises under load (P9.5), in-cluster stateful deps (P9.6, optional).
 
 Who runs what: the assistant writes files and renders manifests offline (`kubectl kustomize`); docker, kind, kubectl against the cluster, trivy and kubeconform schema download run on the owner's machine (sandbox: no `~/.docker`, no `~/.kube`, TLS to raw.githubusercontent.com fails).
 
@@ -48,7 +49,7 @@ Base comparison (OS layer): `26-bookworm-slim` re-published 2026-12-01 has the s
 
 ## Manifests (P9.3)
 
-Layout and every setting are commented in `deploy/k8s/*.yaml`; the reasoning in short:
+Layout and every setting are commented in `deploy/k8s/**/*.yaml` (since P9.4: `shared/` component, `app/`, `migrate/`); the reasoning in short:
 
 | Mechanism | Setting | Why / failure mode |
 | --- | --- | --- |
@@ -71,10 +72,28 @@ Bring-up findings (owner, 2026-12-04): placeholder `...` from the assistant's Se
 
 - API start failure is a raw stack trace (unhandled rejection from `start()`, `src/server.ts:152`), not a pino JSON line; the worker logs `Worker failed to start` properly.
 - Prometheus (compose, on the host) cannot scrape pods — decide before P9.5 dashboards (in-cluster Prometheus vs port mapping).
-- `npm run k8s:validate` (kubeconform) result not reported by the owner; resources unmeasured; image size after the dependency cleanup not reported.
+- Resources unmeasured; image size after the dependency cleanup not reported.
 - `.env.example` is the only documented env source; real values (DB name, users) live in the owner's `.env` and the cluster Secret.
+
+## Migrations Job (P9.4)
+
+Deploy = `deploy/k8s/deploy.sh` (`kubectl apply -k deploy/k8s` no longer exists): context guard (`kind-movies`, `KUBE_CONTEXT` override) → Secret present → delete previous Job → apply `migrate/` → poll the Job until `Complete` or `Failed` / 330 s → apply `app/` → `rollout status` api + worker.
+
+| Decision | Why | Failure mode / trade-off |
+| --- | --- | --- |
+| Separate Job before the app (option A; not an init container, not a Helm hook) | One runner per deploy; a failed migration stops the deploy while the old pods keep serving | Needs a script for ordering. Init container: replicas race for the advisory lock (`advisoryLockMode: "fail"` → restarts), runs on every scale-out, a failed migration leaves all new pods in `Init` |
+| `shared/` as a kustomize `Component` (namespace, external Services, `configMapGenerator`, `images`, labels) | The image tag and the ConfigMap hash are defined once: the Job migrates with the same image the Deployments roll out | Both overlays render the namespace + Services (applied twice = no-op) |
+| Delete the old Job before apply | A Job's pod template is immutable: a new tag / ConfigMap hash cannot be applied over it | Between delete and the new Job there is no migration record in the cluster (logs: `ttlSecondsAfterFinished` 1 day otherwise) |
+| Poll `Complete`/`Failed`, not `kubectl wait --for=condition=complete` | `wait` on a failed Job blocks until its timeout | — |
+| `backoffLimit: 2`, `restartPolicy: Never`, `activeDeadlineSeconds: 300` | Retry is safe (one transaction per migration, applied ones skipped); covers `lock_timeout=5s`, a concurrent runner, PG restart. `Never` keeps each failed attempt's pod and logs | Bad SQL fails 3× and the deploy stops (intended). A long backfill does not fit in 300 s — it belongs in its own batched job |
+| Migrations run while old pods serve | No downtime window | **Expand/contract only**: a destructive migration together with the code that stops using the column breaks the old pods during the rollout |
+
+`app/` renders byte-identical to the pre-P9.4 `deploy/k8s` (diffed 2026-12-04) → applying it changes nothing in the running Deployments.
 
 ## Verification
 
+- Assistant (P9.4): `kubectl kustomize` renders `migrate/` (namespace, ConfigMap, 4 Services, Job) and `app/` (10 objects, byte-identical to HEAD `3858e4a`'s render, same ConfigMap hash in both overlays); `bash -n deploy.sh`.
+- Owner (P9.4): `npm run k8s:validate` 7/7 (migrate) + 10/10 (app) valid; `deploy.sh`: Job Complete (`No migrations to run!` / `up: nothing to do`), Deployments/Services/ConfigMap `unchanged`, PDB `configured` (unexplained: render is identical — check with `kubectl diff -k deploy/k8s/app`), both rollouts successful. Failure path (Job `Failed` → no rollout) not exercised.
+- Owner: `npm run k8s:validate` before P9.4: 10/10 valid.
 - Assistant: `npx tsc -p .` 0, unit suite 893/893 (+1 skipped) after the dependency changes; offline import check (every bare import of shipped code is a prod dependency); `kubectl kustomize deploy/k8s` renders 10 objects, same hashed ConfigMap referenced by both Deployments.
 - Owner: build, run, `/healthz`/`/readyz`, `docker stop`, two trivy scans + base comparison, `npm run test:integration` (counts not reported), kind cluster + host reachability, `kubectl apply -k`, rollout, `/readyz`, `GET /v1/movies`, knowledge-base search, worker logs.

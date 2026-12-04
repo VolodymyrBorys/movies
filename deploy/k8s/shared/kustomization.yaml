@@ -1,27 +1,16 @@
-# P9.3 — Movies on Kubernetes (kind, stateful deps on the host).
+# P9.4 — what the app (`../app`) and the migration Job (`../migrate`) share. A Component, not a
+# base: both overlays include it, so the image tag and the hashed ConfigMap are defined once and
+# the Job always migrates with the same image and config the Deployments then roll out.
+# Usage, Secret setup and deploy order: `deploy/k8s/deploy.sh`.
 #
-#   npm run k8s:validate                      # offline: render + schema check (kubeconform)
-#   kubectl apply -k deploy/k8s               # owner, after creating the Secret (README below)
-#   kubectl -n movies rollout status deploy/movies-api
-#
-# Secret `movies-secrets` is NOT here: create it in the cluster (never in git):
-#   kubectl create namespace movies
-#   kubectl -n movies create secret generic movies-secrets \
-#     --from-literal=PG_PRIMARY_USER=... \
-#     --from-literal=PG_PRIMARY_PASSWORD=... \
-#     --from-literal=RABBITMQ_URL='amqp://USER:PASSWORD@rabbitmq:5672/'
-#   (add REDIS_PASSWORD / QDRANT_API_KEY only if the host services use them)
-# A changed Secret does not restart pods (no hash suffix): `kubectl -n movies rollout restart deploy`.
-apiVersion: kustomize.config.k8s.io/v1beta1
-kind: Kustomization
-
-namespace: movies
+# The namespace and the external Services are rendered by both overlays: applying them twice is
+# a no-op (same content). The migrate overlay needs them on a fresh cluster, since it runs first.
+apiVersion: kustomize.config.k8s.io/v1alpha1
+kind: Component
 
 resources:
   - namespace.yaml
   - external-services.yaml
-  - api.yaml
-  - worker.yaml
 
 # Added to every object, but not to selectors: Deployment selectors are immutable, so a label
 # added there later would force deleting the Deployment.
