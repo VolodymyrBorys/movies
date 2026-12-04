@@ -113,7 +113,7 @@ Config `src/config/agent.ts` (`loadAgentConfig`, Zod, fail-fast): `OLLAMA_URL` (
 | HTTP route (supertest) | `src/routes/agent.test.ts` | owner (needs port binding; **not yet run**) |
 | MCP over the SDK in-memory transport (list, ok, invalid/missing args, unknown tool, failure, timeout, cancellation) | `src/modules/agent/mcp-server.test.ts` | `npm test` |
 | Real `scripts/mcp-server.ts` child process: stdout JSON-RPC only, logs on stderr, stdin EOF → exit 0 (no network) | `src/modules/agent/mcp-stdio.test.ts` | `npm test` (assistant, 2026-12-04: full unit suite 863/863) |
-| Live MCP client (Inspector / Claude Code) | — | owner (**not yet run**) |
+| Live MCP client: Claude Code (`claude mcp add`, local scope) → 4 calls on real PG/Qdrant/Ollama: `listMovies` 3 (`hasMore` true), `getMovie` of the first (found), `searchKnowledgeBase` (4 passages, sources `eval/corpus/*.md`, scores 0.73–0.74), `getMovie "abc"` → `isError` `invalid_args` "id: Invalid UUID" | — | owner + assistant, 2026-12-04 |
 | Live eval | `scripts/agent-eval.ts` | owner |
 
 Mutation checks (assistant): client 4/4, registry/tools 8/9 (1 = redundant code, removed), loop 9/9, telemetry 7/7, eval 8/8, HTTP mapping/gate 7/7, MCP 5/5 (logs → stdout, no EOF handler, `isError` always false, signal not passed, raw name as label).
