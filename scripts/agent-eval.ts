@@ -9,6 +9,9 @@
 //   --runs <n>             passes over the task set (default 1)
 //   --think on|off|omit    override AGENT_THINK (compare models' thinking on the same set)
 //   --tasks <id,id>        only these tasks
+//   --tasks-file <path>    task set (default eval/agent-tasks.json); P8.8 exercises:
+//                          eval/agent-tasks-adversarial.json (prompt injection, tool timeout
+//                          via KB faults injected at retrieval time — nothing written to Qdrant)
 //   --record               write eval/agent-fixtures/<task>.json from the first run of each
 //                          task: the offline regression test replays them (`npm test`)
 //   --label <text>         report name suffix
@@ -41,10 +44,10 @@ import {
   verdictShape,
   type AgentFixture,
 } from "../src/modules/agent/eval/agent-fixture.ts";
+import { faultInjectingKnowledgeBase, type FaultInjectingKnowledgeBase } from "../src/modules/agent/eval/kb-faults.ts";
 import { createAgentRuntime, forTerminal } from "./agent-runtime.ts";
 
 const ROOT = path.resolve(import.meta.dirname, "..");
-const TASKS_FILE = path.join(ROOT, "eval/agent-tasks.json");
 const FIXTURE_DIR = path.join(ROOT, "eval/agent-fixtures");
 const REPORT_DIR = path.join(ROOT, "docs/eval/runs");
 
@@ -53,11 +56,13 @@ const { values } = parseArgs({
     runs: { type: "string", default: "1" },
     think: { type: "string" },
     tasks: { type: "string" },
+    "tasks-file": { type: "string", default: "eval/agent-tasks.json" },
     record: { type: "boolean", default: false },
     label: { type: "string" },
     rescore: { type: "boolean", default: false },
   },
 });
+const TASKS_FILE = path.resolve(ROOT, values["tasks-file"]);
 
 async function rescore(taskSet: EvalTaskSet): Promise<void> {
   const files = (await readdir(FIXTURE_DIR)).filter((name) => name.endsWith(".json")).sort();
@@ -67,7 +72,7 @@ async function rescore(taskSet: EvalTaskSet): Promise<void> {
     const fixture = parseAgentFixture(JSON.parse(await readFile(fixturePath, "utf8")));
     const task = taskSet.tasks.find((t) => t.id === fixture.taskId);
     if (!task) {
-      console.log(`${file}: task ${fixture.taskId} no longer exists, skipped`);
+      console.log(`${file}: task ${fixture.taskId} not in ${path.relative(ROOT, TASKS_FILE)}, skipped`);
       continue;
     }
     const { score } = await replayFixture(fixture, task);
@@ -101,7 +106,14 @@ async function main(): Promise<void> {
   const tasks = only ? taskSet.tasks.filter((t) => only.includes(t.id)) : taskSet.tasks;
 
   const config = loadAgentConfig(process.env);
-  const runtime = createAgentRuntime(config, think === undefined ? {} : { think });
+  // Every task sets its fault (null = pass-through), so the baseline set runs unchanged.
+  const holder: { faults?: FaultInjectingKnowledgeBase } = {};
+  const runtime = createAgentRuntime(config, {
+    ...(think === undefined ? {} : { think }),
+    wrapKnowledgeBase: (kb) => (holder.faults = faultInjectingKnowledgeBase(kb)).knowledgeBase,
+  });
+  const kbFaults = holder.faults;
+  if (!kbFaults) throw new Error("KB fault wrapper was not installed");
   const hash = promptHash(runtime.deps.registry.definitions());
 
   const controller = new AbortController();
@@ -109,7 +121,7 @@ async function main(): Promise<void> {
 
   console.log(
     `${tasks.length} task(s) × ${runs} run(s), model ${config.chatModel} (think ${runtime.think}), ` +
-      `prompt ${hash}${values.record ? ", recording fixtures" : ""}\n`,
+      `prompt ${hash}, tasks ${path.relative(ROOT, TASKS_FILE)}${values.record ? ", recording fixtures" : ""}\n`,
   );
 
   const records: Array<RunRecord & { answer: string | null; tools: string[] }> = [];
@@ -119,6 +131,7 @@ async function main(): Promise<void> {
     for (let run = 0; run < runs && !controller.signal.aborted; run++) {
       for (const task of tasks) {
         if (controller.signal.aborted) break;
+        kbFaults.setFault(task.kbFault ?? null);
         const model = recordingModel(runtime.deps.model);
         const registry = recordingRegistry(runtime.deps.registry);
 
@@ -137,7 +150,7 @@ async function main(): Promise<void> {
 
         const failed = record.score.checks.filter((c) => !c.pass);
         console.log(
-          `${task.id} #${run}: ${record.score.success ? "ok" : "FAIL"} — ${record.stopReason}, ` +
+          `${task.id}${task.kbFault ? ` [${task.kbFault}]` : ""} #${run}: ${record.score.success ? "ok" : "FAIL"} — ${record.stopReason}, ` +
             `${record.steps} step(s), ${(record.durationMs / 1000).toFixed(1)} s, ${record.totalTokens} tokens` +
             (failed.length
               ? `; failed: ${failed.map((c) => (c.detail ? `${c.name} (${forTerminal(c.detail)})` : c.name)).join(", ")}`
@@ -184,6 +197,7 @@ async function main(): Promise<void> {
         createdAt,
         model: config.chatModel,
         think: runtime.think,
+        tasksFile: path.relative(ROOT, TASKS_FILE),
         taskSetVersion: taskSet.version,
         promptHash: hash,
         runsPerTask: runs,

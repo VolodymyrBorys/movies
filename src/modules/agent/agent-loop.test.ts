@@ -365,3 +365,58 @@ describe("runAgent: deadline and cancellation", () => {
     expect(d.requests).toHaveLength(0);
   });
 });
+
+describe("runAgent: tool timeout mid-loop (P8.8)", () => {
+  // First call hangs past its timeout, the second answers: the shape of a KB search that
+  // hits the 5 s tool timeout once (eval kbFault "slow-first").
+  function flakyTool() {
+    let calls = 0;
+    return defineTool({
+      name: "search",
+      description: "Search once slowly",
+      schema: z.object({ query: z.string() }),
+      timeoutMs: 20,
+      execute: () => (++calls === 1 ? new Promise(() => {}) : Promise.resolve({ passages: ["mandatory"] })),
+    });
+  }
+
+  it("returns a structured, retryable timeout to the model; the loop goes on and the retry answers", async () => {
+    const d = {
+      ...deps([
+        tools(call("search", { query: "mandatory flag" })),
+        tools(call("search", { query: "mandatory flag" })),
+        answer("Unroutable messages are dropped."),
+      ]),
+      registry: new ToolRegistry([flakyTool()]),
+    };
+
+    const result = await runAgent({ question: "What does mandatory do?" }, d);
+
+    expect(result.stopReason).toBe("answered");
+    expect(result.steps.map((s) => s.toolCalls.map((c) => c.outcome))).toEqual([["timeout"], ["ok"], []]);
+    // What the model saw after step 1: the timeout as data, not a crash or an empty result.
+    const afterTimeout = d.requests[1]?.messages.at(-1);
+    expect(afterTimeout).toMatchObject({ role: "tool", toolName: "search" });
+    expect(JSON.parse(afterTimeout?.content ?? "")).toEqual({
+      ok: false,
+      error: { code: "timeout", message: "Tool timed out after 20ms", retryable: true },
+    });
+  });
+
+  it("a tool that always times out still ends the run with a model answer, not an error", async () => {
+    const d = {
+      ...deps([
+        tools(call("hang", {})),
+        answer("The search timed out, I couldn't retrieve the documentation."),
+      ]),
+      registry: new ToolRegistry([
+        defineTool({ name: "hang", description: "x", schema: z.object({}), timeoutMs: 20, execute: () => new Promise(() => {}) }),
+      ]),
+    };
+
+    const result = await runAgent({ question: "q" }, d);
+
+    expect(result.stopReason).toBe("answered");
+    expect(result.steps[0]?.toolCalls).toMatchObject([{ name: "hang", outcome: "timeout" }]);
+  });
+});
