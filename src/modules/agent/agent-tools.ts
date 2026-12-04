@@ -2,7 +2,8 @@ import { z } from "zod";
 import { RagNotConfiguredError } from "../../config/rag.ts";
 import type { KnowledgeBaseSearchService } from "../rag/knowledge-base-search.service.ts";
 import { RagInputError, RagUpstreamError } from "../rag/rag.errors.ts";
-import type { MovieService } from "../movies/movies.service.ts";
+import type { MovieDetailsRow, MovieSort } from "../../models/movies.ts";
+import type { MovieSummaryRow } from "../movies/movies.repository.ts";
 import { defineTool, ToolError, type AgentTool } from "./tool-registry.ts";
 
 // The agent's tools (P8.2): read-only by decision A5 (owner, 2026-12-03) — a mutating tool
@@ -14,7 +15,7 @@ import { defineTool, ToolError, type AgentTool } from "./tool-registry.ts";
 
 // LAB: hypotheses, not measured with the agent. KB: search p95 42 ms idle, 911 ms while
 // documents are ingested (P7.4 contention); embedding cold start is not covered — the
-// tool then times out and the model may retry. Movies: a cached list or a PK lookup.
+// tool then times out and the model may retry. Movies: an index-ordered LIMIT or a PK lookup.
 const KB_TIMEOUT_MS = 5_000;
 const MOVIES_TIMEOUT_MS = 2_000;
 
@@ -27,25 +28,31 @@ const KB_MAX_CONTEXT_CHARS = 4_000;
 /** Long movie descriptions are cut: the model needs the gist, not the whole text. */
 const MAX_DESCRIPTION_CHARS = 500;
 
-export interface AgentToolDependencies {
-  knowledgeBase: Pick<KnowledgeBaseSearchService, "search">;
-  movies: Pick<MovieService, "getMovies" | "getMovieById">;
+/**
+ * Read access to the catalogue. Not MovieService.getMovies: the API list returns only
+ * id/status/version (found in the P8.3 live run — the P8.2 fake returned full rows).
+ */
+export interface AgentMovieReader {
+  listMovieSummaries(limit: number, sort: MovieSort): Promise<MovieSummaryRow[]>;
+  getMovieById(id: string): Promise<MovieDetailsRow | null>;
 }
 
-// The list comes from the Redis cache (JSON.parse → untyped) or PostgreSQL: validated here
-// instead of trusting the shape. Only the fields the model needs.
-const MovieListPageSchema = z.object({
-  data: z.array(
-    z.object({
-      id: z.string(),
-      title: z.string(),
-      release_year: z.coerce.number(),
-      status: z.string(),
-      created_at: z.string(),
-    }),
-  ),
-  hasMore: z.boolean(),
-});
+export interface AgentToolDependencies {
+  knowledgeBase: Pick<KnowledgeBaseSearchService, "search">;
+  movies: AgentMovieReader;
+}
+
+// Rows are validated instead of trusting the TypeScript type: the P8.2 version trusted
+// MovieRow and broke on the real SQL (the integration test now covers the SQL itself).
+const MovieSummariesSchema = z.array(
+  z.object({
+    id: z.string(),
+    title: z.string(),
+    release_year: z.number(),
+    status: z.string(),
+    created_at: z.string(),
+  }),
+);
 
 function toKnowledgeBaseToolError(error: unknown): unknown {
   if (error instanceof RagNotConfiguredError) {
@@ -120,23 +127,24 @@ export function createAgentTools(deps: AgentToolDependencies): AgentTool[] {
         .describe("By creation time; desc = newest first, asc = oldest first"),
     }),
     timeoutMs: MOVIES_TIMEOUT_MS,
-    // LAB: simplified — first page only (no cursor for the model); the service takes no
+    // LAB: simplified — first page only (no cursor for the model); the repository takes no
     // signal, so a timeout stops waiting but not the query.
     async execute({ limit, sort }) {
-      const page: unknown = await deps.movies.getMovies({ limit, sort });
-      const parsed = MovieListPageSchema.safeParse(page);
+      // One extra row tells whether there are more.
+      const rows: unknown = await deps.movies.listMovieSummaries(limit + 1, sort);
+      const parsed = MovieSummariesSchema.safeParse(rows);
       if (!parsed.success) {
-        throw new Error("Unexpected movies page shape", { cause: parsed.error });
+        throw new Error("Unexpected movie summary rows", { cause: parsed.error });
       }
       return {
-        movies: parsed.data.data.map((movie) => ({
+        movies: parsed.data.slice(0, limit).map((movie) => ({
           id: movie.id,
           title: movie.title,
           releaseYear: movie.release_year,
           status: movie.status,
           createdAt: movie.created_at,
         })),
-        hasMore: parsed.data.hasMore,
+        hasMore: parsed.data.length > limit,
       };
     },
   });

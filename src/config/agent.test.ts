@@ -2,14 +2,14 @@ import { describe, expect, it } from "vitest";
 import { loadAgentConfig } from "./agent.ts";
 
 describe("loadAgentConfig", () => {
-  it("has defaults from the P8.0 decision", () => {
+  it("has defaults from the P8.0 / P8.3 decisions", () => {
     expect(loadAgentConfig({})).toEqual({
       ollamaUrl: "http://127.0.0.1:11434",
       chatModel: "qwen3:8b",
       think: "on",
-      turnTimeoutMs: 30_000,
+      turnTimeoutMs: 45_000,
       numCtx: 8_192,
-      deadlineMs: 90_000,
+      deadlineMs: 150_000,
       maxSteps: 4,
       tokenBudget: 16_000,
     });
@@ -21,7 +21,7 @@ describe("loadAgentConfig", () => {
         OLLAMA_URL: "http://ollama.local:11434",
         OLLAMA_CHAT_MODEL: "llama3.1:8b",
         AGENT_THINK: "omit",
-        AGENT_TURN_TIMEOUT_MS: "45000",
+        AGENT_TURN_TIMEOUT_MS: "60000",
         AGENT_NUM_CTX: "16384",
         AGENT_DEADLINE_MS: "120000",
         AGENT_MAX_STEPS: "6",
@@ -31,7 +31,7 @@ describe("loadAgentConfig", () => {
       ollamaUrl: "http://ollama.local:11434",
       chatModel: "llama3.1:8b",
       think: "omit",
-      turnTimeoutMs: 45_000,
+      turnTimeoutMs: 60_000,
       numCtx: 16_384,
       deadlineMs: 120_000,
       maxSteps: 6,

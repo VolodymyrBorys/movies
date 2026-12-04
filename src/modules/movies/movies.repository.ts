@@ -16,6 +16,16 @@ export interface MoviePage {
 
 type Consistency = "eventual" | "strong";
 
+/** Row of listMovieSummaries (node-pg: smallint → number). */
+export interface MovieSummaryRow {
+  id: string;
+  title: string;
+  release_year: number;
+  status: string;
+  /** RFC 3339 UTC with microseconds (CREATED_AT_UTC_SQL). */
+  created_at: string;
+}
+
 interface MovieListRow extends MovieRow {
   /** created_at as UTC text with microseconds; used only to build the cursor. */
   cursor_created_at: string;
@@ -108,6 +118,26 @@ class MoviesRepository {
           ? encodeMovieCursor({ createdAt: last.cursor_created_at, id: last.id })
           : null,
     };
+  }
+
+  /**
+   * Newest/oldest movies with the fields a reader needs (P8 agent tool `listMovies`). The
+   * API list (getMovies) returns only id/status/version and its response shape stays as is.
+   * Same ORDER BY as getMovies → same index (movies_created_at_id_idx); first page only.
+   * Replica: a list may lag like the cached API list does.
+   */
+  async listMovieSummaries(limit: number, sort: MovieSort): Promise<MovieSummaryRow[]> {
+    const direction = sort === "asc" ? "ASC" : "DESC";
+    const result = await PG.readQuery<MovieSummaryRow>(
+      `
+        SELECT id, title, release_year, status, ${CREATED_AT_UTC_SQL} AS created_at
+        FROM movies
+        ORDER BY created_at ${direction}, id ${direction}
+        LIMIT $1
+      `,
+      [limit],
+    );
+    return result.rows;
   }
 
   async getMovieById(id: string): Promise<MovieDetailsRow | null> {

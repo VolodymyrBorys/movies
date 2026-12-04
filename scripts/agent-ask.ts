@@ -47,8 +47,8 @@ function lazyMovies() {
   };
 
   const movies: AgentToolDependencies["movies"] = {
-    async getMovies({ limit, sort }) {
-      return (await get()).repository.getMovies(limit, null, sort);
+    async listMovieSummaries(limit, sort) {
+      return (await get()).repository.listMovieSummaries(limit, sort);
     },
     async getMovieById(id) {
       return (await get()).repository.getMovieById(id);

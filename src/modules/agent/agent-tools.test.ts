@@ -1,6 +1,7 @@
 import { describe, expect, it } from "vitest";
 import { RagNotConfiguredError } from "../../config/rag.ts";
 import type { MovieDetailsRow } from "../../models/movies.ts";
+import type { MovieSummaryRow } from "../movies/movies.repository.ts";
 import type { BuiltContext } from "../rag/context/context.types.ts";
 import type {
   KnowledgeBaseSearchInput,
@@ -42,7 +43,7 @@ interface Recorded {
 
 function setup(overrides: {
   search?: (input: KnowledgeBaseSearchInput) => Promise<KnowledgeBaseSearchResult>;
-  getMovies?: () => Promise<unknown>;
+  listMovieSummaries?: () => Promise<unknown>;
   getMovieById?: (id: string) => Promise<MovieDetailsRow | null>;
 } = {}) {
   const recorded: Recorded = { kb: [], list: [], get: [] };
@@ -56,9 +57,10 @@ function setup(overrides: {
       },
     },
     movies: {
-      getMovies: async (query) => {
-        recorded.list.push(query);
-        return (overrides.getMovies ?? (async () => ({ data: [], hasMore: false, nextCursor: null })))();
+      listMovieSummaries: async (limit, sort) => {
+        recorded.list.push({ limit, sort });
+        // The fake may return a wrong shape on purpose (the tool validates rows).
+        return ((await overrides.listMovieSummaries?.()) ?? []) as MovieSummaryRow[];
       },
       getMovieById: async (id) => {
         recorded.get.push(id);
@@ -201,30 +203,50 @@ describe("searchKnowledgeBase", () => {
 });
 
 describe("listMovies", () => {
-  it("applies defaults and returns compact rows", async () => {
+  const summary = (n: number) => ({
+    id: `00000000-0000-4000-8000-${String(n).padStart(12, "0")}`,
+    title: `Movie ${n}`,
+    release_year: 1990 + n,
+    status: "published",
+    created_at: `2026-11-19T10:00:0${n}.123456Z`,
+  });
+
+  it("asks for one extra row, returns limit rows and hasMore", async () => {
     const { registry, recorded } = setup({
-      getMovies: async () => ({
-        // Shape as cached in Redis (JSON): release_year is a string in MovieRow.
-        data: [
-          {
-            id: MOVIE_ID,
-            title: "Heat",
-            description: "long text the list does not need",
-            release_year: "1995",
-            duration_minutes: "170",
-            created_at: "2026-11-19T10:00:00.123456Z",
-            status: "published",
-            version: 3,
-          },
-        ],
-        hasMore: true,
-        nextCursor: "opaque",
-      }),
+      listMovieSummaries: async () => [summary(1), summary(2), summary(3)],
+    });
+
+    const execution = await registry.execute({ name: "listMovies", ok: true, arguments: { limit: 2 } });
+
+    expect(recorded.list).toEqual([{ limit: 3, sort: "desc" }]);
+    expect(result(execution.content)).toEqual({
+      movies: [1, 2].map((n) => ({
+        id: summary(n).id,
+        title: `Movie ${n}`,
+        releaseYear: 1990 + n,
+        status: "published",
+        createdAt: summary(n).created_at,
+      })),
+      hasMore: true,
+    });
+  });
+
+  it("applies defaults; hasMore false on the last page", async () => {
+    const { registry, recorded } = setup({
+      listMovieSummaries: async () => [
+        {
+          id: MOVIE_ID,
+          title: "Heat",
+          release_year: 1995,
+          status: "published",
+          created_at: "2026-11-19T10:00:00.123456Z",
+        },
+      ],
     });
 
     const execution = await registry.execute({ name: "listMovies", ok: true, arguments: {} });
 
-    expect(recorded.list).toEqual([{ limit: 10, sort: "desc" }]);
+    expect(recorded.list).toEqual([{ limit: 11, sort: "desc" }]);
     expect(result(execution.content)).toEqual({
       movies: [
         {
@@ -235,16 +257,16 @@ describe("listMovies", () => {
           createdAt: "2026-11-19T10:00:00.123456Z",
         },
       ],
-      hasMore: true,
+      hasMore: false,
     });
   });
 
-  it("passes the model's limit and sort", async () => {
+  it("passes the model's limit (+1) and sort", async () => {
     const { registry, recorded } = setup();
 
     await registry.execute({ name: "listMovies", ok: true, arguments: { limit: 5, sort: "asc" } });
 
-    expect(recorded.list).toEqual([{ limit: 5, sort: "asc" }]);
+    expect(recorded.list).toEqual([{ limit: 6, sort: "asc" }]);
   });
 
   it("rejects a limit above 20 as invalid_args", async () => {
@@ -256,8 +278,11 @@ describe("listMovies", () => {
     expect(recorded.list).toHaveLength(0);
   });
 
-  it("treats an unexpected page shape as an internal error", async () => {
-    const { registry } = setup({ getMovies: async () => ({ rows: [] }) });
+  it("treats rows of an unexpected shape as an internal error (the P8.3 live-run bug)", async () => {
+    // What the API list query (getMovies) returns: no title / release_year / created_at.
+    const { registry } = setup({
+      listMovieSummaries: async () => [{ id: MOVIE_ID, status: "draft", version: 1 }],
+    });
 
     const execution = await registry.execute({ name: "listMovies", ok: true, arguments: {} });
 

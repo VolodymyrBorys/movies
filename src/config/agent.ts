@@ -9,9 +9,10 @@ import { httpUrl } from "./rag.ts";
 //   OLLAMA_CHAT_MODEL        default qwen3:8b (P8.0 spike: 35/35 first-turn tool calls)
 //   AGENT_THINK              on | off | omit (default on). omit = don't send `think`
 //                            (model default; needed for models without a thinking mode)
-//   AGENT_TURN_TIMEOUT_MS    one model call, default 30000 (spike: warm max 12 s, cold 14.4 s)
+//   AGENT_TURN_TIMEOUT_MS    one model call, default 45000 (P8.3 live: warm turn 2 ≈ 22 s at
+//                            ~21 tok/s, cold start +14 s; 30 s timed out on a cold first turn)
 //   AGENT_NUM_CTX            context window sent as options.num_ctx, default 8192
-//   AGENT_DEADLINE_MS        whole run (all model calls + tools), default 90000
+//   AGENT_DEADLINE_MS        whole run (all model calls + tools), default 150000 (3 steps + 1 retry)
 //   AGENT_MAX_STEPS          model calls per run, default 4 (the last one is offered no tools)
 //   AGENT_TOKEN_BUDGET       prompt + output tokens per run as Ollama reports them, default 16000
 //
@@ -26,9 +27,9 @@ const AgentEnvSchema = z.object({
   OLLAMA_URL: httpUrl.default("http://127.0.0.1:11434"),
   OLLAMA_CHAT_MODEL: z.string().trim().min(1).default("qwen3:8b"),
   AGENT_THINK: z.enum(AGENT_THINK_MODES).default("on"),
-  AGENT_TURN_TIMEOUT_MS: z.coerce.number().int().min(1_000).max(600_000).default(30_000),
+  AGENT_TURN_TIMEOUT_MS: z.coerce.number().int().min(1_000).max(600_000).default(45_000),
   AGENT_NUM_CTX: z.coerce.number().int().min(2_048).max(131_072).default(8_192),
-  AGENT_DEADLINE_MS: z.coerce.number().int().min(1_000).max(600_000).default(90_000),
+  AGENT_DEADLINE_MS: z.coerce.number().int().min(1_000).max(600_000).default(150_000),
   AGENT_MAX_STEPS: z.coerce.number().int().min(1).max(10).default(4),
   AGENT_TOKEN_BUDGET: z.coerce.number().int().min(1_000).max(200_000).default(16_000),
 });
