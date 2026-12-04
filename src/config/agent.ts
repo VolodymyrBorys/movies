@@ -1,0 +1,56 @@
+import { z } from "zod";
+import { httpUrl } from "./rag.ts";
+
+// Agent config (P8), separate from env.ts and rag.ts: the agent talks to a local Ollama
+// chat model and needs neither PG_* nor Qdrant/Gemini settings to load.
+// Like env.ts, this module does NOT load `.env`: use `node --env-file-if-exists=.env`.
+//
+//   OLLAMA_URL               shared with RAG embeddings, default http://127.0.0.1:11434
+//   OLLAMA_CHAT_MODEL        default qwen3:8b (P8.0 spike: 35/35 first-turn tool calls)
+//   AGENT_THINK              on | off | omit (default on). omit = don't send `think`
+//                            (model default; needed for models without a thinking mode)
+//   AGENT_TURN_TIMEOUT_MS    one model call, default 30000 (spike: warm max 12 s, cold 14.4 s)
+//   AGENT_NUM_CTX            context window sent as options.num_ctx, default 8192
+//
+// LAB: timeout and num_ctx are hypotheses from the P8.0 first-turn numbers only; the second
+// turn (tool results in the prompt) is not measured yet (P8.3).
+
+export const AGENT_THINK_MODES = ["on", "off", "omit"] as const;
+export type AgentThinkMode = (typeof AGENT_THINK_MODES)[number];
+
+const AgentEnvSchema = z.object({
+  OLLAMA_URL: httpUrl.default("http://127.0.0.1:11434"),
+  OLLAMA_CHAT_MODEL: z.string().trim().min(1).default("qwen3:8b"),
+  AGENT_THINK: z.enum(AGENT_THINK_MODES).default("on"),
+  AGENT_TURN_TIMEOUT_MS: z.coerce.number().int().min(1_000).max(600_000).default(30_000),
+  AGENT_NUM_CTX: z.coerce.number().int().min(2_048).max(131_072).default(8_192),
+});
+
+export interface AgentConfig {
+  readonly ollamaUrl: string;
+  readonly chatModel: string;
+  readonly think: AgentThinkMode;
+  readonly turnTimeoutMs: number;
+  readonly numCtx: number;
+}
+
+export function loadAgentConfig(source: NodeJS.ProcessEnv): AgentConfig {
+  const result = AgentEnvSchema.safeParse(source);
+
+  if (!result.success) {
+    const details = result.error.issues
+      .map((issue) => `${issue.path.map(String).join(".")}: ${issue.message}`)
+      .join("; ");
+    throw new Error(`Invalid agent configuration: ${details}`);
+  }
+
+  const env = result.data;
+
+  return Object.freeze({
+    ollamaUrl: env.OLLAMA_URL,
+    chatModel: env.OLLAMA_CHAT_MODEL,
+    think: env.AGENT_THINK,
+    turnTimeoutMs: env.AGENT_TURN_TIMEOUT_MS,
+    numCtx: env.AGENT_NUM_CTX,
+  });
+}

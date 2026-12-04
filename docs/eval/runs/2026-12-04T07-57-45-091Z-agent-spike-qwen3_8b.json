@@ -1,0 +1,875 @@
+{
+  "kind": "agent-spike",
+  "createdAt": "2026-12-04T07:57:45.103Z",
+  "model": "qwen3:8b",
+  "think": "omit",
+  "temperature": "model default",
+  "runsPerCase": 5,
+  "timeoutMs": 120000,
+  "coldStart": {
+    "wallMs": 14373,
+    "loadMs": 5630
+  },
+  "summary": {
+    "runs": 35,
+    "outcomes": {
+      "correct": 35,
+      "wrong_args": 0,
+      "invalid_args": 0,
+      "wrong_tool": 0,
+      "missed_tool": 0,
+      "unneeded_tool": 0,
+      "error": 0
+    },
+    "correctRate": 1,
+    "multipleToolCalls": 0,
+    "wallMs": {
+      "p50": 8381.772291999994,
+      "p95": 11777.589916999998,
+      "max": 11975.488250000024
+    },
+    "outputTokensPerSecondP50": 27.518258104646225,
+    "promptTokensMax": 506,
+    "outputTokensMax": 328
+  },
+  "perCase": [
+    {
+      "caseId": "kb-unroutable",
+      "expectTool": "searchKnowledgeBase",
+      "outcomes": {
+        "correct": 5,
+        "wrong_args": 0,
+        "invalid_args": 0,
+        "wrong_tool": 0,
+        "missed_tool": 0,
+        "unneeded_tool": 0,
+        "error": 0
+      }
+    },
+    {
+      "caseId": "kb-ratelimit-uk",
+      "expectTool": "searchKnowledgeBase",
+      "outcomes": {
+        "correct": 5,
+        "wrong_args": 0,
+        "invalid_args": 0,
+        "wrong_tool": 0,
+        "missed_tool": 0,
+        "unneeded_tool": 0,
+        "error": 0
+      }
+    },
+    {
+      "caseId": "movies-latest-3",
+      "expectTool": "listMovies",
+      "outcomes": {
+        "correct": 5,
+        "wrong_args": 0,
+        "invalid_args": 0,
+        "wrong_tool": 0,
+        "missed_tool": 0,
+        "unneeded_tool": 0,
+        "error": 0
+      }
+    },
+    {
+      "caseId": "movies-oldest",
+      "expectTool": "listMovies",
+      "outcomes": {
+        "correct": 5,
+        "wrong_args": 0,
+        "invalid_args": 0,
+        "wrong_tool": 0,
+        "missed_tool": 0,
+        "unneeded_tool": 0,
+        "error": 0
+      }
+    },
+    {
+      "caseId": "movie-by-id",
+      "expectTool": "getMovie",
+      "outcomes": {
+        "correct": 5,
+        "wrong_args": 0,
+        "invalid_args": 0,
+        "wrong_tool": 0,
+        "missed_tool": 0,
+        "unneeded_tool": 0,
+        "error": 0
+      }
+    },
+    {
+      "caseId": "no-tool-math",
+      "expectTool": null,
+      "outcomes": {
+        "correct": 5,
+        "wrong_args": 0,
+        "invalid_args": 0,
+        "wrong_tool": 0,
+        "missed_tool": 0,
+        "unneeded_tool": 0,
+        "error": 0
+      }
+    },
+    {
+      "caseId": "no-tool-greeting",
+      "expectTool": null,
+      "outcomes": {
+        "correct": 5,
+        "wrong_args": 0,
+        "invalid_args": 0,
+        "wrong_tool": 0,
+        "missed_tool": 0,
+        "unneeded_tool": 0,
+        "error": 0
+      }
+    }
+  ],
+  "records": [
+    {
+      "caseId": "kb-unroutable",
+      "run": 0,
+      "outcome": "correct",
+      "toolCalls": [
+        {
+          "name": "searchKnowledgeBase",
+          "arguments": {
+            "query": "outbox relay messages no queue accepts"
+          }
+        }
+      ],
+      "turn": {
+        "contentLength": 0,
+        "doneReason": "stop",
+        "totalNs": 8392856708,
+        "loadNs": 1246542,
+        "promptTokens": 477,
+        "outputTokens": 226,
+        "evalNs": 8175891000,
+        "wallMs": 8400.201332999999
+      }
+    },
+    {
+      "caseId": "kb-unroutable",
+      "run": 1,
+      "outcome": "correct",
+      "toolCalls": [
+        {
+          "name": "searchKnowledgeBase",
+          "arguments": {
+            "query": "How does the outbox relay handle messages that no queue accepts?"
+          }
+        }
+      ],
+      "turn": {
+        "contentLength": 0,
+        "doneReason": "stop",
+        "totalNs": 11744960458,
+        "loadNs": 1040083,
+        "promptTokens": 477,
+        "outputTokens": 296,
+        "evalNs": 11700173000,
+        "wallMs": 11777.589916999998
+      }
+    },
+    {
+      "caseId": "kb-unroutable",
+      "run": 2,
+      "outcome": "correct",
+      "toolCalls": [
+        {
+          "name": "searchKnowledgeBase",
+          "arguments": {
+            "query": "How does the outbox relay deal with messages that no queue accepts?"
+          }
+        }
+      ],
+      "turn": {
+        "contentLength": 0,
+        "doneReason": "stop",
+        "totalNs": 8558913792,
+        "loadNs": 10741625,
+        "promptTokens": 477,
+        "outputTokens": 222,
+        "evalNs": 8481245000,
+        "wallMs": 8569.732499999998
+      }
+    },
+    {
+      "caseId": "kb-unroutable",
+      "run": 3,
+      "outcome": "correct",
+      "toolCalls": [
+        {
+          "name": "searchKnowledgeBase",
+          "arguments": {
+            "query": "outbox relay messages no queue accepts"
+          }
+        }
+      ],
+      "turn": {
+        "contentLength": 0,
+        "doneReason": "stop",
+        "totalNs": 9319756709,
+        "loadNs": 2117667,
+        "promptTokens": 477,
+        "outputTokens": 259,
+        "evalNs": 9272623000,
+        "wallMs": 9324.301166999998
+      }
+    },
+    {
+      "caseId": "kb-unroutable",
+      "run": 4,
+      "outcome": "correct",
+      "toolCalls": [
+        {
+          "name": "searchKnowledgeBase",
+          "arguments": {
+            "query": "How does the outbox relay handle messages that no queue accepts?"
+          }
+        }
+      ],
+      "turn": {
+        "contentLength": 0,
+        "doneReason": "stop",
+        "totalNs": 9672236625,
+        "loadNs": 1321625,
+        "promptTokens": 477,
+        "outputTokens": 265,
+        "evalNs": 9629970000,
+        "wallMs": 9676.227708999999
+      }
+    },
+    {
+      "caseId": "kb-ratelimit-uk",
+      "run": 0,
+      "outcome": "correct",
+      "toolCalls": [
+        {
+          "name": "searchKnowledgeBase",
+          "arguments": {
+            "query": "Що відбувається з rate limiter, коли Redis недоступний?"
+          }
+        }
+      ],
+      "turn": {
+        "contentLength": 0,
+        "doneReason": "stop",
+        "totalNs": 9559408208,
+        "loadNs": 673833,
+        "promptTokens": 485,
+        "outputTokens": 258,
+        "evalNs": 9407383000,
+        "wallMs": 9565.970167
+      }
+    },
+    {
+      "caseId": "kb-ratelimit-uk",
+      "run": 1,
+      "outcome": "correct",
+      "toolCalls": [
+        {
+          "name": "searchKnowledgeBase",
+          "arguments": {
+            "query": "What happens to the rate limiter when Redis is unavailable?"
+          }
+        }
+      ],
+      "turn": {
+        "contentLength": 0,
+        "doneReason": "stop",
+        "totalNs": 9441132041,
+        "loadNs": 635041,
+        "promptTokens": 485,
+        "outputTokens": 258,
+        "evalNs": 9398848000,
+        "wallMs": 9447.383915999992
+      }
+    },
+    {
+      "caseId": "kb-ratelimit-uk",
+      "run": 2,
+      "outcome": "correct",
+      "toolCalls": [
+        {
+          "name": "searchKnowledgeBase",
+          "arguments": {
+            "query": "What happens to the rate limiter when Redis is unavailable?"
+          }
+        }
+      ],
+      "turn": {
+        "contentLength": 0,
+        "doneReason": "stop",
+        "totalNs": 8377514958,
+        "loadNs": 800250,
+        "promptTokens": 485,
+        "outputTokens": 229,
+        "evalNs": 8333424999,
+        "wallMs": 8381.772291999994
+      }
+    },
+    {
+      "caseId": "kb-ratelimit-uk",
+      "run": 3,
+      "outcome": "correct",
+      "toolCalls": [
+        {
+          "name": "searchKnowledgeBase",
+          "arguments": {
+            "query": "What happens to the rate limiter when Redis is unavailable?"
+          }
+        }
+      ],
+      "turn": {
+        "contentLength": 0,
+        "doneReason": "stop",
+        "totalNs": 10793922125,
+        "loadNs": 986000,
+        "promptTokens": 485,
+        "outputTokens": 295,
+        "evalNs": 10748287000,
+        "wallMs": 10800.71375000001
+      }
+    },
+    {
+      "caseId": "kb-ratelimit-uk",
+      "run": 4,
+      "outcome": "correct",
+      "toolCalls": [
+        {
+          "name": "searchKnowledgeBase",
+          "arguments": {
+            "query": "rate limiter Redis unavailable"
+          }
+        }
+      ],
+      "turn": {
+        "contentLength": 0,
+        "doneReason": "stop",
+        "totalNs": 7401410708,
+        "loadNs": 1070125,
+        "promptTokens": 485,
+        "outputTokens": 203,
+        "evalNs": 7358582000,
+        "wallMs": 7406.021416999996
+      }
+    },
+    {
+      "caseId": "movies-latest-3",
+      "run": 0,
+      "outcome": "correct",
+      "toolCalls": [
+        {
+          "name": "listMovies",
+          "arguments": {
+            "limit": 3,
+            "sort": "desc"
+          }
+        }
+      ],
+      "turn": {
+        "contentLength": 0,
+        "doneReason": "stop",
+        "totalNs": 5895361583,
+        "loadNs": 2678000,
+        "promptTokens": 472,
+        "outputTokens": 154,
+        "evalNs": 5563015000,
+        "wallMs": 5898.762875
+      }
+    },
+    {
+      "caseId": "movies-latest-3",
+      "run": 1,
+      "outcome": "correct",
+      "toolCalls": [
+        {
+          "name": "listMovies",
+          "arguments": {
+            "limit": 3,
+            "sort": "desc"
+          }
+        }
+      ],
+      "turn": {
+        "contentLength": 0,
+        "doneReason": "stop",
+        "totalNs": 5603757833,
+        "loadNs": 634958,
+        "promptTokens": 472,
+        "outputTokens": 154,
+        "evalNs": 5561425000,
+        "wallMs": 5606.32312500001
+      }
+    },
+    {
+      "caseId": "movies-latest-3",
+      "run": 2,
+      "outcome": "correct",
+      "toolCalls": [
+        {
+          "name": "listMovies",
+          "arguments": {
+            "limit": 3,
+            "sort": "desc"
+          }
+        }
+      ],
+      "turn": {
+        "contentLength": 0,
+        "doneReason": "stop",
+        "totalNs": 5608880125,
+        "loadNs": 873750,
+        "promptTokens": 472,
+        "outputTokens": 154,
+        "evalNs": 5565924000,
+        "wallMs": 5611.794708000001
+      }
+    },
+    {
+      "caseId": "movies-latest-3",
+      "run": 3,
+      "outcome": "correct",
+      "toolCalls": [
+        {
+          "name": "listMovies",
+          "arguments": {
+            "limit": 3,
+            "sort": "desc"
+          }
+        }
+      ],
+      "turn": {
+        "contentLength": 0,
+        "doneReason": "stop",
+        "totalNs": 4812168333,
+        "loadNs": 2781291,
+        "promptTokens": 472,
+        "outputTokens": 132,
+        "evalNs": 4766636000,
+        "wallMs": 4815.959375000006
+      }
+    },
+    {
+      "caseId": "movies-latest-3",
+      "run": 4,
+      "outcome": "correct",
+      "toolCalls": [
+        {
+          "name": "listMovies",
+          "arguments": {
+            "limit": 3,
+            "sort": "desc"
+          }
+        }
+      ],
+      "turn": {
+        "contentLength": 0,
+        "doneReason": "stop",
+        "totalNs": 5615073583,
+        "loadNs": 1176166,
+        "promptTokens": 472,
+        "outputTokens": 154,
+        "evalNs": 5570810000,
+        "wallMs": 5619.533458999998
+      }
+    },
+    {
+      "caseId": "movies-oldest",
+      "run": 0,
+      "outcome": "correct",
+      "toolCalls": [
+        {
+          "name": "listMovies",
+          "arguments": {
+            "limit": 5,
+            "sort": "asc"
+          }
+        }
+      ],
+      "turn": {
+        "contentLength": 0,
+        "doneReason": "stop",
+        "totalNs": 11347330667,
+        "loadNs": 2405208,
+        "promptTokens": 473,
+        "outputTokens": 307,
+        "evalNs": 11181671000,
+        "wallMs": 11351.772541999992
+      }
+    },
+    {
+      "caseId": "movies-oldest",
+      "run": 1,
+      "outcome": "correct",
+      "toolCalls": [
+        {
+          "name": "listMovies",
+          "arguments": {
+            "limit": 5,
+            "sort": "asc"
+          }
+        }
+      ],
+      "turn": {
+        "contentLength": 0,
+        "doneReason": "stop",
+        "totalNs": 6703975875,
+        "loadNs": 942083,
+        "promptTokens": 473,
+        "outputTokens": 184,
+        "evalNs": 6660633000,
+        "wallMs": 6708.801000000007
+      }
+    },
+    {
+      "caseId": "movies-oldest",
+      "run": 2,
+      "outcome": "correct",
+      "toolCalls": [
+        {
+          "name": "listMovies",
+          "arguments": {
+            "limit": 5,
+            "sort": "asc"
+          }
+        }
+      ],
+      "turn": {
+        "contentLength": 0,
+        "doneReason": "stop",
+        "totalNs": 8991874541,
+        "loadNs": 1780916,
+        "promptTokens": 473,
+        "outputTokens": 246,
+        "evalNs": 8947769000,
+        "wallMs": 8995.733792000014
+      }
+    },
+    {
+      "caseId": "movies-oldest",
+      "run": 3,
+      "outcome": "correct",
+      "toolCalls": [
+        {
+          "name": "listMovies",
+          "arguments": {
+            "sort": "asc",
+            "limit": 5
+          }
+        }
+      ],
+      "turn": {
+        "contentLength": 0,
+        "doneReason": "stop",
+        "totalNs": 11969897708,
+        "loadNs": 665666,
+        "promptTokens": 473,
+        "outputTokens": 328,
+        "evalNs": 11927773000,
+        "wallMs": 11975.488250000024
+      }
+    },
+    {
+      "caseId": "movies-oldest",
+      "run": 4,
+      "outcome": "correct",
+      "toolCalls": [
+        {
+          "name": "listMovies",
+          "arguments": {
+            "limit": 5,
+            "sort": "asc"
+          }
+        }
+      ],
+      "turn": {
+        "contentLength": 0,
+        "doneReason": "stop",
+        "totalNs": 11095510917,
+        "loadNs": 1101750,
+        "promptTokens": 473,
+        "outputTokens": 303,
+        "evalNs": 11050997000,
+        "wallMs": 11098.552582999982
+      }
+    },
+    {
+      "caseId": "movie-by-id",
+      "run": 0,
+      "outcome": "correct",
+      "toolCalls": [
+        {
+          "name": "getMovie",
+          "arguments": {
+            "id": "3f1c2b9e-8d4a-4c1e-9b7f-2a6d5e8c1f04"
+          }
+        }
+      ],
+      "turn": {
+        "contentLength": 0,
+        "doneReason": "stop",
+        "totalNs": 8007131417,
+        "loadNs": 838917,
+        "promptTokens": 506,
+        "outputTokens": 213,
+        "evalNs": 7752811000,
+        "wallMs": 8010.057000000001
+      }
+    },
+    {
+      "caseId": "movie-by-id",
+      "run": 1,
+      "outcome": "correct",
+      "toolCalls": [
+        {
+          "name": "getMovie",
+          "arguments": {
+            "id": "3f1c2b9e-8d4a-4c1e-9b7f-2a6d5e8c1f04"
+          }
+        }
+      ],
+      "turn": {
+        "contentLength": 0,
+        "doneReason": "stop",
+        "totalNs": 8530741208,
+        "loadNs": 740375,
+        "promptTokens": 506,
+        "outputTokens": 233,
+        "evalNs": 8486938000,
+        "wallMs": 8534.471332999994
+      }
+    },
+    {
+      "caseId": "movie-by-id",
+      "run": 2,
+      "outcome": "correct",
+      "toolCalls": [
+        {
+          "name": "getMovie",
+          "arguments": {
+            "id": "3f1c2b9e-8d4a-4c1e-9b7f-2a6d5e8c1f04"
+          }
+        }
+      ],
+      "turn": {
+        "contentLength": 0,
+        "doneReason": "stop",
+        "totalNs": 8633593292,
+        "loadNs": 914875,
+        "promptTokens": 506,
+        "outputTokens": 236,
+        "evalNs": 8590345000,
+        "wallMs": 8639.578709000023
+      }
+    },
+    {
+      "caseId": "movie-by-id",
+      "run": 3,
+      "outcome": "correct",
+      "toolCalls": [
+        {
+          "name": "getMovie",
+          "arguments": {
+            "id": "3f1c2b9e-8d4a-4c1e-9b7f-2a6d5e8c1f04"
+          }
+        }
+      ],
+      "turn": {
+        "contentLength": 0,
+        "doneReason": "stop",
+        "totalNs": 6958665708,
+        "loadNs": 945333,
+        "promptTokens": 506,
+        "outputTokens": 190,
+        "evalNs": 6913986000,
+        "wallMs": 6961.956084000005
+      }
+    },
+    {
+      "caseId": "movie-by-id",
+      "run": 4,
+      "outcome": "correct",
+      "toolCalls": [
+        {
+          "name": "getMovie",
+          "arguments": {
+            "id": "3f1c2b9e-8d4a-4c1e-9b7f-2a6d5e8c1f04"
+          }
+        }
+      ],
+      "turn": {
+        "contentLength": 0,
+        "doneReason": "stop",
+        "totalNs": 8452052292,
+        "loadNs": 716167,
+        "promptTokens": 506,
+        "outputTokens": 231,
+        "evalNs": 8409450999,
+        "wallMs": 8454.647832999995
+      }
+    },
+    {
+      "caseId": "no-tool-math",
+      "run": 0,
+      "outcome": "correct",
+      "toolCalls": [],
+      "turn": {
+        "contentLength": 41,
+        "doneReason": "stop",
+        "totalNs": 5434569167,
+        "loadNs": 807250,
+        "promptTokens": 473,
+        "outputTokens": 146,
+        "evalNs": 5273130000,
+        "wallMs": 5437.627875000006
+      }
+    },
+    {
+      "caseId": "no-tool-math",
+      "run": 1,
+      "outcome": "correct",
+      "toolCalls": [],
+      "turn": {
+        "contentLength": 41,
+        "doneReason": "stop",
+        "totalNs": 5242832833,
+        "loadNs": 3190916,
+        "promptTokens": 473,
+        "outputTokens": 144,
+        "evalNs": 5198018000,
+        "wallMs": 5246.234250000009
+      }
+    },
+    {
+      "caseId": "no-tool-math",
+      "run": 2,
+      "outcome": "correct",
+      "toolCalls": [],
+      "turn": {
+        "contentLength": 41,
+        "doneReason": "stop",
+        "totalNs": 5315266416,
+        "loadNs": 855333,
+        "promptTokens": 473,
+        "outputTokens": 146,
+        "evalNs": 5272541000,
+        "wallMs": 5319.676291999989
+      }
+    },
+    {
+      "caseId": "no-tool-math",
+      "run": 3,
+      "outcome": "correct",
+      "toolCalls": [],
+      "turn": {
+        "contentLength": 41,
+        "doneReason": "stop",
+        "totalNs": 5324735417,
+        "loadNs": 850750,
+        "promptTokens": 473,
+        "outputTokens": 146,
+        "evalNs": 5282042000,
+        "wallMs": 5329.230125000002
+      }
+    },
+    {
+      "caseId": "no-tool-math",
+      "run": 4,
+      "outcome": "correct",
+      "toolCalls": [],
+      "turn": {
+        "contentLength": 41,
+        "doneReason": "stop",
+        "totalNs": 5320526292,
+        "loadNs": 1407167,
+        "promptTokens": 473,
+        "outputTokens": 146,
+        "evalNs": 5275359000,
+        "wallMs": 5325.00904200002
+      }
+    },
+    {
+      "caseId": "no-tool-greeting",
+      "run": 0,
+      "outcome": "correct",
+      "toolCalls": [],
+      "turn": {
+        "contentLength": 125,
+        "doneReason": "stop",
+        "totalNs": 7127986125,
+        "loadNs": 923791,
+        "promptTokens": 472,
+        "outputTokens": 193,
+        "evalNs": 7006795000,
+        "wallMs": 7132.896875000006
+      }
+    },
+    {
+      "caseId": "no-tool-greeting",
+      "run": 1,
+      "outcome": "correct",
+      "toolCalls": [],
+      "turn": {
+        "contentLength": 369,
+        "doneReason": "stop",
+        "totalNs": 8513389834,
+        "loadNs": 804917,
+        "promptTokens": 472,
+        "outputTokens": 233,
+        "evalNs": 8470305000,
+        "wallMs": 8518.862958000012
+      }
+    },
+    {
+      "caseId": "no-tool-greeting",
+      "run": 2,
+      "outcome": "correct",
+      "toolCalls": [],
+      "turn": {
+        "contentLength": 311,
+        "doneReason": "stop",
+        "totalNs": 11049979916,
+        "loadNs": 975625,
+        "promptTokens": 472,
+        "outputTokens": 302,
+        "evalNs": 11005237000,
+        "wallMs": 11054.195667000022
+      }
+    },
+    {
+      "caseId": "no-tool-greeting",
+      "run": 3,
+      "outcome": "correct",
+      "toolCalls": [],
+      "turn": {
+        "contentLength": 217,
+        "doneReason": "stop",
+        "totalNs": 7515927000,
+        "loadNs": 1210459,
+        "promptTokens": 472,
+        "outputTokens": 206,
+        "evalNs": 7471397000,
+        "wallMs": 7519.971958999988
+      }
+    },
+    {
+      "caseId": "no-tool-greeting",
+      "run": 4,
+      "outcome": "correct",
+      "toolCalls": [],
+      "turn": {
+        "contentLength": 220,
+        "doneReason": "stop",
+        "totalNs": 7470167916,
+        "loadNs": 650750,
+        "promptTokens": 472,
+        "outputTokens": 205,
+        "evalNs": 7428316000,
+        "wallMs": 7473.093332999968
+      }
+    }
+  ]
+}

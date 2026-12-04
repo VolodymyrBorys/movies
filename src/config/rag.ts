@@ -10,7 +10,7 @@ import { z } from "zod";
 
 const nonEmpty = z.string().min(1);
 
-const httpUrl = z.string().refine(
+export const httpUrl = z.string().refine(
   (value) => {
     try {
       const { protocol } = new URL(value);
