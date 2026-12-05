@@ -1,0 +1,28 @@
+# P9.5d — scale the API on CPU. Reads metrics.k8s.io (metrics-server, deploy/k8s/metrics-server);
+# without it the HPA shows <unknown> and keeps the current replica count.
+#
+# Utilization is relative to the CPU *request* (api.yaml: 100m): target 50% = 50m per pod.
+# Baseline (P9.5c): ~0.035 cores per 100 req/s per pod → scale-out from ~280 req/s total with
+# 2 pods (hypothesis until the P9.5d run). desired = ceil(current × currentUtil / target).
+apiVersion: autoscaling/v2
+kind: HorizontalPodAutoscaler
+metadata:
+  name: movies-api
+spec:
+  scaleTargetRef:
+    apiVersion: apps/v1
+    kind: Deployment
+    name: movies-api
+  # 2 = the availability floor (PDB minAvailable 1 + one pod per worker node).
+  # 4 = 2 kind workers × 2; the limit is the laptop, not the cluster.
+  minReplicas: 2
+  maxReplicas: 4
+  metrics:
+    - type: Resource
+      resource:
+        name: cpu
+        target:
+          type: Utilization
+          averageUtilization: 50
+  # behavior: defaults on purpose for the first run (scale-up: no stabilization, up to
+  # +100% or +4 pods per 15 s; scale-down: 300 s stabilization window). Tune after measuring.

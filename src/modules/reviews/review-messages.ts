@@ -1,4 +1,5 @@
 import { z } from "zod";
+import { movieIdSchema } from "../movies/validation/movie-id-params.ts";
 
 // Broker message contract between the API (producer, via message_outbox) and the review
 // consumer (P5.4). Changing a field is a contract change: bump schemaVersion and keep the
@@ -19,7 +20,9 @@ export interface ReviewRequestedMessage {
 const reviewRequestedMessageSchema = z.object({
   schemaVersion: z.literal(1),
   jobId: z.uuid(),
-  movieId: z.uuid(),
+  // Not z.uuid(): seeded movie ids are not RFC 9562 (see movieIdSchema). Same set of ids as
+  // the API accepts, so a job the API created is never rejected here as malformed.
+  movieId: movieIdSchema,
   movieVersion: z.number().int().min(1),
 });
 

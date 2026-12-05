@@ -31,6 +31,10 @@ services:
       - --storage.tsdb.retention.time=7d
       # Allows `curl -X POST localhost:9090/-/reload` after editing rules.
       - --web.enable-lifecycle
+      # P9.5: accepts samples from the in-cluster agent (deploy/k8s/monitoring) on
+      # /api/v1/write. No auth: anything that reaches :9090 can write series.
+      # LAB: simplified — production would put TLS + auth in front of the receiver.
+      - --web.enable-remote-write-receiver
     ports:
       - "127.0.0.1:9090:9090"
     volumes:

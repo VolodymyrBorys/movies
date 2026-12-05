@@ -1,0 +1,179 @@
+# Containers and Kubernetes (P9) — progress
+
+_Last updated: 2026-12-04 (P9.1–P9.3 done, commits `2b0c95a`, `c475504`, `3858e4a`; P9.4 done, run on kind by the owner) · Code and manifests are the source of truth. Plan and owner decisions: `docs/learning/current-phase.md`._
+
+## Status
+
+- **Image** (P9.1): `Dockerfile` + `.dockerignore`; one image for api / worker / migrate. Built, run, scanned by the owner.
+- **Cluster** (P9.2): kind `deploy/kind/cluster.yaml`, 1 control-plane + 2 workers; stateful deps on the host.
+- **Manifests** (P9.3): `deploy/k8s/` (kustomize), applied on kind by the owner: 2 API pods Ready on two nodes, worker consumers running, `/readyz`, movies list and knowledge-base search ok through host `:8080`.
+- **Migrations Job** (P9.4): `deploy/k8s/{shared,app,migrate}` + `deploy/k8s/deploy.sh` — run on kind by the owner: Job `nothing to do`, app unchanged, rollouts ok.
+- Not done: exercises under load (P9.5), in-cluster stateful deps (P9.6, optional).
+
+Who runs what: the assistant writes files and renders manifests offline (`kubectl kustomize`); docker, kind, kubectl against the cluster, trivy and kubeconform schema download run on the owner's machine (sandbox: no `~/.docker`, no `~/.kube`, TLS to raw.githubusercontent.com fails).
+
+## Image (P9.1)
+
+| Decision | Why | Failure mode / trade-off |
+| --- | --- | --- |
+| No build step, `.ts` shipped as is | Node 26 strips types at load; typecheck runs before the build | A type error is not caught by `docker build` |
+| Base `node:26.13.1-bookworm-slim` pinned by index digest | Same OS/Node bits on every rebuild | Security fixes don't arrive by themselves: refresh the digest deliberately (`docker buildx imagetools inspect`) |
+| `npm ci --omit=dev --ignore-scripts` | No registry code runs at build time (only `protobufjs` had a script: a version check) | A future native package would silently break at runtime |
+| Delete `typescript` + `@typescript/*` after `npm ci` | `@qdrant/js-client-rest` declares `typescript` a required peer → npm installs it in prod; its runtime JS never imports it (checked). TS 7 native `tsc` = 15 HIGH (Go stdlib). `--omit=peer` doesn't help: also our devDependency, so the lockfile doesn't flag it peer-only | If qdrant ever imports it at runtime, startup fails (`ERR_MODULE_NOT_FOUND`) |
+| Delete npm/npx/corepack in the runtime stage | Runtime never calls npm (all processes are `node <file>`); 25 of 32 node-pkg findings were npm's own modules | Hides, doesn't shrink: the bytes stay in the base layer (image 452 MB) |
+| `USER 1000:1000` (numeric), files owned by root | `runAsNonRoot` can only verify a number; the process can't rewrite its code | — |
+| Exec-form `CMD ["node","src/server.ts"]` | node is PID 1 and gets SIGTERM directly; `sh -c` would not forward it | — |
+| `NODE_ENV` not set in the image | `production` requires `PG_SSL=verify-full` (env.ts) — per environment | — |
+| No `HEALTHCHECK` (trivy DS-0026 LOW accepted) | Kubernetes ignores it, uses its own probes | — |
+| Tracing not loaded by default | `--import ./src/instrumentation.ts` statically loads the OTel SDK; add it to the command when needed | — |
+| `.dockerignore` allow-list | `.env*`, `.git`, docs, tests never reach the build context | A new runtime directory must be allow-listed |
+
+Dependency fixes found by the image work (owner ran npm, 2026-12-04): `redis` was a devDependency reaching prod only via the deprecated stub `@types/redis` (`redis: "*"`) → moved to `dependencies` (`^6.4.0`, runtime 6.3.0 → 6.4.0); `ws` 8.22.1 → 8.23.1; unused `pdfjs-dist` (native `@napi-rs/canvas`) and `mammoth` removed.
+
+### Scan results (trivy 0.77.0, HIGH+CRITICAL, owner, 2026-12-04)
+
+| Target | First build | After fixes | Notes |
+| --- | --- | --- | --- |
+| debian 12.15 | 23 (22 H, 1 C) | 23 | C = zlib CVE-2023-45853 (minizip API, Debian `will_not_fix`); 4 Debian-fixed (libpam, libzstd1, zlib1g CVE-2026-85091) not yet in the base; rest in tools the app never runs |
+| node-pkg | 32 (31 H, 1 C) | 7 (6 H, 1 C) | left: undici 7.29.1 ×4 (exact pin of the qdrant client), cross-spawn 7.0.6 ×2 incl. the C (Windows-only), ws ×1 (fixed after this scan by the bump; re-scan totals after the dependency changes not reported) |
+| gobinary (`tsc`) | 15 H | 0 | — |
+
+Base comparison (OS layer): `26-bookworm-slim` re-published 2026-12-01 has the same 23 / 10 unique CVEs as the pinned digest → no refresh now; `26-trixie-slim` (debian 13.8) 51 H / 14 unique (util-linux, sqlite, openssl) → **not cleaner, bookworm stays**. Trivy advisories checked for 0.77.0: the March 2026 supply-chain compromise affected only binary 0.69.4 (GHSA-69fq-xp46-6x23).
+
+## Cluster (P9.2)
+
+- 1 control-plane + 2 workers: kind keeps the control-plane taint when workers exist, so app pods use two nodes — enough for rolling updates across nodes, PDB vs `kubectl drain`, topology spread.
+- Host `127.0.0.1:8080` → NodePort 30080 (fixed at creation). Not `kubectl port-forward`: it tunnels through the API server to one pod, useless for load tests.
+- Image into nodes with `kind load docker-image` (no registry); node image = kind v0.33.0 default (not pinned, `LAB:`).
+- From a pod, `host.docker.internal` reaches PG, Redis, RabbitMQ, Qdrant, Ollama (TCP check with our own image, owner).
+
+## Manifests (P9.3)
+
+Layout and every setting are commented in `deploy/k8s/**/*.yaml` (since P9.4: `shared/` component, `app/`, `migrate/`); the reasoning in short:
+
+| Mechanism | Setting | Why / failure mode |
+| --- | --- | --- |
+| Config | `configMapGenerator` (`movies-config-<hash>`) | A value change changes the pod template → rollout; a plain ConfigMap changes silently. Old hashed ConfigMaps stay until deleted |
+| Secret | `movies-secrets` created by the owner (`kubectl create secret`), never in git | No hash suffix → after a change `kubectl rollout restart` |
+| Host deps | ExternalName Services `postgres`, `redis`, `rabbitmq`, `qdrant` → `host.docker.internal` | DNS CNAME only (no proxy, no endpoints). Stable names: P9.6 swaps a Service, not app config. HTTP clients send `Host: <service>` — **Ollama rejects that (403)** → `OLLAMA_URL=http://host.docker.internal:11434`, no Service |
+| Rollout | api ×2, `maxSurge 1` / `maxUnavailable 0` | Never below 2 ready pods; if the new pod never gets Ready the rollout waits (old pods kept, `progressDeadlineSeconds` default 600) — seen live with a wrong Secret |
+| Shutdown (api) | `SHUTDOWN_DELAY_MS=5000`, grace 30 s, no preStop | `/readyz` 503 at SIGTERM, keep serving 5 s while endpoints drop the pod; both preStop and the delay would add up against the 15 s force-exit |
+| Shutdown (worker) | grace 50 s | Drain 25 s + abort grace, force-exit 40 s; shorter grace = SIGKILL mid-drain → redelivery instead of release |
+| Probes (api) | startup + liveness `/healthz`, readiness `/readyz` | Liveness without dependency checks: a DB outage must not restart every pod |
+| Probes (worker) | startup + liveness on `/metrics:3002` | Only proves the event loop; no worker health endpoint (`LAB:`) |
+| Resources | api 250m/256Mi req, 512Mi mem limit; worker 100m/192Mi, 384Mi; **no CPU limits** | CFS quota throttles even with idle CPU. Numbers are a hypothesis until P9.5 |
+| Availability | topology spread (ScheduleAnyway), PDB `minAvailable: 1` (api only) | PDB on a 1-replica worker would block every drain |
+| Security | PSA `restricted` on the namespace; non-root, read-only root FS + `emptyDir` `/tmp`, `drop: [ALL]`, `RuntimeDefault` seccomp, no SA token, `enableServiceLinks: false` | The app writes no files (checked) |
+| Image | `imagePullPolicy: Never` | A forgotten `kind load` fails fast instead of pulling someone else's `docker.io/library/movies` |
+
+Bring-up findings (owner, 2026-12-04): placeholder `...` from the assistant's Secret command stored verbatim (`role "..." does not exist`); `PG_DATABASE` guessed from `.env.example` (`movies`) while the local DB is `nebula`; Ollama 403 (above); the hypothesis that RabbitMQ `guest` (loopback-only) fails from a pod was **wrong** — Docker Desktop proxies `host.docker.internal`, so the host sees loopback.
+
+## Known issues / open
+
+- API start failure is a raw stack trace (unhandled rejection from `start()`, `src/server.ts:152`), not a pino JSON line; the worker logs `Worker failed to start` properly.
+- Prometheus scraping of pods: solved by the in-cluster agent (option B, below). Owner, 2026-12-05: `host.docker.internal:9090/-/ready` from a pod → 200 (a port published by a compose container is reachable too); applied on kind, `up{cluster="kind-movies"}` = 4 series, all 1 (2 api, worker, agent); `prometheus_remote_storage_samples_failed_total` 0. `npm run k8s:validate`: 7/7, 10/10, 6/6 valid.
+- Resources unmeasured; image size after the dependency cleanup not reported.
+- `.env.example` is the only documented env source; real values (DB name, users) live in the owner's `.env` and the cluster Secret.
+
+## Migrations Job (P9.4)
+
+Deploy = `deploy/k8s/deploy.sh` (`kubectl apply -k deploy/k8s` no longer exists): context guard (`kind-movies`, `KUBE_CONTEXT` override) → Secret present → delete previous Job → apply `migrate/` → poll the Job until `Complete` or `Failed` / 330 s → apply `app/` → `rollout status` api + worker.
+
+| Decision | Why | Failure mode / trade-off |
+| --- | --- | --- |
+| Separate Job before the app (option A; not an init container, not a Helm hook) | One runner per deploy; a failed migration stops the deploy while the old pods keep serving | Needs a script for ordering. Init container: replicas race for the advisory lock (`advisoryLockMode: "fail"` → restarts), runs on every scale-out, a failed migration leaves all new pods in `Init` |
+| `shared/` as a kustomize `Component` (namespace, external Services, `configMapGenerator`, `images`, labels) | The image tag and the ConfigMap hash are defined once: the Job migrates with the same image the Deployments roll out | Both overlays render the namespace + Services (applied twice = no-op) |
+| Delete the old Job before apply | A Job's pod template is immutable: a new tag / ConfigMap hash cannot be applied over it | Between delete and the new Job there is no migration record in the cluster (logs: `ttlSecondsAfterFinished` 1 day otherwise) |
+| Poll `Complete`/`Failed`, not `kubectl wait --for=condition=complete` | `wait` on a failed Job blocks until its timeout | — |
+| `backoffLimit: 2`, `restartPolicy: Never`, `activeDeadlineSeconds: 300` | Retry is safe (one transaction per migration, applied ones skipped); covers `lock_timeout=5s`, a concurrent runner, PG restart. `Never` keeps each failed attempt's pod and logs | Bad SQL fails 3× and the deploy stops (intended). A long backfill does not fit in 300 s — it belongs in its own batched job |
+| Migrations run while old pods serve | No downtime window | **Expand/contract only**: a destructive migration together with the code that stops using the column breaks the old pods during the rollout |
+
+`app/` renders byte-identical to the pre-P9.4 `deploy/k8s` (diffed 2026-12-04) → applying it changes nothing in the running Deployments.
+
+## Verification
+
+- Assistant (P9.4): `kubectl kustomize` renders `migrate/` (namespace, ConfigMap, 4 Services, Job) and `app/` (10 objects, byte-identical to HEAD `3858e4a`'s render, same ConfigMap hash in both overlays); `bash -n deploy.sh`.
+- Owner (P9.4): `npm run k8s:validate` 7/7 (migrate) + 10/10 (app) valid; `deploy.sh`: Job Complete (`No migrations to run!` / `up: nothing to do`), Deployments/Services/ConfigMap `unchanged`, PDB `configured` (unexplained: render is identical — check with `kubectl diff -k deploy/k8s/app`), both rollouts successful. Failure path (Job `Failed` → no rollout) not exercised.
+- Owner: `npm run k8s:validate` before P9.4: 10/10 valid.
+- Assistant: `npx tsc -p .` 0, unit suite 893/893 (+1 skipped) after the dependency changes; offline import check (every bare import of shipped code is a prod dependency); `kubectl kustomize deploy/k8s` renders 10 objects, same hashed ConfigMap referenced by both Deployments.
+- Owner: build, run, `/healthz`/`/readyz`, `docker stop`, two trivy scans + base comparison, `npm run test:integration` (counts not reported), kind cluster + host reachability, `kubectl apply -k`, rollout, `/readyz`, `GET /v1/movies`, knowledge-base search, worker logs.
+
+## Metrics from pods (P9.5 prerequisite, option B, 2026-12-05)
+
+`deploy/k8s/monitoring/`: Prometheus **agent mode** in namespace `monitoring` discovers pods in `movies` (`kubernetes_sd_configs`, role `pod`), scrapes api (port `http`, `/v1/metrics`) and worker (port `metrics`, `/metrics`), and remote-writes to the host Prometheus (`--web.enable-remote-write-receiver` in `observability/compose.yml`). Applied separately: `kubectl --context kind-movies apply -k deploy/k8s/monitoring`.
+
+| Decision | Why | Failure mode / trade-off |
+| --- | --- | --- |
+| In-cluster discovery (B), not a NodePort + static scrape (A) or kube-prometheus-stack (C) | Per-pod series (load split, rollout, restarts) are what P9.5 measures; A sees one Service, C hides the mechanism (Helm/operator) | One more component + RBAC |
+| Agent + remote_write to the host, not federation | Push outward via `host.docker.internal`; federation needs a NodePort mapping → recreate the kind cluster. One datasource for Grafana and alerts | Receiver has no auth (`LAB:`); WAL in `emptyDir` → a host outage longer than the agent's lifetime is a gap |
+| Role + RoleBinding in `movies` (pods get/list/watch), discovery limited to that namespace | Least privilege, no ClusterRole | Wrong RBAC = 0 targets + "forbidden" in the agent log, silently |
+| Job names = host jobs (`movies-api`/`movies-worker`), `external_labels: cluster=kind-movies`, labels `pod`/`node`/`namespace` | Existing alerts, SLO rules and dashboards cover the pods without edits | Run host app **or** kind, not both: `sum by job` rules would mix them. Each rollout creates new `pod` series |
+| `strategy: Recreate` | Two overlapping agents would write identical series twice (duplicate/out-of-order rejections) | Scrape gap during an agent update |
+| hashed `configMapGenerator` for `prometheus.yml` | A config change recreates the agent (no reload of a mounted file) | — |
+
+cAdvisor added in P9.5c (below). kube-state-metrics not added: OOMKilled reason and `restartCount` come from `kubectl get/describe`, restarts from `changes(nodejs_process_start_time_seconds)`; reconsider for HPA status dashboards (P9.5d).
+
+## P9.5a Rolling update under load (plan approved 2026-12-05; runs pending)
+
+Scenario `load/k6/rollout.ts` (`npm run k6:rollout`, `BASE_URL=http://127.0.0.1:8080` → NodePort): constant-arrival-rate reads (list = cached, by id = primary; ids from `setup`), default 100 req/s × 3 m, pass = `http_req_failed == 0` and `dropped_iterations == 0`; summary splits failures into connection-level (status 0) / 5xx / other with first/last failure time (s from start). `-e REUSE=0` = `noConnectionReuse`. Trigger ~30 s in: `kubectl --context kind-movies -n movies rollout restart deploy/movies-api` (same pod-template change as a new image tag, no build).
+
+Two failure mechanisms (hypotheses): (1) new connections routed to a terminating pod before kube-proxy drops its endpoint — covered by `SHUTDOWN_DELAY_MS=5000`; (2) keep-alive: kube-proxy balances per TCP connection, so existing connections keep hitting the old pod until `server.close()` closes them — the delay does not help; a request racing the close of an idle connection fails, but Go's HTTP client (k6) retries idempotent requests on a reused connection, which may hide it for GET. Node's behaviour for keep-alive connections after `close()` not checked.
+
+| Run | Config | Hypothesis | Result |
+| --- | --- | --- | --- |
+| R1 | current, keep-alive, `rollout restart` | 0 failures | **0 conn / 0 5xx** (owner, 2026-12-05); threshold failed on 7740 × 400 — not the rollout, see below. Redo after the fix |
+| R2 | current, `REUSE=0`, `rollout restart` | 0 failures (5 s covers endpoint propagation) | **0 conn / 0 5xx**; same 7740 × 400. Connect time avg 0.36 ms (R1 ≈ 0) → no reuse confirmed. Redo after the fix |
+| R1b | image `p9.1` → `p9.5` via `deploy.sh` (Job + rolling update), keep-alive | 0 failures from the rollout | **0 conn / 0 5xx** (owner, 2026-12-05). 1990 × 400 at 0.07–47.1 s = by-id requests still served by the old `p9.1` pods (the bug) until the last one left → the error stream doubles as the rollout timeline. Max latency 66 ms |
+| R2b | `p9.5`, `REUSE=0`, `rollout restart` | 0 failures | **pass: 0 / 18001 failed**, 0 dropped, p99 4.2 ms, max 53 ms |
+| R3 (optional) | `SHUTDOWN_DELAY_MS=0`, `REUSE=0` | connection failures → the delay is what makes R2 clean | — |
+| R4 (optional) | `SHUTDOWN_DELAY_MS=0`, keep-alive | do Go retries hide them? | — |
+
+Watch during a run: `kubectl -n movies get pods -w`; Prometheus `sum by (pod) (rate(http_requests_total{cluster="kind-movies"}[30s]))` (15 s scrape: coarse).
+
+**Finding (R1/R2, 2026-12-05): the API rejected its own ids.** 7740 of 9000 by-id requests → 400, spread evenly over 0–180 s and identical in both runs (deterministic per id, not time). `movie-id-params.ts` used `z.uuid()`: Zod 4 checks RFC 9562 version/variant bits; seeded ids are `md5(...)::uuid` (any hex, which the PG `uuid` column accepts) → 134 / 1000 seeded ids accepted (7 of the 50 ids the scenario used). Ids created via POST (`gen_random_uuid()`, v4) pass, so earlier tests never hit it. Fix: `movieIdSchema = z.guid()` for the HTTP params and `review.requested.movieId` (otherwise a review job for a seeded movie would be dead-lettered by the worker); regression test `movie-id-params.test.ts`. The agent's `getMovie` keeps `z.uuid()` for now (fixture prompt hash; P8 open item). Summaries: `docs/perf/runs/2026-12-05T07-01-44-064Z-rollout-r1.json`, `...07-05-12-629Z-rollout-r2.json`.
+
+**Conclusion (2026-12-05):** two rollouts (`deploy.sh` with a new image, `rollout restart`) under 100 req/s produced **zero connection errors and zero 5xx**, with keep-alive and with a new connection per request; latency max ≤ 66 ms. Limits of the evidence: GET only (Go's k6 client retries idempotent requests on a reused connection, so a keep-alive close race would be hidden — not measured); one run each; a strict R1 pass on the fixed image (`rollout restart`) not run separately. R3/R4 (`SHUTDOWN_DELAY_MS=0`) not run → that the delay is what makes R2 clean remains a hypothesis.
+
+## P9.5b Kill a pod under load (owner runs 2026-12-05; `rollout.ts`, 100 req/s, keep-alive)
+
+| Run | How | Result | Reading (hypotheses until logs/`error_code` are checked) |
+| --- | --- | --- | --- |
+| K1 | `kubectl delete pod --grace-period=0 --force` (api pod) | **0 / 18000 failed**; max latency 109 ms | The pod object disappears at once → endpoints update before the process stops; the kubelet still sends SIGTERM, so the app's own shutdown ran (not confirmed: exit code / "Graceful shutdown timed out" in the pod log not checked). 109 ms max may be a hidden retry on a reused connection |
+| K2 | crash: `kill -9` of the node process from the kind node (`crictl inspect` → pid) | **2 connection errors** at 40.85–40.89 s, 0 5xx; max latency 47 ms | Requests on keep-alive connections to the killed process fail; few because at 100 req/s × ~1.5 ms only a few VUs/connections are active. New connections into the dead pod (refused until the kubelet marks it not ready) did not show up — with keep-alive almost none are opened. `error_code`, `RESTARTS`, restart duration not reported |
+
+| K2b | crash as K2, `REUSE=0` (new connection per request) | **0 / 18000 failed**; max latency 61 ms, max connect 11.8 ms | **Unconfirmed: the kill itself was not verified** (no `RESTARTS`/exit 137 reported; an empty `$CID`/`$PID` would make `kill -9` a no-op). If it did restart, the expected refused-connection window (kill → kubelet not-ready → endpoint removed) was below the 20 ms request spacing per pod, or Docker Desktop's port proxy masks it — unchecked. **Open (deferred by the owner 2026-12-05):** `kubectl -n movies get pods -o custom-columns=...restartCount,lastState.terminated.exitCode/finishedAt,state.running.startedAt` or `changes(nodejs_process_start_time_seconds{cluster="kind-movies",job="movies-api"}[1h])` for the 08:16–08:19 UTC run; if no restart → repeat with `echo "$CID $PID"` before the kill |
+
+Contrast with P9.5a: graceful paths (rollout, force delete) 0 errors; a crash loses what is in flight on the dead process's connections. A slow endpoint would be needed to lose requests that are mid-processing (not run).
+
+## P9.5c Memory: cAdvisor, baseline, OOMKill (steps 1–4 approved 2026-12-05)
+
+Step 1 (done 2026-12-05; owner: applied on kind, `up{job="kubelet-cadvisor"}` 3/3 = 1 — the kind kubelet accepts the ServiceAccount token): job `kubelet-cadvisor` in the agent — `role: node` → kubelet `https://<node>:10250/metrics/cadvisor`, ServiceAccount token, `insecure_skip_verify` (kind kubelet cert is self-signed, `LAB:`), ClusterRole `prometheus-agent-kubelet` (`nodes` get/list/watch, `nodes/metrics` get; not `nodes/proxy`, which also reaches exec/attach). `metric_relabel_configs` keep 8 series families (working set, rss, cache, memory limit, OOM events, CPU usage, CFS periods/throttled) and namespaces `movies`/`monitoring` only.
+
+Why cAdvisor: the OOM killer acts on the cgroup (limit vs `container_memory_working_set_bytes`, which includes active page cache and non-heap memory), not on the RSS or V8 heap the app reports (`nodejs_process_resident_memory_bytes`, `nodejs_nodejs_heap_*`). The exercise compares the three.
+
+Planned: step 2 baseline (idle / 100 / 400 req/s) → step 3 a too-low limit in a rollout (expect `OOMKilled` → `CrashLoopBackOff`, rollout stalls on `maxUnavailable: 0`, old pods keep serving, 0 errors under k6) → step 4 limit just above idle + load (which fires first: kernel OOMKill, exit 137, or V8 heap OOM, exit 134 — Node's heap limit vs cgroup limit in v26 not checked). Limits in steps 3–4 are temporary, not committed.
+
+Step 2 baseline (owner, 2026-12-05; `rollout.ts` reads, list cached + by id; max over each 3-min window, per api pod):
+
+| Window | api working set | api CPU (avg cores/pod) | worker working set | k6 p99 / max |
+| --- | --- | --- | --- | --- |
+| idle | 84 MiB | 0.01 | 69 MiB | — |
+| 100 req/s (50/pod) | 87–88 MiB | 0.04 | 69 MiB | 7.6 / 63 ms, 0 failed |
+| 400 req/s (200/pod) | 89–91 MiB | 0.06–0.07 | 69 MiB | 5.6 / 85 ms, 0 failed |
+
+V8 `heap_size_limit` in an api pod with `limits.memory: 512Mi`: **268 MiB** (≈ 52% of the cgroup limit → Node 26 sizes the heap from the container limit). CFS throttling series are absent: no CPU limit = no CFS quota, so there is nothing to throttle (decision P9.3). Process RSS / V8 heap used: the first query used unprefixed names — the app registers default metrics with `prefix: "nodejs_"` (`nodejs_process_resident_memory_bytes`, `nodejs_nodejs_heap_size_used_bytes`, `nodejs_process_start_time_seconds`); re-query pending. Only the cached/primary read path was measured: RAG, agent and review endpoints may allocate far more (not measured).
+
+Step 3 bad limit in a rollout (owner, 2026-12-05 09:07–09:11 UTC): `kubectl set resources deploy/movies-api -c api --requests=memory=48Mi --limits=memory=48Mi` under `rollout.ts` 100 req/s × 4 m, then `rollout undo`. k6: **0 / 24001 failed**, 0 dropped, p99 7.7 ms, max 277 ms — a broken rollout caused no outage (`maxUnavailable: 0` kept both old pods). **Not recorded (deferred by the owner):** termination reason / exit code (OOMKilled 137 vs V8 heap OOM 134), restart count, whether `rollout status` timed out, the 277 ms max. The crashed pod is gone after the undo; what can still be checked afterwards: `sum(increase(container_oom_events_total{namespace="movies",container="api"}[15m]))` at 09:11 UTC (0 would mean V8 died first, not the kernel), `kubectl -n movies rollout history deploy/movies-api`.
+
+Right-sizing (option A, owner 2026-12-05; step 4 skipped: no allocation-heavy endpoint on the measured path): api `requests` cpu 250m → **100m**, memory 256Mi → **128Mi**; `limits.memory` 512Mi → **256Mi** (hypothesis: RAG/agent/review not measured). Worker unchanged (ingestion memory not measured). Applied by `deploy.sh` under `rollout.ts` 100 req/s: **0 / 18001 failed**, p99 6.9 ms, max 197 ms. V8 heap limit at 256Mi not reported.
+
+## P9.5d HPA on CPU (plan approved 2026-12-05; applied and run by the owner 2026-12-05)
+
+- `deploy/k8s/metrics-server/`: upstream `components.yaml` v0.9.1 **vendored unmodified** (sha256 in the kustomization), one patch `--kubelet-insecure-tls` (kind's self-signed kubelet certs, `LAB:`). Upstream: kube-system, own RBAC (`nodes/metrics`, pods/nodes read, auth delegation), APIService `insecureSkipTLSVerify: true` (`LAB:`). Applied separately; `k8s:validate` renders it.
+- `deploy/k8s/app/hpa.yaml`: `autoscaling/v2`, min 2 / max 4, CPU `averageUtilization: 50` of the 100m request (= 50m per pod), `behavior` defaults (scale-up immediate, scale-down 300 s window).
+- `api.yaml` without `replicas` (the HPA owns the count). One-time migration: `kubectl apply edit-last-applied` to drop `spec.replicas`, otherwise client-side apply deletes the field and the Deployment falls to 1 replica until the HPA reacts.
+- `load/k6/hpa-stairs.ts` (`npm run k6:hpa`): `ramping-arrival-rate`, `STAGES` default `100:2m,400:4m,800:4m,100:6m` (10 s ramps), pass = 0 failed, 0 dropped.
+
+Expectation (from the P9.5c baseline, ~0.035 cores per 100 req/s per pod): 100 req/s ≈ 35% → 2 pods; 400 req/s ≈ 140% with 2 pods → desired ⌈2 × 140/50⌉ = 6 → capped at **4**; scale-in to 2 about 5 min after the load drops. Risks: 800 req/s through Docker Desktop's port proxy untested (dropped iterations = generator limit); if the laptop's CPU is the bottleneck, more pods add no throughput. Custom-metric HPA (RPS / queue depth) needs prometheus-adapter (the in-cluster agent has no query API) — separate step.
+
+Run h1 (owner, 2026-12-05, default stairs): **HPA scaled to 4 replicas, k6 reported no failed requests** (owner's words). **Evidence missing:** the k6 summary JSON is not in `docs/perf/runs/` (run from another directory or the run did not finish the summary), and the HPA timeline was not shared → not measured: at which step and after how many seconds the HPA scaled out, the scale-in time, latency per step, dropped iterations at 800 req/s, `kubectl top` vs cAdvisor. Whether the first `deploy.sh` after removing `replicas` dropped to 1 pod: not reported.

@@ -1,0 +1,75 @@
+# P9.4 — database migrations as a Job, run by `deploy/k8s/deploy.sh` before the Deployments.
+# Same image as the app, different command (`node scripts/migrate.ts up`, see Dockerfile).
+#
+# Migrations run while the OLD pods still serve traffic (and, during the rollout, old and new pods
+# run side by side), so every migration must be compatible with both app versions: expand/contract
+# only (CLAUDE.md → migrations). A destructive migration in the same deploy as the code that stops
+# using a column would break the old pods for the length of the rollout.
+#
+# A Job's pod template is immutable: a new image tag or ConfigMap hash cannot be applied over the
+# old Job. deploy.sh deletes the previous Job first.
+apiVersion: batch/v1
+kind: Job
+metadata:
+  name: movies-migrate
+spec:
+  # Retries are safe: scripts/migrate.ts runs one transaction per migration (a failed one rolls
+  # back) and an applied one is skipped ("nothing to do"). What a retry is for: lock_timeout=5s
+  # under traffic, a concurrent runner (advisory lock in "fail" mode), a PG restart.
+  # Real errors (bad SQL) fail 3 times in a row — that is the signal, not something to retry forever.
+  backoffLimit: 2
+  # Hard ceiling over all attempts: deploy.sh stops waiting and the app is not rolled out.
+  # A migration that legitimately needs longer (backfill) belongs in a separate, batched job.
+  activeDeadlineSeconds: 300
+  # Kept a day for `kubectl logs job/movies-migrate`, then garbage-collected.
+  ttlSecondsAfterFinished: 86400
+  template:
+    metadata:
+      labels:
+        app.kubernetes.io/name: movies
+        app.kubernetes.io/component: migrate
+    spec:
+      # Never: a failed attempt is a new pod (Job backoff), so the failed pod's logs stay
+      # readable. OnFailure would restart the container in place and keep only the last run.
+      restartPolicy: Never
+      automountServiceAccountToken: false
+      enableServiceLinks: false
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 1000
+        runAsGroup: 1000
+        seccompProfile:
+          type: RuntimeDefault
+      containers:
+        - name: migrate
+          image: movies
+          imagePullPolicy: Never
+          command: ["node", "scripts/migrate.ts", "up"]
+          envFrom:
+            - configMapRef:
+                name: movies-config
+            - secretRef:
+                name: movies-secrets
+          env:
+            # A metric/log label (enum in env.ts); "cli" = short-lived process, no /metrics.
+            - name: SERVICE_NAME
+              value: movies-cli
+          # Hypothesis (not measured): node-pg-migrate + one pg client.
+          resources:
+            requests:
+              cpu: 100m
+              memory: 128Mi
+            limits:
+              memory: 256Mi
+          securityContext:
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            capabilities:
+              drop: ["ALL"]
+          volumeMounts:
+            - name: tmp
+              mountPath: /tmp
+      volumes:
+        - name: tmp
+          emptyDir:
+            sizeLimit: 16Mi

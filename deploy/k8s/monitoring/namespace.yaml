@@ -1,0 +1,7 @@
+apiVersion: v1
+kind: Namespace
+metadata:
+  name: monitoring
+  labels:
+    # Same Pod Security level as `movies`: the agent runs non-root, read-only, no capabilities.
+    pod-security.kubernetes.io/enforce: restricted

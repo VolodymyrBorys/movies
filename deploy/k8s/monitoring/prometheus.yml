@@ -1,0 +1,98 @@
+# In-cluster Prometheus in agent mode (P9.5 prerequisite): discover the movies pods, scrape
+# them, remote-write everything to the host Prometheus (observability/compose.yml, receiver
+# enabled with --web.enable-remote-write-receiver). Agent mode = no local querying, rules or
+# alerting: storage, alerts and Grafana stay on the host.
+#
+# Job names match the host scrape jobs (movies-api / movies-worker), so the existing alerts,
+# SLO rules and dashboards see the pods too; `cluster` tells the two apart:
+#   up{cluster="kind-movies"}                                  # 2 api + 1 worker + the agent
+#   sum by (pod) (rate(http_requests_total{cluster="kind-movies"}[1m]))
+# Run only one of them (host app or kind) at a time: they share the database, and aggregate
+# rules (sum by job) would otherwise mix both.
+global:
+  scrape_interval: 15s
+  external_labels:
+    cluster: kind-movies
+
+scrape_configs:
+  - job_name: movies-pods
+    kubernetes_sd_configs:
+      # In-cluster credentials (the pod's ServiceAccount token). Role: one target per declared
+      # container port of every pod in `movies`.
+      - role: pod
+        namespaces:
+          names: [movies]
+    relabel_configs:
+      - source_labels: [__meta_kubernetes_pod_label_app_kubernetes_io_name]
+        regex: movies
+        action: keep
+      # API: port `http` (metrics on /v1/metrics, the same port as traffic). Worker: port
+      # `metrics` (3002). Drops the migration Job (no ports) and any other port.
+      - source_labels: [__meta_kubernetes_pod_label_app_kubernetes_io_component, __meta_kubernetes_pod_container_port_name]
+        regex: api;http|worker;metrics
+        action: keep
+      # Finished pods (Succeeded/Failed) and pods without an IP yet. A terminating pod stays a
+      # target until it is gone, so a rollout shows each old pod draining.
+      - source_labels: [__meta_kubernetes_pod_phase]
+        regex: Pending|Succeeded|Failed
+        action: drop
+      - source_labels: [__meta_kubernetes_pod_label_app_kubernetes_io_component]
+        regex: api
+        target_label: __metrics_path__
+        replacement: /v1/metrics
+      - source_labels: [__meta_kubernetes_pod_label_app_kubernetes_io_component]
+        target_label: job
+        replacement: movies-$1
+      # Per-pod labels: bounded by replicas, but every rollout creates new series (new pod
+      # names). Fine for a lab; production keeps pod labels and lets retention drop old series.
+      - source_labels: [__meta_kubernetes_namespace]
+        target_label: namespace
+      - source_labels: [__meta_kubernetes_pod_name]
+        target_label: pod
+      - source_labels: [__meta_kubernetes_pod_node_name]
+        target_label: node
+
+  # P9.5c — container metrics from cAdvisor inside every kubelet (:10250/metrics/cadvisor).
+  # The cgroup view: container_memory_working_set_bytes is what the kubelet evicts on and what
+  # approaches the memory limit before an OOMKill — not the process RSS the app reports.
+  #   container_memory_working_set_bytes{namespace="movies", container="api"}
+  #   increase(container_oom_events_total{namespace="movies"}[5m])
+  #   rate(container_cpu_cfs_throttled_periods_total[1m]) / rate(container_cpu_cfs_periods_total[1m])
+  - job_name: kubelet-cadvisor
+    scheme: https
+    metrics_path: /metrics/cadvisor
+    # The kubelet authenticates the ServiceAccount token (webhook) and authorizes
+    # `nodes/metrics` (ClusterRole prometheus-agent-kubelet).
+    authorization:
+      credentials_file: /var/run/secrets/kubernetes.io/serviceaccount/token
+    # kind's kubelet serves a self-signed certificate (no serving-cert bootstrap), not signed
+    # by the cluster CA. LAB: simplified — production enables kubelet serverTLSBootstrap and
+    # verifies against the cluster CA.
+    tls_config:
+      insecure_skip_verify: true
+    kubernetes_sd_configs:
+      - role: node # target = node InternalIP:10250 (kubelet port from the node status)
+    relabel_configs:
+      - source_labels: [__meta_kubernetes_node_name]
+        target_label: node
+    # cAdvisor exports every cgroup on the node (kube-system, the kind node itself, ...):
+    # keep only our namespaces and the series the P9.5 exercises read.
+    metric_relabel_configs:
+      - source_labels: [__name__]
+        regex: container_memory_working_set_bytes|container_memory_rss|container_memory_cache|container_spec_memory_limit_bytes|container_oom_events_total|container_cpu_usage_seconds_total|container_cpu_cfs_periods_total|container_cpu_cfs_throttled_periods_total
+        action: keep
+      - source_labels: [namespace]
+        regex: movies|monitoring
+        action: keep
+
+  # The agent's own metrics: prometheus_remote_storage_samples_failed_total,
+  # ..._samples_pending, prometheus_sd_discovered_targets — shows whether samples reach the host.
+  - job_name: prometheus-agent
+    static_configs:
+      - targets: ["localhost:9090"]
+
+remote_write:
+  # Pods reach the host via host.docker.internal (Docker Desktop, as for PG/Redis). The
+  # receiver has no auth. LAB: simplified — production would use TLS + auth (or a managed
+  # remote-write endpoint) and tune queue_config.
+  - url: http://host.docker.internal:9090/api/v1/write
