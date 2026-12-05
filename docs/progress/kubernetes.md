@@ -71,7 +71,7 @@ Bring-up findings (owner, 2026-12-04): placeholder `...` from the assistant's Se
 ## Known issues / open
 
 - API start failure is a raw stack trace (unhandled rejection from `start()`, `src/server.ts:152`), not a pino JSON line; the worker logs `Worker failed to start` properly.
-- Prometheus (compose, on the host) cannot scrape pods — decide before P9.5 dashboards (in-cluster Prometheus vs port mapping).
+- Prometheus scraping of pods: solved by the in-cluster agent (option B, below). Owner, 2026-12-05: `host.docker.internal:9090/-/ready` from a pod → 200 (a port published by a compose container is reachable too); applied on kind, `up{cluster="kind-movies"}` = 4 series, all 1 (2 api, worker, agent); `prometheus_remote_storage_samples_failed_total` 0. `npm run k8s:validate`: 7/7, 10/10, 6/6 valid.
 - Resources unmeasured; image size after the dependency cleanup not reported.
 - `.env.example` is the only documented env source; real values (DB name, users) live in the owner's `.env` and the cluster Secret.
 
@@ -97,3 +97,18 @@ Deploy = `deploy/k8s/deploy.sh` (`kubectl apply -k deploy/k8s` no longer exists)
 - Owner: `npm run k8s:validate` before P9.4: 10/10 valid.
 - Assistant: `npx tsc -p .` 0, unit suite 893/893 (+1 skipped) after the dependency changes; offline import check (every bare import of shipped code is a prod dependency); `kubectl kustomize deploy/k8s` renders 10 objects, same hashed ConfigMap referenced by both Deployments.
 - Owner: build, run, `/healthz`/`/readyz`, `docker stop`, two trivy scans + base comparison, `npm run test:integration` (counts not reported), kind cluster + host reachability, `kubectl apply -k`, rollout, `/readyz`, `GET /v1/movies`, knowledge-base search, worker logs.
+
+## Metrics from pods (P9.5 prerequisite, option B, 2026-12-05)
+
+`deploy/k8s/monitoring/`: Prometheus **agent mode** in namespace `monitoring` discovers pods in `movies` (`kubernetes_sd_configs`, role `pod`), scrapes api (port `http`, `/v1/metrics`) and worker (port `metrics`, `/metrics`), and remote-writes to the host Prometheus (`--web.enable-remote-write-receiver` in `observability/compose.yml`). Applied separately: `kubectl --context kind-movies apply -k deploy/k8s/monitoring`.
+
+| Decision | Why | Failure mode / trade-off |
+| --- | --- | --- |
+| In-cluster discovery (B), not a NodePort + static scrape (A) or kube-prometheus-stack (C) | Per-pod series (load split, rollout, restarts) are what P9.5 measures; A sees one Service, C hides the mechanism (Helm/operator) | One more component + RBAC |
+| Agent + remote_write to the host, not federation | Push outward via `host.docker.internal`; federation needs a NodePort mapping → recreate the kind cluster. One datasource for Grafana and alerts | Receiver has no auth (`LAB:`); WAL in `emptyDir` → a host outage longer than the agent's lifetime is a gap |
+| Role + RoleBinding in `movies` (pods get/list/watch), discovery limited to that namespace | Least privilege, no ClusterRole | Wrong RBAC = 0 targets + "forbidden" in the agent log, silently |
+| Job names = host jobs (`movies-api`/`movies-worker`), `external_labels: cluster=kind-movies`, labels `pod`/`node`/`namespace` | Existing alerts, SLO rules and dashboards cover the pods without edits | Run host app **or** kind, not both: `sum by job` rules would mix them. Each rollout creates new `pod` series |
+| `strategy: Recreate` | Two overlapping agents would write identical series twice (duplicate/out-of-order rejections) | Scrape gap during an agent update |
+| hashed `configMapGenerator` for `prometheus.yml` | A config change recreates the agent (no reload of a mounted file) | — |
+
+Not in scope yet (add when the P9.5 exercise needs it): cAdvisor (CPU throttling, memory, `container_oom_events_total`; ClusterRole `nodes/metrics`) and kube-state-metrics (restarts, HPA status).

@@ -1,0 +1,33 @@
+# Least privilege for pod discovery: read pods in `movies` only. A Role (namespaced), not a
+# ClusterRole — the scrape config restricts discovery to `namespaces: [movies]`, so the agent
+# never lists pods cluster-wide. A wrong Role shows up as 0 targets plus "forbidden" errors in
+# the agent's log, not as a crash.
+apiVersion: v1
+kind: ServiceAccount
+metadata:
+  name: prometheus-agent
+  namespace: monitoring
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: Role
+metadata:
+  name: prometheus-agent-discovery
+  namespace: movies
+rules:
+  - apiGroups: [""]
+    resources: ["pods"]
+    verbs: ["get", "list", "watch"]
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: RoleBinding
+metadata:
+  name: prometheus-agent-discovery
+  namespace: movies
+roleRef:
+  apiGroup: rbac.authorization.k8s.io
+  kind: Role
+  name: prometheus-agent-discovery
+subjects:
+  - kind: ServiceAccount
+    name: prometheus-agent
+    namespace: monitoring

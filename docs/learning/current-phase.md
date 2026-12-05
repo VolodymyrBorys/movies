@@ -46,7 +46,9 @@ Open items found in P9 (details `docs/progress/kubernetes.md` → Known issues):
 
 Option A layout (restructures `deploy/k8s/`; applied objects unchanged): `shared/` (`kind: Component`: namespace, external Services, `configMapGenerator`, `images`, labels — one place for the image tag, so the Job and the Deployments always run the same tag), `app/` (api, worker), `migrate/` (Job: `restartPolicy: Never`, `backoffLimit: 2`, `activeDeadlineSeconds: 300`, `ttlSecondsAfterFinished: 86400`, `SERVICE_NAME=movies-cli`, same securityContext), `deploy.sh` (delete old Job — its pod template is immutable → apply migrate → wait complete → apply app → rollout status). `kubectl apply -k deploy/k8s` stops working; `k8s:validate` covers both overlays. Rule kept: migrations run while old pods still serve → expand/contract only.
 
-**Next task:** P9.5 prerequisite — decide how Prometheus scrapes pods. Optional P9.4 failure drill (owner): a broken migration in a throwaway branch → Job `Failed`, app not rolled out, old pods still serve.
+**P9.5 prerequisite done (2026-12-05):** in-cluster Prometheus agent, option B (`deploy/k8s/monitoring/`, `docs/progress/kubernetes.md` → Metrics from pods). Owner: applied on kind, `up{cluster="kind-movies"}` 4/4 = 1, remote-write failures 0; `k8s:validate` 7/7, 10/10, 6/6 valid.
+
+**Next task:** P9.5 exercises — first: rolling update under k6 with zero errors (needs a k6 scenario against `127.0.0.1:8080` + a new image tag to roll out). cAdvisor / kube-state-metrics when the OOMKill / restart exercises need them. Optional P9.4 failure drill (owner): a broken migration in a throwaway branch → Job `Failed`, app not rolled out, old pods still serve.
 
 ## Phase plan (moved verbatim from `docs/learning/phases.md`, 2026-12-04)
 

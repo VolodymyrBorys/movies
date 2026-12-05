@@ -1,0 +1,89 @@
+# Prometheus in agent mode: scrape + remote_write only (config: prometheus.yml). No Service:
+# nothing connects to it; debug with `kubectl -n monitoring port-forward deploy/prometheus-agent
+# 9091:9090` → http://localhost:9091/targets (port-forward is fine for one-off debugging).
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: prometheus-agent
+  namespace: monitoring
+spec:
+  replicas: 1
+  # Recreate, not RollingUpdate: two agents overlapping would scrape the same targets and write
+  # identical series twice → duplicate / out-of-order sample rejections on the host. A short
+  # scrape gap during a config change is the cheaper failure.
+  strategy:
+    type: Recreate
+  selector:
+    matchLabels:
+      app.kubernetes.io/name: prometheus-agent
+  template:
+    metadata:
+      labels:
+        app.kubernetes.io/name: prometheus-agent
+    spec:
+      serviceAccountName: prometheus-agent
+      # Unlike the app pods: kubernetes_sd_configs authenticates with this token.
+      automountServiceAccountToken: true
+      enableServiceLinks: false
+      securityContext:
+        # The image's own user (nobody).
+        runAsNonRoot: true
+        runAsUser: 65534
+        runAsGroup: 65534
+        fsGroup: 65534
+        seccompProfile:
+          type: RuntimeDefault
+      containers:
+        - name: prometheus
+          # Same version as observability/compose.yml. kind nodes pull it from Docker Hub, or
+          # `kind load docker-image prom/prometheus:v3.4.0 --name movies` (IfNotPresent uses it).
+          # LAB: simplified — production pins by digest.
+          image: prom/prometheus:v3.4.0
+          imagePullPolicy: IfNotPresent
+          args:
+            - --agent
+            - --config.file=/etc/prometheus/prometheus.yml
+            # Write-ahead log of samples not yet sent: buffers a host outage. emptyDir = lost
+            # on pod restart (gap in the data, not an error).
+            - --storage.agent.path=/prometheus
+            - --web.listen-address=:9090
+          ports:
+            - name: web
+              containerPort: 9090
+          readinessProbe:
+            httpGet:
+              path: /-/ready
+              port: web
+            periodSeconds: 10
+          livenessProbe:
+            httpGet:
+              path: /-/healthy
+              port: web
+            periodSeconds: 20
+            failureThreshold: 3
+          # Hypothesis: 3 targets at 15 s is tiny; to be checked with `kubectl top` (needs
+          # metrics-server) or container metrics later.
+          resources:
+            requests:
+              cpu: 50m
+              memory: 128Mi
+            limits:
+              memory: 256Mi
+          securityContext:
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            capabilities:
+              drop: ["ALL"]
+          volumeMounts:
+            - name: config
+              mountPath: /etc/prometheus
+              readOnly: true
+            - name: wal
+              mountPath: /prometheus
+      volumes:
+        - name: config
+          configMap:
+            name: prometheus-agent-config
+        - name: wal
+          emptyDir:
+            sizeLimit: 256Mi

@@ -1,0 +1,30 @@
+# P9.5 prerequisite — in-cluster Prometheus agent: discovers the movies pods and remote-writes
+# their metrics to the host Prometheus (observability/compose.yml). Independent of the app's
+# deploy order; apply once (and after config changes):
+#
+#   kubectl --context kind-movies apply -k deploy/k8s/monitoring
+#
+# Requires the host Prometheus with --web.enable-remote-write-receiver (compose, recreated).
+#
+# No top-level `namespace:`: it would move the Role/RoleBinding out of `movies` (and rewrite the
+# RoleBinding subject). Each object sets its namespace explicitly.
+apiVersion: kustomize.config.k8s.io/v1beta1
+kind: Kustomization
+
+resources:
+  - namespace.yaml
+  - rbac.yaml
+  - prometheus-agent.yaml
+
+labels:
+  - pairs:
+      app.kubernetes.io/part-of: movies
+    includeSelectors: false
+
+# Hashed name: a config change changes the pod template → the agent is recreated with it
+# (Prometheus would not reload a changed mounted file on its own).
+configMapGenerator:
+  - name: prometheus-agent-config
+    namespace: monitoring
+    files:
+      - prometheus.yml
