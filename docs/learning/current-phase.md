@@ -2,9 +2,35 @@
 
 _Read at session start. Active phase only; when it is finished, move this section back into `docs/learning/phases.md` (in phase order) and put the next phase here. Previous phase P9 (containers and Kubernetes, closed with open items 2026-12-05): `docs/learning/phases.md` → Phase 9 (list "Open at closure"), `docs/progress/kubernetes.md`._
 
-## Status (not started; P9 closed 2026-12-05)
+## Status (started 2026-12-05; plan approved by the owner 2026-12-05)
 
-Nothing decided yet. At phase start (working agreement in `docs/learning-roadmap.md`): re-check the plan against the cluster as it is (kind, kube-proxy iptables, NodePort 30080 → host 8080 fixed at cluster creation; in-cluster Prometheus agent; metrics-server; HPA on the API), then propose decisions and list approvals — new cluster components (Gateway API CRDs, Envoy Gateway, cert-manager), a CNI that enforces NetworkPolicy (kind's default kindnet: enforcement not checked), possibly a kind cluster re-creation for new port mappings.
+### Facts the plan depends on (checked 2026-12-05)
+
+- Versions: Envoy Gateway v1.9.4, cert-manager v1.20.5, Gateway API v1.7.0 (latest), kind v0.33.0, cloud-provider-kind v0.12.0.
+- Envoy Gateway v1.9 compatibility matrix: Kubernetes **v1.33–v1.36** tested, Gateway API **v1.6.1** compiled in (not v1.7.0). kind v0.33.0 defaults to node v1.37.0 → node image pinned to **v1.36.4** (digest from the kind release notes).
+- kind ≥ v0.24 enforces NetworkPolicy in the default CNI (kindnet + kube-network-policies; release notes) → no CNI change; enforcement still to be proven by a deny test.
+- Envoy Gateway `install.yaml` 4 MB, `cert-manager.yaml` 1 MB → client-side apply exceeds the 256 KB last-applied annotation; `apply --server-side` needed.
+- Envoy Gateway creates a `LoadBalancer` Service per Gateway; kind has no LB → NodePort with fixed ports. Host port mappings are fixed at cluster creation.
+- NetworkPolicy matches IPs, not names: ExternalName Services don't help; egress to host deps needs an `ipBlock` for `host.docker.internal`.
+
+### Decisions (approved by the owner 2026-12-05)
+
+1. **Exposure:** re-create kind with host 8080 → 30080 (HTTP) and 8443 → 30443 (HTTPS); Envoy proxy Service = NodePort with fixed ports — alt. one port only (no HTTP→HTTPS redirect), cloud-provider-kind (extra host process).
+2. **Install of Envoy Gateway / cert-manager:** `deploy/k8s/platform/install.sh` — pinned release URLs, sha256 check, `apply --server-side`; Gateway API CRDs only from the Envoy Gateway bundle — alt. vendoring (+5 MB, unreviewable diffs), Helm (decision 4 of P9).
+3. **Validation of our CRs:** `kubectl apply --dry-run=server` on the cluster (CRD schema + CEL); `k8s:validate` uses kubeconform `-ignore-missing-schemas` for the new overlay.
+4. **Entry point:** after P10.2 the API Service is `ClusterIP`; all external traffic through Envoy; k6 → `https://localhost:8443` with `insecureSkipTLSVerify` (self-signed CA, `LAB:`).
+
+### Plan
+
+- [ ] **P10.0 Cluster re-creation** — `deploy/kind/cluster.yaml`: second mapping 8443 → 30443, node image pinned v1.36.4 (**written 2026-12-05, not applied**); redeploy (Secret, image, monitoring, metrics-server, `deploy.sh`).
+- [ ] **P10.1 Services / DNS / kube-proxy + NetworkPolicy** — default deny in `movies`; ingress api ← Envoy + monitoring, worker ← monitoring; egress DNS + host deps (`ipBlock`, ports). Proof: denied request from a foreign pod, k6 0 errors.
+- [ ] **P10.2 Envoy Gateway** — `install.sh`; GatewayClass, Gateway, HTTPRoute → `movies-api`; API Service → ClusterIP; EnvoyProxy NodePort 30080/30443.
+- [ ] **P10.3 TLS** — cert-manager, self-signed CA → Issuer → Certificate; HTTPS listener; HTTP → HTTPS redirect.
+- [ ] **P10.4 Envoy metrics** — agent scrapes the Envoy pods.
+- [ ] **P10.5 Canary** — `movies-api-canary`, HTTPRoute weights 90/10 under k6; split from Envoy metrics.
+- [ ] **P10.6 Edge timeouts / retries / rate limit** — `BackendTrafficPolicy`: retry GET vs retry PATCH (amplification); local rate limit (no Redis).
+
+**Next task:** P10.0 on the owner's side (commands in `docs/session-log.md` → Next steps), then P10.1 NetworkPolicy (first: the `host.docker.internal` IP as seen from a pod).
 
 ## Phase plan (moved verbatim from `docs/learning/phases.md`, 2026-12-05)
 

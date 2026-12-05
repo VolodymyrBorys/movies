@@ -1,15 +1,20 @@
-# Local Kubernetes cluster for P9 (kind = Kubernetes nodes as Docker containers).
+# Local Kubernetes cluster (kind = Kubernetes nodes as Docker containers). P9.2, re-created in
+# P10.0 (second port mapping for HTTPS + pinned node image).
 #
 #   kind create cluster --config deploy/kind/cluster.yaml     # context: kind-movies
-#   kind load docker-image movies:p9.1 --name movies          # no registry: copy the image into every node
+#   kind load docker-image movies:p9.5 --name movies          # no registry: copy the image into every node
 #   kind delete cluster --name movies
 #
 # Topology: 1 control-plane + 2 workers. With workers present, kind keeps the control-plane
 # NoSchedule taint, so app pods land on the two workers only — enough to see a rolling update
 # move pods between nodes, a PodDisruptionBudget block a `kubectl drain`, and anti-affinity.
 #
-# Node image: kind's default for this kind version (v0.33.0); `kubectl version` after creation
-# records the server version. LAB: simplified — production would pin `image: kindest/node:vX@sha256:...`.
+# Node image pinned (P10.0): v1.36.4 from the kind v0.33.0 release notes, not kind's default
+# v1.37.0 — Envoy Gateway v1.9 (P10) is tested on Kubernetes v1.33–v1.36 only (its
+# compatibility matrix). Changing the image = re-creating the cluster.
+#
+# NetworkPolicy (P10.1): kind >= v0.24 enforces it in the default CNI (kindnet with
+# kube-network-policies), so no CNI change is needed.
 #
 # Stateful dependencies stay on the host (decision 3): pods reach them via host.docker.internal
 # (Docker Desktop resolves it in node containers; CoreDNS forwards to the node's resolver).
@@ -18,14 +23,22 @@ apiVersion: kind.x-k8s.io/v1alpha4
 name: movies
 nodes:
   - role: control-plane
-    # Host 127.0.0.1:8080 → NodePort 30080 (the API Service, P9.3). Needed for k6 from the host
-    # (P9.5): `kubectl port-forward` tunnels through the API server to ONE pod, so it can neither
+    image: kindest/node:v1.36.4@sha256:099e049362a1526b2db71494e1947aae99bd16290d7c895f2b7ea312e3cbfaed
+    # Host → NodePort mappings, fixed at creation (adding one later = re-creating the cluster).
+    # Not `kubectl port-forward`: it tunnels through the API server to ONE pod, so it can neither
     # carry load-test traffic nor show load balancing across pods.
-    # Port mappings are fixed at creation: adding one later means recreating the cluster.
+    # P9.3–P9.5: 30080 was the API's NodePort. From P10.2 both ports belong to the Envoy
+    # Gateway proxy (NodePort Service with fixed ports); the API becomes ClusterIP.
     extraPortMappings:
-      - containerPort: 30080
+      - containerPort: 30080 # HTTP (P10.3: redirects to HTTPS)
         hostPort: 8080
         listenAddress: "127.0.0.1"
         protocol: TCP
+      - containerPort: 30443 # HTTPS (P10.3)
+        hostPort: 8443
+        listenAddress: "127.0.0.1"
+        protocol: TCP
   - role: worker
+    image: kindest/node:v1.36.4@sha256:099e049362a1526b2db71494e1947aae99bd16290d7c895f2b7ea312e3cbfaed
   - role: worker
+    image: kindest/node:v1.36.4@sha256:099e049362a1526b2db71494e1947aae99bd16290d7c895f2b7ea312e3cbfaed
