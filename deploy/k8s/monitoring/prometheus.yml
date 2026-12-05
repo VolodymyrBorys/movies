@@ -52,6 +52,39 @@ scrape_configs:
       - source_labels: [__meta_kubernetes_pod_node_name]
         target_label: node
 
+  # P9.5c — container metrics from cAdvisor inside every kubelet (:10250/metrics/cadvisor).
+  # The cgroup view: container_memory_working_set_bytes is what the kubelet evicts on and what
+  # approaches the memory limit before an OOMKill — not the process RSS the app reports.
+  #   container_memory_working_set_bytes{namespace="movies", container="api"}
+  #   increase(container_oom_events_total{namespace="movies"}[5m])
+  #   rate(container_cpu_cfs_throttled_periods_total[1m]) / rate(container_cpu_cfs_periods_total[1m])
+  - job_name: kubelet-cadvisor
+    scheme: https
+    metrics_path: /metrics/cadvisor
+    # The kubelet authenticates the ServiceAccount token (webhook) and authorizes
+    # `nodes/metrics` (ClusterRole prometheus-agent-kubelet).
+    authorization:
+      credentials_file: /var/run/secrets/kubernetes.io/serviceaccount/token
+    # kind's kubelet serves a self-signed certificate (no serving-cert bootstrap), not signed
+    # by the cluster CA. LAB: simplified — production enables kubelet serverTLSBootstrap and
+    # verifies against the cluster CA.
+    tls_config:
+      insecure_skip_verify: true
+    kubernetes_sd_configs:
+      - role: node # target = node InternalIP:10250 (kubelet port from the node status)
+    relabel_configs:
+      - source_labels: [__meta_kubernetes_node_name]
+        target_label: node
+    # cAdvisor exports every cgroup on the node (kube-system, the kind node itself, ...):
+    # keep only our namespaces and the series the P9.5 exercises read.
+    metric_relabel_configs:
+      - source_labels: [__name__]
+        regex: container_memory_working_set_bytes|container_memory_rss|container_memory_cache|container_spec_memory_limit_bytes|container_oom_events_total|container_cpu_usage_seconds_total|container_cpu_cfs_periods_total|container_cpu_cfs_throttled_periods_total
+        action: keep
+      - source_labels: [namespace]
+        regex: movies|monitoring
+        action: keep
+
   # The agent's own metrics: prometheus_remote_storage_samples_failed_total,
   # ..._samples_pending, prometheus_sd_discovered_targets — shows whether samples reach the host.
   - job_name: prometheus-agent

@@ -111,7 +111,7 @@ Deploy = `deploy/k8s/deploy.sh` (`kubectl apply -k deploy/k8s` no longer exists)
 | `strategy: Recreate` | Two overlapping agents would write identical series twice (duplicate/out-of-order rejections) | Scrape gap during an agent update |
 | hashed `configMapGenerator` for `prometheus.yml` | A config change recreates the agent (no reload of a mounted file) | — |
 
-Not in scope yet (add when the P9.5 exercise needs it): cAdvisor (CPU throttling, memory, `container_oom_events_total`; ClusterRole `nodes/metrics`) and kube-state-metrics (restarts, HPA status).
+cAdvisor added in P9.5c (below). kube-state-metrics not added: OOMKilled reason and `restartCount` come from `kubectl get/describe`, restarts from `changes(process_start_time_seconds)`; reconsider for HPA status dashboards (P9.5d).
 
 ## P9.5a Rolling update under load (plan approved 2026-12-05; runs pending)
 
@@ -144,3 +144,11 @@ Watch during a run: `kubectl -n movies get pods -w`; Prometheus `sum by (pod) (r
 | K2b | crash as K2, `REUSE=0` (new connection per request) | **0 / 18000 failed**; max latency 61 ms, max connect 11.8 ms | **Unconfirmed: the kill itself was not verified** (no `RESTARTS`/exit 137 reported; an empty `$CID`/`$PID` would make `kill -9` a no-op). If it did restart, the expected refused-connection window (kill → kubelet not-ready → endpoint removed) was below the 20 ms request spacing per pod, or Docker Desktop's port proxy masks it — unchecked. **Open (deferred by the owner 2026-12-05):** `kubectl -n movies get pods -o custom-columns=...restartCount,lastState.terminated.exitCode/finishedAt,state.running.startedAt` or `changes(process_start_time_seconds{cluster="kind-movies",job="movies-api"}[1h])` for the 08:16–08:19 UTC run; if no restart → repeat with `echo "$CID $PID"` before the kill |
 
 Contrast with P9.5a: graceful paths (rollout, force delete) 0 errors; a crash loses what is in flight on the dead process's connections. A slow endpoint would be needed to lose requests that are mid-processing (not run).
+
+## P9.5c Memory: cAdvisor, baseline, OOMKill (steps 1–4 approved 2026-12-05)
+
+Step 1 (done 2026-12-05; owner: applied on kind, `up{job="kubelet-cadvisor"}` 3/3 = 1 — the kind kubelet accepts the ServiceAccount token): job `kubelet-cadvisor` in the agent — `role: node` → kubelet `https://<node>:10250/metrics/cadvisor`, ServiceAccount token, `insecure_skip_verify` (kind kubelet cert is self-signed, `LAB:`), ClusterRole `prometheus-agent-kubelet` (`nodes` get/list/watch, `nodes/metrics` get; not `nodes/proxy`, which also reaches exec/attach). `metric_relabel_configs` keep 8 series families (working set, rss, cache, memory limit, OOM events, CPU usage, CFS periods/throttled) and namespaces `movies`/`monitoring` only.
+
+Why cAdvisor: the OOM killer acts on the cgroup (limit vs `container_memory_working_set_bytes`, which includes active page cache and non-heap memory), not on the RSS or V8 heap the app reports (`process_resident_memory_bytes`, `nodejs_heap_*`). The exercise compares the three.
+
+Planned: step 2 baseline (idle / 100 / 400 req/s) → step 3 a too-low limit in a rollout (expect `OOMKilled` → `CrashLoopBackOff`, rollout stalls on `maxUnavailable: 0`, old pods keep serving, 0 errors under k6) → step 4 limit just above idle + load (which fires first: kernel OOMKill, exit 137, or V8 heap OOM, exit 134 — Node's heap limit vs cgroup limit in v26 not checked). Limits in steps 3–4 are temporary, not committed.
