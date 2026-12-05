@@ -64,16 +64,21 @@ spec:
           env:
             - name: SERVICE_NAME
               value: movies-api
-          # Hypothesis, to be measured in P9.5 (k6) — not derived from data yet.
+          # Measured (P9.5c, 2026-12-05, docs/progress/kubernetes.md → P9.5c): working set 84 MiB
+          # idle, 91 MiB and ≤ 0.07 cores at 200 req/s per pod — read path only (list + by id).
+          # requests = what the scheduler reserves: ~1.4× measured memory peak, CPU with room
+          # for bursts. HPA (P9.5d) computes utilization against the CPU request.
           # No CPU limit: a CFS quota throttles the process even when the node has idle CPU,
           # which shows up as latency, not as an error. Memory limit: exceeding it is an
-          # OOMKill (exercise in P9.5), so the limit is a hard ceiling, set above the request.
+          # OOMKill (P9.5c step 3: a too-low limit stalls the rollout, old pods keep serving).
+          # The 256Mi limit is a hypothesis: RAG, agent and review endpoints were not measured.
+          # V8 sizes its heap from this limit (≈ 52%: 268 MiB at 512Mi).
           resources:
             requests:
-              cpu: 250m
-              memory: 256Mi
+              cpu: 100m
+              memory: 128Mi
             limits:
-              memory: 512Mi
+              memory: 256Mi
           # Startup: up to 60 s for the first /healthz; liveness and readiness wait for it.
           startupProbe:
             httpGet:
