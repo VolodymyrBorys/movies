@@ -411,27 +411,87 @@ No schema change planned (agent runs are not persisted). New env (`OLLAMA_CHAT_M
 
 ---
 
-### Phase 9 — Containers and Kubernetes (**current phase** since 2026-12-04: plan and status in `docs/learning/current-phase.md`)
+### Phase 9 — Containers and Kubernetes (**closed with open items 2026-12-05**, owner decision; moved back from `current-phase.md`)
+
+**Closure (owner, 2026-12-05): P9.1–P9.5 done; P9.6 (optional) not started; the remaining items are owner-side evidence (runs whose numbers were not captured) and deferred comparisons.** Done: container image (scanned), kind cluster, kustomize manifests with probes/PDB/PSA restricted, migrations as a Job before rollout, metrics from pods (agent + remote_write, cAdvisor), zero-error rollouts under load, pod kill, a bad memory limit that stalls a rollout without an outage, resources derived from measurements, HPA on CPU. Details: `docs/progress/kubernetes.md`.
+
+Open at closure (pick up as separate tasks):
+
+1. **HPA timeline not measured** (P9.5d run h1: no k6 summary, no HPA timeline): re-run `npm run k6:hpa -- -e RUN_LABEL=h2` **from the repo root** (summary path is relative) with the 5-s `kubectl get hpa` loop → scale-out delay per step, scale-in after 300 s, latency per step, dropped iterations at 800 req/s. Also not reported: whether the first `deploy.sh` without `replicas` dropped to 1 pod.
+2. **Unverified runs:** K2b crash with `REUSE=0` (kill itself not confirmed); step 3 OOM reason (`sum(increase(container_oom_events_total{namespace="movies",container="api"}[15m]))` at 09:11 UTC 2026-12-05: > 0 = kernel OOMKill, 0 = V8 died first); RSS / V8 heap baseline (default metrics are `nodejs_`-prefixed) and the heap limit at 256Mi.
+3. **Hypotheses not tested:** R3/R4 (`SHUTDOWN_DELAY_MS=0`) — that the delay is what makes rollouts clean; keep-alive close race for non-idempotent requests (GET only measured; k6/Go retries idempotent ones).
+4. **Not done from the phase plan:** HPA on a custom metric (RPS / queue depth; needs prometheus-adapter — the in-cluster agent has no query API); Grafana dashboards for pod restarts / throttling (no CPU limits → no throttling series); P9.6 StatefulSets vs operator.
+5. **Known issues** (`kubernetes.md` → Known issues): API start failure logged as a raw stack trace (`src/server.ts:152`); image size after the dependency cleanup not reported; worker resources unmeasured (ingestion); api memory limit 256Mi is a hypothesis for RAG/agent/review; PDB reported `configured` by `deploy.sh` (cause unchecked); optional P9.4 failure drill (broken migration → Job Failed, app not rolled out).
+6. Housekeeping: branch `p9-k8s` — commits after `b700788` not pushed; no PR to `master` yet.
+
+#### Decisions
+
+Decisions 1–5 **approved by the owner (2026-12-04)**, as proposed:
+
+1. Base image: `node:26-bookworm-slim` pinned by digest (glibc, shell for learning/debug) — alt. distroless (no shell; Node 26 image availability not checked), alpine (musl). Re-checked 2026-12-04: trixie-slim is not cleaner (trivy) → bookworm stays.
+2. Local cluster: **kind** (conformant, multi-node for PDB/rolling updates, Gateway API in P10) — alt. k3d, Docker Desktop Kubernetes.
+3. Stateful deps stay **on the host** first (PG, Redis, RabbitMQ, Qdrant, Ollama via `host.docker.internal`); StatefulSets optional later (P9.6).
+4. Manifests: **kustomize** (plain YAML, built into kubectl) — alt. Helm (hides the mechanism; reconsider in P11).
+5. New files: `Dockerfile`, `.dockerignore`, `deploy/k8s/`, npm script `k8s:validate`. Tools (owner, brew): `trivy` 0.77.0, `kind` v0.33.0, `kubeconform` v0.8.0 — installed. No npm dependencies.
+
+Later owner decisions (2026-12-04): dependency cleanup (`redis` → `dependencies`, `ws` bump, remove `pdfjs-dist` + `mammoth`); P9.3 settings: `SHUTDOWN_DELAY_MS=5000` instead of preStop, no CPU limits (resources = hypothesis), `NODE_ENV=development` (host PG has no TLS).
+
+#### Facts the plan depends on (checked 2026-12-04)
+
+- No build step: Node v26 runs `.ts` directly (`node src/server.ts`) → the image ships `src/`, `migrations/`, `scripts/migrate.ts` + prod deps; one image for api / worker / migrate (different `command`).
+- Shutdown timing: API force-exit 15 s incl. `SHUTDOWN_DELAY_MS` (≤ 10 s) → `terminationGracePeriodSeconds` 30; worker drains 25 s + grace, force-exit 40 s (`src/worker.ts`) → grace 50 s.
+- Sandbox: the assistant can't run docker (`~/.docker` denied) or reach a cluster (`~/.kube` denied, no local ports); kubeconform can't download schemas (TLS) → the owner builds, scans, applies, validates; the assistant writes files and renders with `kubectl kustomize`.
+- Local DB name is `nebula` (not the `.env.example` placeholder); Secret `movies-secrets` exists in namespace `movies` (owner).
+
+#### Steps
+
+- [x] **P9.1 Image** (2026-12-04, `2b0c95a`) — multi-stage `Dockerfile`, non-root, pinned base, `.dockerignore` allow-list; typescript (qdrant peer dep) and npm removed from the image; trivy node-pkg 32 → 7, gobinary 15 → 0. Owner: build, run, probes, `docker stop`, scans, `test:integration` — passed.
+- [x] **P9.2 Cluster** (2026-12-04, `c475504`) — `deploy/kind/cluster.yaml` (1 control-plane + 2 workers, host 127.0.0.1:8080 → NodePort 30080).
+- [x] **P9.3 Manifests** (2026-12-04, `3858e4a`) — api ×2 + NodePort + PDB, worker ×1, hashed ConfigMap, ExternalName Services, PSA restricted. Owner: applied on kind, `k8s:validate` 10/10.
+- [x] **P9.4 Migrations Job** (2026-12-04, `b700788`) — `deploy/k8s/{shared,app,migrate}` + `deploy.sh` (option A). Owner: Job Complete, app unchanged.
+- [x] **P9.5 prerequisite** (2026-12-05, `6d2fcdc`) — in-cluster Prometheus agent (option B: pod discovery + remote_write to the host Prometheus), `deploy/k8s/monitoring/`. Owner: 4/4 targets up, remote-write failures 0.
+- [x] **P9.5a Rolling update under k6** (2026-12-05, `2a9dc6f`) — `load/k6/rollout.ts`; `deploy.sh` p9.1 → p9.5 and `rollout restart` at 100 req/s: 0 connection / 0 5xx errors (keep-alive and new connection per request). Found and fixed an API bug on the way: `z.uuid()` rejected ~87% of seeded movie ids (`dd3834f`).
+- [x] **P9.5b Kill a pod** (2026-12-05, `dbc4f48`) — force delete 0 errors; crash (SIGKILL via the kind node) 2 connection errors within 40 ms (keep-alive); `REUSE=0` crash 0 errors, kill not verified.
+- [x] **P9.5c Memory / OOMKill** (2026-12-05, `1ab80a8`, `3ad326d`, `3ca85fc`) — cAdvisor scrape; baseline api 84 → 91 MiB working set, ≤ 0.07 cores at 200 req/s per pod; a 48Mi limit in a rollout → 0 / 24001 failed (rollout stalls, old pods serve); api right-sized to 100m / 128Mi, limit 256Mi. Step 4 (OOM under load) skipped by the owner.
+- [x] **P9.5d HPA on CPU** (2026-12-05, `c6be768`) — metrics-server v0.9.1 vendored, HPA 2–4 @ 50% CPU, `replicas` removed, `load/k6/hpa-stairs.ts`. Owner: scaled to 4, k6 without failures; timeline not captured.
+- [ ] P9.6 (optional) — StatefulSet + PVC for PG/Redis/RabbitMQ; compare with an operator. Not started.
+
+#### P9.4 design (approved by the owner 2026-12-04, option A; rationale `docs/progress/kubernetes.md` → Migrations Job)
+
+`scripts/migrate.ts` facts: idempotent (`nothing to do`), `advisoryLockMode: "fail"` (a concurrent runner fails immediately), `lock_timeout=5s` (transient failure under traffic), exit code 1 for every failure, needs only `config.postgres` + the `postgres` Service.
+
+| Option | How | Cons |
+| --- | --- | --- |
+| **A. Separate Job + `kubectl wait` (recommended)** | apply Job → `wait --for=condition=complete` → apply app | needs a deploy script |
+| B. init container in the API pod | every pod migrates at start | replicas race for the advisory lock (one fails, restarts); runs on every scale-out; a failed migration leaves all new pods in Init |
+| C. Helm hook / Argo CD sync wave | tool orders it | no Helm (decision 4); Argo CD is P11 |
+
+Option A layout (restructures `deploy/k8s/`; applied objects unchanged): `shared/` (`kind: Component`: namespace, external Services, `configMapGenerator`, `images`, labels — one place for the image tag, so the Job and the Deployments always run the same tag), `app/` (api, worker), `migrate/` (Job: `restartPolicy: Never`, `backoffLimit: 2`, `activeDeadlineSeconds: 300`, `ttlSecondsAfterFinished: 86400`, `SERVICE_NAME=movies-cli`, same securityContext), `deploy.sh` (delete old Job — its pod template is immutable → apply migrate → wait complete → apply app → rollout status). `kubectl apply -k deploy/k8s` stops working; `k8s:validate` covers both overlays. Rule kept: migrations run while old pods still serve → expand/contract only.
+
+#### Phase plan (moved verbatim from `docs/learning/phases.md` → `current-phase.md`, 2026-12-04)
+
+**Why.** Kubernetes is the de facto runtime for this kind of system; it forces explicit answers on health, resources, configuration, secrets and shutdown — most of which the code already partly handles.
+
+**Prerequisites.** P0 (health endpoints, config), P1; worker split (P5) recommended.
+
+**Scope.**
+
+- Multi-stage `Dockerfile`, non-root, minimal image; image scan.
+- Local cluster (kind or k3d). Deployments for `api` and `worker`; Services; ConfigMap/Secret; liveness/readiness/startup probes; requests/limits; PodDisruptionBudget.
+- Graceful shutdown alignment: `preStop` delay + `terminationGracePeriodSeconds` vs the app's 15 s force-exit timer.
+- Stateful dependencies: StatefulSet + PVC for PostgreSQL/Redis/RabbitMQ **for learning**; compare with operators (e.g. CloudNativePG) and managed services (P11).
+- HPA on CPU, then on a custom metric (RPS or queue depth) — compare.
+- Migrations as a Job before rollout.
+
+**Exercises.** Rolling update under k6 load with zero errors; kill a pod mid-request; OOMKill by low memory limit; HPA scale-out timeline vs load.
+
+**Expected outcomes.** Zero-downtime deploy proven under load; resource numbers derived from P2.
+
+**Verification.** Manifest validation (e.g. `kubeconform`), k6 during rollout, dashboards for pod restarts/throttling.
 
 ---
 
-### Phase 10 — Kubernetes networking, Gateway API, Envoy Gateway, TLS
-
-**Why.** Gateway API is the successor to Ingress with role-separated, portable routing; Envoy Gateway is a conformant implementation that exposes Envoy features (rate limits, retries, timeouts) declaratively.
-
-**Prerequisites.** P9.
-
-**Scope / exercises.**
-
-- Service types, kube-proxy, DNS, NetworkPolicies (default deny, allow API → PG/Redis only).
-- GatewayClass/Gateway/HTTPRoute; TLS termination with cert-manager (self-signed locally); HTTP → HTTPS redirect.
-- Traffic splitting for canary (weights) under load; header-based routing.
-- Edge timeouts/retries — and the danger of retrying non-idempotent `PATCH` (retry amplification); rate limiting.
-- Envoy metrics in Prometheus.
-
-**Expected outcomes.** Encrypted ingress, canary rollout procedure, documented edge vs app responsibility for timeouts/retries.
-
-**Verification.** `curl`/k6 against TLS endpoint, canary error budget observed, NetworkPolicy deny verified.
+### Phase 10 — Kubernetes networking, Gateway API, Envoy Gateway, TLS (**current phase** since 2026-12-05, not started: plan in `docs/learning/current-phase.md`)
 
 ---
 
