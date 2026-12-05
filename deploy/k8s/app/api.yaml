@@ -3,7 +3,12 @@ kind: Deployment
 metadata:
   name: movies-api
 spec:
-  replicas: 2
+  # No `replicas`: the HorizontalPodAutoscaler (hpa.yaml, min 2) owns the count. A value here
+  # would be re-applied by every deploy.sh and fight the HPA.
+  # One-time migration (P9.5d): client-side `kubectl apply` deletes fields that were in the
+  # previous apply but are gone now → replicas would fall back to the default 1 until the HPA
+  # reacts. Before the first apply without it:
+  #   kubectl -n movies apply edit-last-applied deploy/movies-api   # delete spec.replicas there
   selector:
     matchLabels:
       app.kubernetes.io/name: movies

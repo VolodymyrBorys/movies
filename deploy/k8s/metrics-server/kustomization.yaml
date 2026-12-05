@@ -1,0 +1,36 @@
+# P9.5d — metrics-server: the Resource Metrics API (metrics.k8s.io) that the HPA reads CPU from
+# (and `kubectl top`). Not the same data path as our Prometheus agent: it polls every kubelet's
+# /metrics/resource and keeps only the latest sample in memory.
+#
+#   kubectl --context kind-movies apply -k deploy/k8s/metrics-server
+#   kubectl --context kind-movies top pods -n movies        # works once the APIService is Available
+#
+# components.yaml is the upstream release file, UNMODIFIED (reviewable, renders offline):
+#   https://github.com/kubernetes-sigs/metrics-server/releases/download/v0.9.1/components.yaml
+#   sha256 3c7f57cdbee0f57fb0259a150e8f6d6cb4f29d72d1aa5dce8803151dd6d4c2a1 (downloaded 2026-12-05)
+# Upgrade = replace the file with the new release and update the two lines above. Local changes
+# go into patches below, never into the file.
+#
+# Upstream defaults kept: namespace kube-system, its own RBAC (nodes/metrics, pods, nodes read;
+# auth delegation), non-root + read-only root FS, image by tag. The APIService has
+# insecureSkipTLSVerify: true (the API server does not verify metrics-server's self-signed
+# serving cert). LAB: simplified — production would give metrics-server a CA-signed cert
+# (caBundle) and pin the image by digest.
+apiVersion: kustomize.config.k8s.io/v1beta1
+kind: Kustomization
+
+resources:
+  - components.yaml
+
+patches:
+  # kind's kubelets serve self-signed certificates (no serving-cert bootstrap), so the default
+  # verification fails with "x509: cannot validate certificate". Same reason as the agent's
+  # cAdvisor job. LAB: simplified — production enables kubelet serverTLSBootstrap instead.
+  - target:
+      kind: Deployment
+      name: metrics-server
+      namespace: kube-system
+    patch: |-
+      - op: add
+        path: /spec/template/spec/containers/0/args/-
+        value: --kubelet-insecure-tls
