@@ -362,6 +362,7 @@ Open at closure (pick up as separate tasks):
 5. **Not implemented / deferred:** agent alerts (after live traffic); judge-model scoring; MCP concurrency bound and auth (stdio only); token budget across runs.
 6. **Known limitations** (`agent.md` → Known issues): regex scoring brittle; frozen corpus older than the code; fabricated provenance seen once; `OLLAMA_URL` without `QDRANT_URL` fails `rag.ts` at import; movie tool queries not cancelled on timeout; concurrency gate per process.
 7. Housekeeping: branch `p7-rag` (P7 + P8, 15+ commits ahead of `origin`, not pushed at closure) not merged to `master`.
+8. **`getMovie` tool rejects seeded movie ids** (`z.uuid()`, found 2026-12-05 in P9.5; `agent.md` → Known issues): switch to `movieIdSchema` and re-record all fixtures live (prompt hash changes).
 
 #### Decisions
 

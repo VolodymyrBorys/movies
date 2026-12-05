@@ -157,6 +157,7 @@ Mutation checks (assistant): client 4/4, registry/tools 8/9 (1 = redundant code,
 - **Tool errors read as absence of information** (P8.8): after a retryable tool timeout the model doesn't retry and answers "the documentation does not specify". Options: (1) one automatic retry of retryable tool errors inside the registry/loop (deterministic, no prompt change); (2) a clearer error message to the model ("the search did not run; this says nothing about whether the documents contain the answer"); (3) a system-prompt rule (changes the prompt hash → re-record the baseline fixtures). **Mitigated (code, 2026-12-04):** options 1 + 2 (§ Tools); live re-run **deferred by the owner** (2026-12-04: no more laptop runs) — verified with unit tests and mutations only.
 - Fabricated provenance: an answer may cite `searchKnowledgeBase` without a call (seen once, P8.8 first attempt); scoring catches it (`tools_required`), the answer itself looks grounded.
 - Requests can last up to 155 s: a proxy/client with a shorter timeout → 499 and a cancelled run.
+- **`getMovie` rejects ~87% of seeded movie ids** (found 2026-12-05 in P9.5): its schema is `z.uuid()` (Zod 4: RFC 9562 version/variant), seeded ids are `md5(...)::uuid`. The HTTP API and the review message were fixed (`movieIdSchema` = `z.guid()`, `src/modules/movies/validation/movie-id-params.ts`); the tool was not, because its schema is part of the fixtures' prompt hash → fix + live re-record of all fixtures together (open item in `phases.md` → Phase 8).
 
 ## Not implemented
 
