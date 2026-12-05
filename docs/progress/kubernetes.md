@@ -112,3 +112,24 @@ Deploy = `deploy/k8s/deploy.sh` (`kubectl apply -k deploy/k8s` no longer exists)
 | hashed `configMapGenerator` for `prometheus.yml` | A config change recreates the agent (no reload of a mounted file) | — |
 
 Not in scope yet (add when the P9.5 exercise needs it): cAdvisor (CPU throttling, memory, `container_oom_events_total`; ClusterRole `nodes/metrics`) and kube-state-metrics (restarts, HPA status).
+
+## P9.5a Rolling update under load (plan approved 2026-12-05; runs pending)
+
+Scenario `load/k6/rollout.ts` (`npm run k6:rollout`, `BASE_URL=http://127.0.0.1:8080` → NodePort): constant-arrival-rate reads (list = cached, by id = primary; ids from `setup`), default 100 req/s × 3 m, pass = `http_req_failed == 0` and `dropped_iterations == 0`; summary splits failures into connection-level (status 0) / 5xx / other with first/last failure time (s from start). `-e REUSE=0` = `noConnectionReuse`. Trigger ~30 s in: `kubectl --context kind-movies -n movies rollout restart deploy/movies-api` (same pod-template change as a new image tag, no build).
+
+Two failure mechanisms (hypotheses): (1) new connections routed to a terminating pod before kube-proxy drops its endpoint — covered by `SHUTDOWN_DELAY_MS=5000`; (2) keep-alive: kube-proxy balances per TCP connection, so existing connections keep hitting the old pod until `server.close()` closes them — the delay does not help; a request racing the close of an idle connection fails, but Go's HTTP client (k6) retries idempotent requests on a reused connection, which may hide it for GET. Node's behaviour for keep-alive connections after `close()` not checked.
+
+| Run | Config | Hypothesis | Result |
+| --- | --- | --- | --- |
+| R1 | current, keep-alive, `rollout restart` | 0 failures | **0 conn / 0 5xx** (owner, 2026-12-05); threshold failed on 7740 × 400 — not the rollout, see below. Redo after the fix |
+| R2 | current, `REUSE=0`, `rollout restart` | 0 failures (5 s covers endpoint propagation) | **0 conn / 0 5xx**; same 7740 × 400. Connect time avg 0.36 ms (R1 ≈ 0) → no reuse confirmed. Redo after the fix |
+| R1b | image `p9.1` → `p9.5` via `deploy.sh` (Job + rolling update), keep-alive | 0 failures from the rollout | **0 conn / 0 5xx** (owner, 2026-12-05). 1990 × 400 at 0.07–47.1 s = by-id requests still served by the old `p9.1` pods (the bug) until the last one left → the error stream doubles as the rollout timeline. Max latency 66 ms |
+| R2b | `p9.5`, `REUSE=0`, `rollout restart` | 0 failures | **pass: 0 / 18001 failed**, 0 dropped, p99 4.2 ms, max 53 ms |
+| R3 (optional) | `SHUTDOWN_DELAY_MS=0`, `REUSE=0` | connection failures → the delay is what makes R2 clean | — |
+| R4 (optional) | `SHUTDOWN_DELAY_MS=0`, keep-alive | do Go retries hide them? | — |
+
+Watch during a run: `kubectl -n movies get pods -w`; Prometheus `sum by (pod) (rate(http_requests_total{cluster="kind-movies"}[30s]))` (15 s scrape: coarse).
+
+**Finding (R1/R2, 2026-12-05): the API rejected its own ids.** 7740 of 9000 by-id requests → 400, spread evenly over 0–180 s and identical in both runs (deterministic per id, not time). `movie-id-params.ts` used `z.uuid()`: Zod 4 checks RFC 9562 version/variant bits; seeded ids are `md5(...)::uuid` (any hex, which the PG `uuid` column accepts) → 134 / 1000 seeded ids accepted (7 of the 50 ids the scenario used). Ids created via POST (`gen_random_uuid()`, v4) pass, so earlier tests never hit it. Fix: `movieIdSchema = z.guid()` for the HTTP params and `review.requested.movieId` (otherwise a review job for a seeded movie would be dead-lettered by the worker); regression test `movie-id-params.test.ts`. The agent's `getMovie` keeps `z.uuid()` for now (fixture prompt hash; P8 open item). Summaries: `docs/perf/runs/2026-12-05T07-01-44-064Z-rollout-r1.json`, `...07-05-12-629Z-rollout-r2.json`.
+
+**Conclusion (2026-12-05):** two rollouts (`deploy.sh` with a new image, `rollout restart`) under 100 req/s produced **zero connection errors and zero 5xx**, with keep-alive and with a new connection per request; latency max ≤ 66 ms. Limits of the evidence: GET only (Go's k6 client retries idempotent requests on a reused connection, so a keep-alive close race would be hidden — not measured); one run each; a strict R1 pass on the fixed image (`rollout restart`) not run separately. R3/R4 (`SHUTDOWN_DELAY_MS=0`) not run → that the delay is what makes R2 clean remains a hypothesis.

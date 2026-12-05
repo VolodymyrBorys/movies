@@ -25,7 +25,8 @@
     "k6:cold": "k6 run load/k6/read-cold.ts",
     "k6:ratelimit": "k6 run load/k6/rate-limit.ts",
     "k6:rag": "k6 run load/k6/rag-answer.ts",
-    "k6:contention": "k6 run load/k6/search-contention.ts"
+    "k6:contention": "k6 run load/k6/search-contention.ts",
+    "k6:rollout": "k6 run -e BASE_URL=http://127.0.0.1:8080 load/k6/rollout.ts"
   },
   "keywords": [],
   "author": "",

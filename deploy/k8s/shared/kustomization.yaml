@@ -53,4 +53,4 @@ images:
   # Manifests say `image: movies`; the tag lives here only. Use a new tag per build: with the
   # same tag, `kind load` + apply changes nothing in the pod template, so nothing rolls out.
   - name: movies
-    newTag: p9.1
+    newTag: p9.5
