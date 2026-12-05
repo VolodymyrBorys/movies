@@ -111,7 +111,7 @@ Deploy = `deploy/k8s/deploy.sh` (`kubectl apply -k deploy/k8s` no longer exists)
 | `strategy: Recreate` | Two overlapping agents would write identical series twice (duplicate/out-of-order rejections) | Scrape gap during an agent update |
 | hashed `configMapGenerator` for `prometheus.yml` | A config change recreates the agent (no reload of a mounted file) | — |
 
-cAdvisor added in P9.5c (below). kube-state-metrics not added: OOMKilled reason and `restartCount` come from `kubectl get/describe`, restarts from `changes(process_start_time_seconds)`; reconsider for HPA status dashboards (P9.5d).
+cAdvisor added in P9.5c (below). kube-state-metrics not added: OOMKilled reason and `restartCount` come from `kubectl get/describe`, restarts from `changes(nodejs_process_start_time_seconds)`; reconsider for HPA status dashboards (P9.5d).
 
 ## P9.5a Rolling update under load (plan approved 2026-12-05; runs pending)
 
@@ -141,7 +141,7 @@ Watch during a run: `kubectl -n movies get pods -w`; Prometheus `sum by (pod) (r
 | K1 | `kubectl delete pod --grace-period=0 --force` (api pod) | **0 / 18000 failed**; max latency 109 ms | The pod object disappears at once → endpoints update before the process stops; the kubelet still sends SIGTERM, so the app's own shutdown ran (not confirmed: exit code / "Graceful shutdown timed out" in the pod log not checked). 109 ms max may be a hidden retry on a reused connection |
 | K2 | crash: `kill -9` of the node process from the kind node (`crictl inspect` → pid) | **2 connection errors** at 40.85–40.89 s, 0 5xx; max latency 47 ms | Requests on keep-alive connections to the killed process fail; few because at 100 req/s × ~1.5 ms only a few VUs/connections are active. New connections into the dead pod (refused until the kubelet marks it not ready) did not show up — with keep-alive almost none are opened. `error_code`, `RESTARTS`, restart duration not reported |
 
-| K2b | crash as K2, `REUSE=0` (new connection per request) | **0 / 18000 failed**; max latency 61 ms, max connect 11.8 ms | **Unconfirmed: the kill itself was not verified** (no `RESTARTS`/exit 137 reported; an empty `$CID`/`$PID` would make `kill -9` a no-op). If it did restart, the expected refused-connection window (kill → kubelet not-ready → endpoint removed) was below the 20 ms request spacing per pod, or Docker Desktop's port proxy masks it — unchecked. **Open (deferred by the owner 2026-12-05):** `kubectl -n movies get pods -o custom-columns=...restartCount,lastState.terminated.exitCode/finishedAt,state.running.startedAt` or `changes(process_start_time_seconds{cluster="kind-movies",job="movies-api"}[1h])` for the 08:16–08:19 UTC run; if no restart → repeat with `echo "$CID $PID"` before the kill |
+| K2b | crash as K2, `REUSE=0` (new connection per request) | **0 / 18000 failed**; max latency 61 ms, max connect 11.8 ms | **Unconfirmed: the kill itself was not verified** (no `RESTARTS`/exit 137 reported; an empty `$CID`/`$PID` would make `kill -9` a no-op). If it did restart, the expected refused-connection window (kill → kubelet not-ready → endpoint removed) was below the 20 ms request spacing per pod, or Docker Desktop's port proxy masks it — unchecked. **Open (deferred by the owner 2026-12-05):** `kubectl -n movies get pods -o custom-columns=...restartCount,lastState.terminated.exitCode/finishedAt,state.running.startedAt` or `changes(nodejs_process_start_time_seconds{cluster="kind-movies",job="movies-api"}[1h])` for the 08:16–08:19 UTC run; if no restart → repeat with `echo "$CID $PID"` before the kill |
 
 Contrast with P9.5a: graceful paths (rollout, force delete) 0 errors; a crash loses what is in flight on the dead process's connections. A slow endpoint would be needed to lose requests that are mid-processing (not run).
 
@@ -149,6 +149,18 @@ Contrast with P9.5a: graceful paths (rollout, force delete) 0 errors; a crash lo
 
 Step 1 (done 2026-12-05; owner: applied on kind, `up{job="kubelet-cadvisor"}` 3/3 = 1 — the kind kubelet accepts the ServiceAccount token): job `kubelet-cadvisor` in the agent — `role: node` → kubelet `https://<node>:10250/metrics/cadvisor`, ServiceAccount token, `insecure_skip_verify` (kind kubelet cert is self-signed, `LAB:`), ClusterRole `prometheus-agent-kubelet` (`nodes` get/list/watch, `nodes/metrics` get; not `nodes/proxy`, which also reaches exec/attach). `metric_relabel_configs` keep 8 series families (working set, rss, cache, memory limit, OOM events, CPU usage, CFS periods/throttled) and namespaces `movies`/`monitoring` only.
 
-Why cAdvisor: the OOM killer acts on the cgroup (limit vs `container_memory_working_set_bytes`, which includes active page cache and non-heap memory), not on the RSS or V8 heap the app reports (`process_resident_memory_bytes`, `nodejs_heap_*`). The exercise compares the three.
+Why cAdvisor: the OOM killer acts on the cgroup (limit vs `container_memory_working_set_bytes`, which includes active page cache and non-heap memory), not on the RSS or V8 heap the app reports (`nodejs_process_resident_memory_bytes`, `nodejs_nodejs_heap_*`). The exercise compares the three.
 
 Planned: step 2 baseline (idle / 100 / 400 req/s) → step 3 a too-low limit in a rollout (expect `OOMKilled` → `CrashLoopBackOff`, rollout stalls on `maxUnavailable: 0`, old pods keep serving, 0 errors under k6) → step 4 limit just above idle + load (which fires first: kernel OOMKill, exit 137, or V8 heap OOM, exit 134 — Node's heap limit vs cgroup limit in v26 not checked). Limits in steps 3–4 are temporary, not committed.
+
+Step 2 baseline (owner, 2026-12-05; `rollout.ts` reads, list cached + by id; max over each 3-min window, per api pod):
+
+| Window | api working set | api CPU (avg cores/pod) | worker working set | k6 p99 / max |
+| --- | --- | --- | --- | --- |
+| idle | 84 MiB | 0.01 | 69 MiB | — |
+| 100 req/s (50/pod) | 87–88 MiB | 0.04 | 69 MiB | 7.6 / 63 ms, 0 failed |
+| 400 req/s (200/pod) | 89–91 MiB | 0.06–0.07 | 69 MiB | 5.6 / 85 ms, 0 failed |
+
+V8 `heap_size_limit` in an api pod with `limits.memory: 512Mi`: **268 MiB** (≈ 52% of the cgroup limit → Node 26 sizes the heap from the container limit). CFS throttling series are absent: no CPU limit = no CFS quota, so there is nothing to throttle (decision P9.3). Process RSS / V8 heap used: the first query used unprefixed names — the app registers default metrics with `prefix: "nodejs_"` (`nodejs_process_resident_memory_bytes`, `nodejs_nodejs_heap_size_used_bytes`, `nodejs_process_start_time_seconds`); re-query pending. Only the cached/primary read path was measured: RAG, agent and review endpoints may allocate far more (not measured).
+
+Step 3 bad limit in a rollout (owner, 2026-12-05 09:07–09:11 UTC): `kubectl set resources deploy/movies-api -c api --requests=memory=48Mi --limits=memory=48Mi` under `rollout.ts` 100 req/s × 4 m, then `rollout undo`. k6: **0 / 24001 failed**, 0 dropped, p99 7.7 ms, max 277 ms — a broken rollout caused no outage (`maxUnavailable: 0` kept both old pods). **Not recorded (deferred by the owner):** termination reason / exit code (OOMKilled 137 vs V8 heap OOM 134), restart count, whether `rollout status` timed out, the 277 ms max. The crashed pod is gone after the undo; what can still be checked afterwards: `sum(increase(container_oom_events_total{namespace="movies",container="api"}[15m]))` at 09:11 UTC (0 would mean V8 died first, not the kernel), `kubectl -n movies rollout history deploy/movies-api`.
