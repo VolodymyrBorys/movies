@@ -271,3 +271,13 @@ Findings:
 3. A keep-alive load test only sees in-flight effects; new TLS handshakes during d1/d2 were not measured separately (no `curl` loop this time).
 
 - **Not verified:** the Envoy status code of the d1 5xx; Envoy reloads the certificate via SDS (inferred from no restart + new serial); the 404 window on :8080 during step c; fresh-install behavior of finding 2.
+
+## P10.4 Envoy metrics (plan approved 2026-12-07; in progress)
+
+Files (`cecbdb6`): `deploy/k8s/monitoring/rbac.yaml` (Role + RoleBinding: pods get/list/watch in `envoy-gateway-system`), `deploy/k8s/monitoring/prometheus.yml` job `envoy` (discovery by `owning-gateway-{namespace,name}=gateway/movies` + port `metrics`, path `/stats/prometheus`; keep-list of edge metrics; Envoy's own clusters `xds_cluster`/`prometheus_stats`/`gateway/movies` and connection managers `admin`/`eg-*` dropped).
+
+Facts from the proxy pod (owner, 2026-12-07; Envoy 1.39.6 distroless, EG v1.9.4): port 19001 `metrics` is a static listener that proxies only `GET /stats/prometheus` to the admin port 127.0.0.1:19000; annotations `prometheus.io/*` present (not used); `use_all_default_tags: true`; **`enableDeferredCreationStats: true`** — stats created on first use, so a missing Envoy series ≠ 0 and the first increment can be invisible to `rate()`. Raw output 2298 series / 513 names. Connection-manager prefixes `http-10080`, `https-10443` (+ `admin`, `eg-ready-http`, `eg-stats-http`); app cluster `httproute/movies/movies-api/rule/0` (one cluster per HTTPRoute rule). `envoy_server_days_until_first_cert_expiring` = 89, `envoy_listener_ssl_handshake{envoy_listener_address="0.0.0.0_10443"}` 111, `..._ssl_connection_error` 1 (probably the P10.3 `curl` without `--cacert` — unverified).
+
+Verification:
+- b (owner): agent re-rolled with the new ConfigMap; `up{job="envoy"}` 1, prefixes after filtering only `http-10080`/`https-10443` (reported OK; series count after filtering not recorded).
+- c, Q1 "does all external traffic pass Envoy" (owner, `npm run k6:rollout -- -e RUN_LABEL=p10-4-q1`, 100 req/s via HTTPS): in one Graph evaluation A = Envoy downstream rq on `https-10443`, B = Envoy upstream rq to the app cluster, C = app `http_requests_total` without probes — **all three ≈ 100/s** mid-run; per pod 50.5 / 49.9 (least_request). Downstream rq/cx over 1 m = `+Inf` (no new client connections: keep-alive). A first, separately-timed read gave B = 84.7 — explained by query timing (window over the ramp), not reproduced in the joint query. **Not recorded:** k6 failed count, `envoy_cluster_upstream_cx_active` range (a single read showed 1 with two pods receiving traffic — unexplained).
