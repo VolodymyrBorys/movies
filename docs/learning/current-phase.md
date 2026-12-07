@@ -22,7 +22,7 @@ _Read at session start. Active phase only; when it is finished, move this sectio
 
 ### Plan
 
-- [ ] **P10.0 Cluster re-creation** — `deploy/kind/cluster.yaml`: second mapping 8443 → 30443, node image pinned v1.36.4 (**written 2026-12-05, not applied**); redeploy (Secret, image, monitoring, metrics-server, `deploy.sh`).
+- [x] **P10.0 Cluster re-creation** — `deploy/kind/cluster.yaml`: second mapping 8443 → 30443, node image pinned v1.36.4; redeployed by the owner 2026-12-07 (nodes v1.36.4, smoke k6 0 / 3002 failed); `deploy.sh` now checks the Secret's shape (two bring-up failures from hand-typed values). Post-deploy probes/HPA/`up` not reported — `docs/progress/kubernetes.md` → P10.0.
 - [ ] **P10.1 Services / DNS / kube-proxy + NetworkPolicy** — default deny in `movies`; ingress api ← Envoy + monitoring, worker ← monitoring; egress DNS + host deps (`ipBlock`, ports). Proof: denied request from a foreign pod, k6 0 errors.
 - [ ] **P10.2 Envoy Gateway** — `install.sh`; GatewayClass, Gateway, HTTPRoute → `movies-api`; API Service → ClusterIP; EnvoyProxy NodePort 30080/30443.
 - [ ] **P10.3 TLS** — cert-manager, self-signed CA → Issuer → Certificate; HTTPS listener; HTTP → HTTPS redirect.
@@ -30,7 +30,7 @@ _Read at session start. Active phase only; when it is finished, move this sectio
 - [ ] **P10.5 Canary** — `movies-api-canary`, HTTPRoute weights 90/10 under k6; split from Envoy metrics.
 - [ ] **P10.6 Edge timeouts / retries / rate limit** — `BackendTrafficPolicy`: retry GET vs retry PATCH (amplification); local rate limit (no Redis).
 
-**Next task:** P10.0 on the owner's side (commands in `docs/session-log.md` → Next steps), then P10.1 NetworkPolicy (first: the `host.docker.internal` IP as seen from a pod).
+**Next task:** P10.1 NetworkPolicy (first: the `host.docker.internal` IP as seen from a pod).
 
 ## Phase plan (moved verbatim from `docs/learning/phases.md`, 2026-12-05)
 

@@ -46,6 +46,42 @@ if ! kubectl -n "$NS" get secret movies-secrets >/dev/null 2>&1; then
   exit 2
 fi
 
+# Shape check of the Secret before anything runs (P10.0: a placeholder `<real>` failed three
+# migration pods; a stray prefix `aaaa` crash-looped the worker). Values are decoded into
+# variables only — never printed; messages name the key, not the value.
+# LAB: simplified — production would source the Secret from a manager (External Secrets / SOPS)
+# with its own validation instead of hand-typed values.
+secret_errors=()
+has_pg_user=false
+has_pg_password=false
+while IFS='=' read -r key encoded; do
+  [[ -z "$key" ]] && continue
+  value="$(printf '%s' "$encoded" | base64 --decode)"
+  case "$key" in
+    PG_PRIMARY_USER) has_pg_user=true ;;
+    PG_PRIMARY_PASSWORD) has_pg_password=true ;;
+  esac
+  if [[ -z "$value" ]]; then
+    secret_errors+=("$key is empty")
+  elif [[ "$value" =~ ^\<.*\>$ || "$value" == "..." ]]; then
+    secret_errors+=("$key looks like a placeholder")
+  elif [[ "$value" =~ [[:space:]] ]]; then
+    secret_errors+=("$key contains whitespace (pasted newline or quotes?)")
+  fi
+  if [[ "$key" == "RABBITMQ_URL" && ! "$value" =~ ^amqps?:// ]]; then
+    secret_errors+=("RABBITMQ_URL must start with amqp:// or amqps://")
+  fi
+done < <(kubectl -n "$NS" get secret movies-secrets \
+  -o go-template='{{range $k, $v := .data}}{{$k}}={{$v}}{{"\n"}}{{end}}')
+unset value encoded
+$has_pg_user || secret_errors+=("PG_PRIMARY_USER is missing")
+$has_pg_password || secret_errors+=("PG_PRIMARY_PASSWORD is missing")
+if (( ${#secret_errors[@]} > 0 )); then
+  echo "Secret $NS/movies-secrets is invalid — nothing deployed:" >&2
+  printf '  - %s\n' "${secret_errors[@]}" >&2
+  exit 2
+fi
+
 echo "==> 1/4 delete previous Job $JOB (if any)"
 # foreground: return only after its pods are gone, so the new Job's pods are the only ones.
 kubectl -n "$NS" delete job "$JOB" --ignore-not-found --cascade=foreground --wait
