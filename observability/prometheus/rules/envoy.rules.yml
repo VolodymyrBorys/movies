@@ -1,0 +1,31 @@
+# Alert rules for the Envoy edge proxy of Gateway `movies` (P10.4). Series come from the
+# in-cluster Prometheus agent (job `envoy`, deploy/k8s/monitoring/prometheus.yml) via remote write.
+# Runbook: docs/progress/observability.md → EnvoyCertExpiringSoon; background kubernetes.md → P10.4. Tests: ../tests/envoy.rules.test.yml.
+
+groups:
+  - name: envoy
+    rules:
+      - alert: EnvoyCertExpiringSoon
+        # envoy_server_days_until_first_cert_expiring = whole days until the EARLIEST expiry
+        # among all certificates Envoy holds: the listener certificate movies-tls (90 d) and
+        # — assumed, not checked in Envoy source — Envoy's own xDS client certificate (from Envoy
+        # Gateway's certgen). Either one expiring
+        # is an outage: clients reject the listener, or Envoy stops receiving config.
+        #
+        # Threshold 20, not 30: cert-manager renews movies-tls when 1/3 of its lifetime is left
+        # (30 d of 90), so ~30 is the NORMAL low point before each renewal. < 20 means renewal
+        # has failed for ~10 days and leaves 20 days to fix it (cert-manager down, Issuer not
+        # Ready, CA Secret gone, Envoy not picking up the new Secret).
+        #
+        # Measured where clients see it (Envoy), not in cert-manager: a certificate renewed in
+        # the Secret but not loaded by Envoy still fires.
+        # Absence (Envoy target down, agent not shipping) does NOT fire this alert — it only
+        # sees what is scraped. LAB: simplified — production pairs it with a target-down /
+        # absent() alert.
+        expr: min by (cluster, pod) (envoy_server_days_until_first_cert_expiring{job="envoy"}) < 20
+        for: 1h
+        labels:
+          severity: warning
+        annotations:
+          summary: Envoy {{ $labels.pod }} holds a certificate expiring in {{ $value }} days (renewal not happening)
+          runbook_url: docs/progress/observability.md#envoycertexpiringsoon

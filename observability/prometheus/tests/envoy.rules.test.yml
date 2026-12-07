@@ -1,0 +1,76 @@
+# Unit tests for envoy.rules.yml (local promtool, from observability/prometheus):
+#   promtool test rules tests/envoy.rules.test.yml
+#
+# Series notation: 'axN' = a, N+1 times. interval 1m: a gauge sampled less often than the 5m
+# lookback goes stale between samples (no value → the alert resets), so days are not simulated
+# as hours — only the value and the `for: 1h` matter.
+
+rule_files:
+  - ../rules/envoy.rules.yml
+
+evaluation_interval: 1m
+
+tests:
+  - name: Normal renewal low point (30 days) does not fire
+    interval: 1m
+    input_series:
+      - series: 'envoy_server_days_until_first_cert_expiring{job="envoy", cluster="kind-movies", pod="envoy-a"}'
+        values: "30x180"
+    alert_rule_test:
+      - eval_time: 3h
+        alertname: EnvoyCertExpiringSoon
+        exp_alerts: []
+
+  - name: Renewal failing — fires 1h after dropping below 20 days
+    # 20 for 30 min (minutes 0–29), then 19 from minute 30.
+    interval: 1m
+    input_series:
+      - series: 'envoy_server_days_until_first_cert_expiring{job="envoy", cluster="kind-movies", pod="envoy-a"}'
+        values: "20x29 19x120"
+    alert_rule_test:
+      - eval_time: 29m
+        alertname: EnvoyCertExpiringSoon
+        exp_alerts: [] # still 20
+      - eval_time: 80m
+        alertname: EnvoyCertExpiringSoon
+        exp_alerts: [] # 19 for 50 min → pending (for: 1h)
+      - eval_time: 95m
+        alertname: EnvoyCertExpiringSoon
+        exp_alerts:
+          - exp_labels:
+              severity: warning
+              cluster: kind-movies
+              pod: envoy-a
+            exp_annotations:
+              summary: Envoy envoy-a holds a certificate expiring in 19 days (renewal not happening)
+              runbook_url: docs/progress/observability.md#envoycertexpiringsoon
+
+  - name: Renewal recovers the alert (back to 89 days)
+    interval: 1m
+    input_series:
+      - series: 'envoy_server_days_until_first_cert_expiring{job="envoy", cluster="kind-movies", pod="envoy-a"}'
+        values: "19x89 89x30"
+    alert_rule_test:
+      - eval_time: 85m
+        alertname: EnvoyCertExpiringSoon
+        exp_alerts:
+          - exp_labels:
+              severity: warning
+              cluster: kind-movies
+              pod: envoy-a
+            exp_annotations:
+              summary: Envoy envoy-a holds a certificate expiring in 19 days (renewal not happening)
+              runbook_url: docs/progress/observability.md#envoycertexpiringsoon
+      - eval_time: 100m
+        alertname: EnvoyCertExpiringSoon
+        exp_alerts: []
+
+  - name: Other jobs are ignored
+    interval: 1m
+    input_series:
+      - series: 'envoy_server_days_until_first_cert_expiring{job="something-else", pod="x"}'
+        values: "5x120"
+    alert_rule_test:
+      - eval_time: 90m
+        alertname: EnvoyCertExpiringSoon
+        exp_alerts: []

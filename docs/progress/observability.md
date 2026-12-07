@@ -394,6 +394,13 @@ The global bucket of a billable route (`rag_answer`, `movie_review`) rejects req
 1. Demand or abuse? `sum by (route, outcome) (rate(rate_limit_decisions_total[5m]))`: many `limited_client` too → a few heavy IPs; only `limited_global` → many sources (or one source over many IPs — no auth in this lab, see P7.5 LAB notes).
 2. Budget decision, not a fix: raise `RATE_LIMIT_<ROUTE>_GLOBAL_PER_MIN` only if the spend is acceptable; restart the API (env at start, `node --env-file` does not override set variables).
 
+### EnvoyCertExpiringSoon
+
+An Envoy proxy of Gateway `movies` (kind) holds a certificate with < 20 days left for 1 h. `movies-tls` (90 d) is renewed by cert-manager at 30 d left, so this means renewal has been failing for ~10 days — or Envoy did not load the renewed Secret. Rule: `observability/prometheus/rules/envoy.rules.yml`; background `docs/progress/kubernetes.md` → P10.3/P10.4.
+1. Which certificate: `kubectl -n gateway get certificate,certificaterequest` (Ready? last CertificateRequest failed?) and `openssl s_client -connect 127.0.0.1:8443 </dev/null 2>/dev/null | openssl x509 -noout -enddate -serial`. If the Secret holds a fresh certificate but Envoy serves the old one → Envoy/EG problem (controller log `failed to process TLS SecretRef`, SDS); otherwise cert-manager.
+2. cert-manager: `kubectl -n cert-manager get pods`, controller log; Issuer `movies-ca` Ready (needs Secret `movies-ca`). Renew in place: Certificate status condition `Issuing=True` (`cmctl renew`). **Never delete Secret `movies-tls` under traffic** — 503 `NC` until reissued (P10.3/P10.4).
+3. Not movies-tls (still far from expiry): the metric is the minimum over all certificates, assumed to include Envoy's xDS client certificate from Envoy Gateway's certgen → re-run `deploy/k8s/platform/install.sh` (certgen Job) and restart the proxy.
+
 ### RateLimiterUnavailable
 
 Limiter calls to Redis fail; the two billable routes answer 503 `RATE_LIMIT_UNAVAILABLE` (fail-closed, owner decision P7.5). Cache paths and readiness are unaffected.
