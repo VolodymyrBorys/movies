@@ -1,0 +1,37 @@
+# P10.3 step c — platform-owned route: everything on the `http` listener → 301 to HTTPS.
+# Lives in `gateway` (the listener admits routes from its own namespace only: allowedRoutes Same),
+# so no application can attach a plain-HTTP route to the public entry point any more.
+#
+# Location = https://<request host><path>?<query> with the port replaced by 8443. No hostname
+# set → the client's Host is kept (127.0.0.1 or localhost).
+#
+# port 8443, not 443: kind maps host 8443 → node 30443 → listener 443. The redirect must point
+# where the CLIENT can connect, which is the host port, not the listener port. Without `port`,
+# Gateway API derives 443 from the scheme → https://127.0.0.1/... → connection refused.
+# LAB: simplified — with a real load balancer on 443 the port would be omitted.
+#
+# 301 (Moved Permanently): standard channel allows 301/302 only. Browsers and many clients
+# re-send a redirected POST as GET without the body (historical behavior, allowed by RFC 9110
+# for 301/302) — a POST/PATCH to http:// silently becomes a GET to https://. 307/308 keep the
+# method and body but need the experimental channel. Either way, API clients should be
+# configured with https:// and not rely on the redirect; the redirect is for humans.
+# No HSTS: the CA is local and self-signed; a pinned HSTS entry for localhost would outlive
+# this lab in the browser.
+apiVersion: gateway.networking.k8s.io/v1
+kind: HTTPRoute
+metadata:
+  name: http-to-https
+  namespace: gateway
+spec:
+  parentRefs:
+    - group: gateway.networking.k8s.io
+      kind: Gateway
+      name: movies
+      sectionName: http
+  rules:
+    - filters:
+        - type: RequestRedirect
+          requestRedirect:
+            scheme: https
+            port: 8443
+            statusCode: 301

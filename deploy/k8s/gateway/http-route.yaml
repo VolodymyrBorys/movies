@@ -1,7 +1,6 @@
-# App-owned route: everything on the Gateway's listeners → Service movies-api:3000.
-# P10.3 step b: attached to BOTH listeners (http + https) so HTTPS is verified with no gap on
-# :8080. Step c detaches it from `http` and a platform-owned redirect route takes that listener.
-# No matches = PathPrefix "/". Envoy sends to the Service's endpoints (pod IPs, via EDS), not
+# App-owned route: everything on the Gateway's `https` listener → Service movies-api:3000.
+# P10.3: step b attached it to both listeners (HTTPS verified with no gap on :8080); step c
+# detached it from `http`, which now only redirects (gateway/http-to-https).# No matches = PathPrefix "/". Envoy sends to the Service's endpoints (pod IPs, via EDS), not
 # to its ClusterIP — so the api pods see the Envoy pod as the source (NetworkPolicy api-ingress).
 #
 # LAB: simplified — /healthz, /readyz and /v1/metrics are reachable from outside, as they were
@@ -14,11 +13,6 @@ metadata:
   namespace: movies
 spec:
   parentRefs:
-    - group: gateway.networking.k8s.io
-      kind: Gateway
-      name: movies
-      namespace: gateway
-      sectionName: http
     - group: gateway.networking.k8s.io
       kind: Gateway
       name: movies
