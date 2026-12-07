@@ -9,6 +9,7 @@ _Last updated: 2026-12-04 (P9.1–P9.3 done, commits `2b0c95a`, `c475504`, `3858
 - **Manifests** (P9.3): `deploy/k8s/` (kustomize), applied on kind by the owner: 2 API pods Ready on two nodes, worker consumers running, `/readyz`, movies list and knowledge-base search ok through host `:8080`.
 - **Migrations Job** (P9.4): `deploy/k8s/{shared,app,migrate}` + `deploy/k8s/deploy.sh` — run on kind by the owner: Job `nothing to do`, app unchanged, rollouts ok.
 - Not done: exercises under load (P9.5), in-cluster stateful deps (P9.6, optional).
+- P10 (current phase): P10.0–P10.3 done 2026-12-07 — kind re-created, NetworkPolicy, Envoy Gateway, TLS with cert-manager + HTTP → HTTPS redirect (sections below).
 
 Who runs what: the assistant writes files and renders manifests offline (`kubectl kustomize`); docker, kind, kubectl against the cluster, trivy and kubeconform schema download run on the owner's machine (sandbox: no `~/.docker`, no `~/.kube`, TLS to raw.githubusercontent.com fails).
 
@@ -239,3 +240,34 @@ Verification (owner, 2026-12-07):
 - Step e, `api-ingress` without `172.18.0.0/16`: `/readyz` on :8080 → 200 (only Envoy may reach the api now, so the path is proven); busybox in `default` → api :3000 BLOCKED; k6 fresh connections via Envoy **0 / 3002 failed**, p99 8.7 ms, max 29 ms (`…08-40-43-775Z-rollout-p10-2-via-envoy.json`; single run, p99 noise not analysed).
 - **Not reported:** `up{cluster="kind-movies"}` after step e; `get svc movies-api` (ClusterIP) output.
 - **Open:** `poddisruptionbudget.policy/movies-api configured` on every `deploy.sh` although the PDB is unchanged — cause unknown; check with `kubectl diff -k deploy/k8s/app`.
+
+## P10.3 TLS (plan approved 2026-12-07; applied and run by the owner 2026-12-07)
+
+Files (commits `2588033` a–b, `50e0307` c, `8213cad` d-fix): `deploy/k8s/platform/install.sh` + cert-manager v1.21.3 (`cert-manager.yaml`, sha256 `c04a5129…5c74`, same server-side apply, waits for `cert-manager`, `-cainjector`, `-webhook`); `deploy/k8s/gateway/pki.yaml` — Issuer `selfsigned` → Certificate `movies-ca` (isCA, ECDSA P-256, 10 y) → Issuer `movies-ca` → Certificate `movies-tls` (SAN `localhost`, `127.0.0.1`; 90 d; `rotationPolicy: Always`), all in `gateway`; Gateway listener `https` 443 `Terminate` (`movies-tls`, routes from `movies`); EnvoyProxy patch 443 → NodePort 30443 (host :8443); listener `http` `allowedRoutes: Same` with the platform route `gateway/http-to-https` (`RequestRedirect` https, port 8443, 301); app HTTPRoute on `https` only; `npm run k6:rollout` / `k6:hpa` → `https://127.0.0.1:8443` + `--insecure-skip-tls-verify`.
+
+| Decision | Why | Cost / failure mode |
+| --- | --- | --- |
+| Local CA (selfsigned → CA → leaf), not a self-signed leaf | Client trusts the CA once; the leaf rotates without client changes | CA key in a plain Secret (`LAB:`); anyone with `get secrets` in `gateway` can mint certs |
+| Explicit Certificate, not cert-manager's gateway-shim | Shim derives SANs from listener hostnames; ours has none (127.0.0.1) | SANs maintained by hand in `pki.yaml` |
+| Namespaced Issuers in `gateway` | CA usable only there; listener Secrets must be in the Gateway's namespace anyway | — |
+| Redirect port 8443 (host port), 301 | Location must point where the client connects; standard channel = 301/302 | 301 may turn POST into GET without body; no HSTS (local CA) |
+| App route on both listeners first, then redirect | HTTPS verified while :8080 still served (no gap) | Short 404 window on :8080 at the switch (not measured) |
+| Complete ports in the Service patch (name, protocol, targetPort, nodePort) | Finding 2 below | Port name `https-443` assumed to match EG's; a mismatch is overridden by the patch |
+
+Verification (owner, 2026-12-07; k6 `rollout.ts` 100 req/s × 3 m via `https://127.0.0.1:8443`; p99/max over all phases):
+
+| Run | Result | File |
+| --- | --- | --- |
+| b: HTTPS, app route on both listeners | **0 / 18001 failed**, p99 5.6 ms, max 110 ms | `…09-08-48-640Z-rollout-p10-3-https.json` |
+| c: after redirect + route on `https` only | **0 / 18001 failed**, p99 5.1 ms, max 35 ms | `…09-18-58-385Z-rollout-p10-3-redirect.json` |
+| d1: `kubectl -n gateway delete secret movies-tls` under load | **8 × 5xx / 18001**, all within 70 ms (09:22:14.25–14.32Z), 0 connection errors | `…09-25-08-448Z-rollout-p10-3-rotation.json` |
+| d2: in-place renewal (status condition `Issuing=True`, what `cmctl renew` does) | **0 / 18001 failed**, p99 7.5 ms, max 61 ms | `…09-40-00-456Z-rollout-p10-3-renew.json` |
+
+Also reported OK by the owner (outputs not recorded): both Certificates Ready, listeners Programmed; `openssl s_client` issuer/SAN; `curl --cacert` 200, without it exit 60; `curl -si http://127.0.0.1:8080/...` 301 with `Location: https://127.0.0.1:8443/...`; after d2 a new serial and no Envoy pod restart; after the d-fix the Service shows both ports and no `Required value` in the controller log.
+
+Findings:
+1. **Deleting the certificate Secret ≠ rotating it.** Controller log: 09:22:14.233 `failed to process TLS SecretRef ... Secret "movies-tls" not found` → listener `https` translated without a certificate; requests on existing keep-alive TLS connections got 5xx from Envoy (status code not captured — the access-log grep returned nothing); 09:22:14.303 the reissued Secret (`movies-tls-2`) was processed → recovered. The window was ~70 ms only because cert-manager reissued immediately; with cert-manager down, HTTPS would stay broken until a Secret exists. A real renewal overwrites the Secret in place (d2: 0 failed). Api pods were not involved (0 restarts, age 124 m).
+2. **Service patch entries must be complete ports.** In the same window EG built the proxy Service from the `http` listener only; the bare `{port: 443, nodePort: 30443}` entry was added as an unnamed port → `spec.ports[1].name: Required value`, Service update rejected (old Service kept → no extra impact). On a fresh install with the certificate not yet issued the proxy Service could not be created at all (:8080 down too — inferred, not reproduced). Fixed in `8213cad`.
+3. A keep-alive load test only sees in-flight effects; new TLS handshakes during d1/d2 were not measured separately (no `curl` loop this time).
+
+- **Not verified:** the Envoy status code of the d1 5xx; Envoy reloads the certificate via SDS (inferred from no restart + new serial); the 404 window on :8080 during step c; fresh-install behavior of finding 2.
