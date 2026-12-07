@@ -5,7 +5,7 @@
 #
 # Job names match the host scrape jobs (movies-api / movies-worker), so the existing alerts,
 # SLO rules and dashboards see the pods too; `cluster` tells the two apart:
-#   up{cluster="kind-movies"}                                  # 2 api + 1 worker + the agent
+#   up{cluster="kind-movies"}                                  # 2 api + 1 worker + the agent + Envoy (P10.4)
 #   sum by (pod) (rate(http_requests_total{cluster="kind-movies"}[1m]))
 # Run only one of them (host app or kind) at a time: they share the database, and aggregate
 # rules (sum by job) would otherwise mix both.
@@ -84,6 +84,67 @@ scrape_configs:
       - source_labels: [namespace]
         regex: movies|monitoring
         action: keep
+
+  # P10.4 — the Envoy proxy of Gateway `movies` (Envoy Gateway v1.9.4, Envoy 1.39). The proxy
+  # serves /stats/prometheus on container port `metrics` (19001, a static listener that proxies
+  # to the admin port 127.0.0.1:19000 for GET /stats/prometheus only — the admin API itself is
+  # not exposed). Stat tags are on (use_all_default_tags), so names are generic and the object
+  # is a label: envoy_cluster_name, envoy_http_conn_manager_prefix, envoy_response_code_class,
+  # envoy_listener_address.
+  #   sum(rate(envoy_http_downstream_rq_total{job="envoy"}[1m]))                    # what clients sent
+  #   sum(rate(envoy_cluster_upstream_rq_total{job="envoy"}[1m]))                   # what Envoy forwarded
+  #   sum by (envoy_response_code_class) (rate(envoy_http_downstream_rq_xx{job="envoy"}[1m]))
+  # downstream 5xx − upstream 5xx = Envoy's own replies (no route, no healthy upstream, ...).
+  #
+  # Deferred stats (enableDeferredCreationStats in the proxy bootstrap): cluster traffic stats
+  # are created on first use, and a counter can appear with its first increment already in it —
+  # rate()/increase() then miss that first event. Unlike the app's counters (pre-created at 0),
+  # absence of an Envoy series does not mean "zero"; alerts on them need `or vector(0)` care.
+  #
+  # Discovery is explicit (labels + port name), not the pod's prometheus.io/* annotations:
+  # annotation-based discovery would scrape any annotated pod in the namespace.
+  - job_name: envoy
+    metrics_path: /stats/prometheus
+    kubernetes_sd_configs:
+      - role: pod
+        namespaces:
+          names: [envoy-gateway-system]
+    relabel_configs:
+      - source_labels:
+          - __meta_kubernetes_pod_label_gateway_envoyproxy_io_owning_gateway_namespace
+          - __meta_kubernetes_pod_label_gateway_envoyproxy_io_owning_gateway_name
+          - __meta_kubernetes_pod_container_port_name
+        regex: gateway;movies;metrics
+        action: keep
+      - source_labels: [__meta_kubernetes_pod_phase]
+        regex: Pending|Succeeded|Failed
+        action: drop
+      - source_labels: [__meta_kubernetes_namespace]
+        target_label: namespace
+      - source_labels: [__meta_kubernetes_pod_name]
+        target_label: pod
+      - source_labels: [__meta_kubernetes_pod_node_name]
+        target_label: node
+    # Envoy exports thousands of series (every stat × cluster × listener, histograms with ~20
+    # buckets). Keep the ones P10.4–P10.6 read. Raw dump (owner, 2026-12-07): 2298 series,
+    # 513 metric names.
+    metric_relabel_configs:
+      - source_labels: [__name__]
+        regex: >-
+          envoy_http_downstream_rq_(total|xx|active|time_bucket|time_sum|time_count)|envoy_http_downstream_cx_(total|active|ssl_total|ssl_active|destroy_remote_active_rq|destroy_local_active_rq)|envoy_cluster_upstream_rq_(total|xx|active|timeout|retry|retry_success|pending_overflow|time_bucket|time_sum|time_count)|envoy_cluster_upstream_cx_(total|active|connect_fail|destroy_remote_with_active_rq|destroy_local_with_active_rq)|envoy_cluster_membership_(healthy|total)|envoy_listener_downstream_cx_(total|active)|envoy_listener_ssl_.+|envoy_server_(live|days_until_first_cert_expiring)
+        action: keep
+      # Envoy's own plumbing (names seen in the raw dump, 2026-12-07): clusters xds_cluster (xDS to
+      # the controller), prometheus_stats (stats listener → admin), gateway/movies (bootstrap
+      # local_cluster, carries no traffic); connection managers admin, eg-ready-http (readiness
+      # listener :19003), eg-stats-http (this scrape itself). Kept: cluster
+      # httproute/movies/movies-api/rule/0 and listeners http-10080 / https-10443.
+      # Series without the label have it empty → not dropped.
+      - source_labels: [envoy_cluster_name]
+        regex: xds_cluster|prometheus_stats|gateway/movies
+        action: drop
+      - source_labels: [envoy_http_conn_manager_prefix]
+        regex: admin|eg-.+
+        action: drop
 
   # The agent's own metrics: prometheus_remote_storage_samples_failed_total,
   # ..._samples_pending, prometheus_sd_discovered_targets — shows whether samples reach the host.
