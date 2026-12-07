@@ -18,6 +18,11 @@
 # (host :8443) while the API's own NodePort still holds 30080; at cutover it moves to 30080,
 # and P10.3 gives 30443 to the HTTPS listener.
 #
+# Each patch entry must match a listener port (80, 443). An entry without a matching Service
+# port is ADDED as a new, unnamed port → a multi-port Service without names is rejected by the
+# API server (expected from strategic-merge semantics, not tested). So a listener and its patch
+# entry are added/removed together.
+#
 # LAB: simplified — one Envoy replica (default), requests 100m / 512Mi (Envoy Gateway defaults).
 # Production would run ≥ 2 replicas with a PodDisruptionBudget and measured resources.
 apiVersion: gateway.envoyproxy.io/v1alpha1
@@ -39,3 +44,5 @@ spec:
               ports:
                 - port: 80
                   nodePort: 30080 # host :8080 (P10.2 cutover; 30443 was the temporary port of step c)
+                - port: 443
+                  nodePort: 30443 # host :8443 (P10.3, HTTPS listener)

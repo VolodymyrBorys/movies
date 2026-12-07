@@ -1,0 +1,88 @@
+# P10.3 — local PKI for the HTTPS listener (cert-manager; installed by deploy/k8s/platform/install.sh).
+#
+# Chain:  Issuer selfsigned ──signs──▶ Certificate movies-ca (CA, Secret movies-ca)
+#         Issuer movies-ca (uses Secret movies-ca) ──signs──▶ Certificate movies-tls (Secret movies-tls)
+#         Gateway movies, listener https → certificateRefs movies-tls
+#
+# Why a CA instead of a self-signed leaf: the client trusts the CA once (`curl --cacert ca.crt`);
+# the leaf can then be rotated (new key, new serial) without the client changing anything —
+# exactly what step d (delete Secret movies-tls → reissue) demonstrates. A self-signed leaf would
+# have to be re-trusted after every rotation.
+#
+# Why explicit Certificates, not cert-manager's gateway-shim (annotation on the Gateway): the
+# shim needs `--enable-gateway-api` on the controller and derives the SANs from listener
+# hostnames; our listener has no hostname (clients use 127.0.0.1 / localhost) → nothing to derive.
+#
+# Namespaced Issuers (not ClusterIssuer): the CA key lives only in `gateway`, and only
+# Certificates in `gateway` can be signed by it. Secrets referenced by a Gateway listener must
+# be in the Gateway's namespace anyway (otherwise a ReferenceGrant is needed).
+#
+# Rotation: cert-manager renews movies-tls at 2/3 of its lifetime (renewBefore default) or when
+# the Secret is deleted; rotationPolicy Always (set explicitly; also the default in recent
+# cert-manager releases) → a NEW private key each
+# time. Envoy Gateway watches the Secret and pushes the new certificate to Envoy (xDS/SDS) — no
+# Envoy restart (to be proven in step d).
+#
+# LAB: simplified — the CA private key sits in a plain Secret in the cluster (anyone with
+# `get secrets` in `gateway` can mint certificates for any name) and the CA is valid 10 years.
+# Production: a public ACME issuer (Let's Encrypt) for internet-facing names, or an external CA
+# / Vault PKI with the root key offline; short-lived intermediates; RBAC on secrets audited.
+apiVersion: cert-manager.io/v1
+kind: Issuer
+metadata:
+  name: selfsigned
+  namespace: gateway
+spec:
+  selfSigned: {}
+---
+apiVersion: cert-manager.io/v1
+kind: Certificate
+metadata:
+  name: movies-ca
+  namespace: gateway
+spec:
+  isCA: true
+  commonName: movies-lab-ca
+  secretName: movies-ca
+  duration: 87600h # 10 y (LAB)
+  privateKey:
+    algorithm: ECDSA
+    size: 256
+  issuerRef:
+    group: cert-manager.io
+    kind: Issuer
+    name: selfsigned
+---
+apiVersion: cert-manager.io/v1
+kind: Issuer
+metadata:
+  name: movies-ca
+  namespace: gateway
+spec:
+  ca:
+    secretName: movies-ca
+---
+apiVersion: cert-manager.io/v1
+kind: Certificate
+metadata:
+  name: movies-tls
+  namespace: gateway
+spec:
+  secretName: movies-tls
+  # No commonName: clients verify SANs only (RFC 6125); CN is ignored for host matching.
+  dnsNames:
+    - localhost
+  ipAddresses:
+    - 127.0.0.1
+  duration: 2160h # 90 d, renewed at ~60 d
+  privateKey:
+    algorithm: ECDSA
+    size: 256
+    rotationPolicy: Always
+  usages:
+    - server auth
+    - digital signature
+  issuerRef:
+    group: cert-manager.io
+    kind: Issuer
+    name: movies-ca
