@@ -129,9 +129,12 @@ kind: Service
 metadata:
   name: movies-api
 spec:
-  # NodePort 30080 is mapped to host 127.0.0.1:8080 by deploy/kind/cluster.yaml.
-  # LAB: simplified — P10 replaces this with Gateway API.
-  type: NodePort
+  # P10.2: ClusterIP — all external traffic enters through Envoy Gateway (deploy/k8s/gateway),
+  # which now owns node port 30080 (host 127.0.0.1:8080). P9.3–P10.1 this was NodePort 30080;
+  # node ports are cluster-unique, so this Service had to release it before Envoy could take it.
+  # Envoy sends to the endpoints (pod IPs), so this Service is only the endpoint selector for
+  # the HTTPRoute and the in-cluster name.
+  type: ClusterIP
   selector:
     app.kubernetes.io/name: movies
     app.kubernetes.io/component: api
@@ -139,7 +142,6 @@ spec:
     - name: http
       port: 3000
       targetPort: http
-      nodePort: 30080
 ---
 # Voluntary disruptions (kubectl drain, node upgrade) may evict at most one API pod at a time.
 # Does not protect against involuntary ones (node crash, OOMKill).

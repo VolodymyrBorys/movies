@@ -1,0 +1,23 @@
+# App-owned route: everything on the Gateway's HTTP listener → Service movies-api:3000.
+# No matches = PathPrefix "/". Envoy sends to the Service's endpoints (pod IPs, via EDS), not
+# to its ClusterIP — so the api pods see the Envoy pod as the source (NetworkPolicy api-ingress).
+#
+# LAB: simplified — /healthz, /readyz and /v1/metrics are reachable from outside, as they were
+# through the NodePort. Production would route only the public API and keep probes and metrics
+# internal (separate path matches, or a separate internal listener).
+apiVersion: gateway.networking.k8s.io/v1
+kind: HTTPRoute
+metadata:
+  name: movies-api
+  namespace: movies
+spec:
+  parentRefs:
+    - group: gateway.networking.k8s.io
+      kind: Gateway
+      name: movies
+      namespace: gateway
+      sectionName: http
+  rules:
+    - backendRefs:
+        - name: movies-api
+          port: 3000

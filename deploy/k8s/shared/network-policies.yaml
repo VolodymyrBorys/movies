@@ -106,11 +106,13 @@ spec:
 ---
 # Two sources, either one is enough (separate `from` entries = OR):
 # - the in-cluster Prometheus agent (scrape);
-# - the kind nodes (docker network `kind`, 172.18.0.0/16): NodePort traffic 127.0.0.1:8080 →
-#   node:30080 is SNATed by kube-proxy to the receiving node's IP (externalTrafficPolicy
-#   Cluster), so the pod sees a node, not the laptop. Hypothesis, proven by k6 through :8080.
-#   IPv4 only: the cluster is single-stack (the network's IPv6 range is unused).
-# P10.2 replaces the node source with the Envoy Gateway proxy pods.
+# - P10.2: the Envoy proxy pods of Gateway gateway/movies (they run in envoy-gateway-system and
+#   connect to the pod IPs directly, EDS). Only that Gateway's proxies, not every Envoy the
+#   controller may create later.
+# P10.1 also allowed the kind nodes (172.18.0.0/16): the API was a NodePort and kube-proxy
+# SNATs NodePort traffic to the receiving node's IP. Removed after the P10.2 cutover (API
+# Service = ClusterIP): Envoy is now the only external way in. Kubelet probes still pass
+# (traffic from the pod's own node is always allowed).
 apiVersion: networking.k8s.io/v1
 kind: NetworkPolicy
 metadata:
@@ -129,8 +131,15 @@ spec:
           podSelector:
             matchLabels:
               app.kubernetes.io/name: prometheus-agent
-        - ipBlock:
-            cidr: 172.18.0.0/16
+        - namespaceSelector:
+            matchLabels:
+              kubernetes.io/metadata.name: envoy-gateway-system
+          podSelector:
+            matchLabels:
+              app.kubernetes.io/name: envoy
+              app.kubernetes.io/component: proxy
+              gateway.envoyproxy.io/owning-gateway-name: movies
+              gateway.envoyproxy.io/owning-gateway-namespace: gateway
       ports:
         - protocol: TCP
           port: 3000

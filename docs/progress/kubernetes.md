@@ -210,3 +210,32 @@ Verification (owner, 2026-12-07):
 - `rollout restart` api + worker under the policies (fresh DNS + connections, not conntrack-established ones): worker logs PostgreSQL + RabbitMQ connected, both consumers started; `up{cluster="kind-movies"}` 4 × 1 with the new pods, cAdvisor 3 × 1.
 - k6 `rollout.ts` 100 req/s × 30 s: before the restart **0 / 3001 failed**, p99 3.5 ms (`2026-12-07T07-26-02-995Z-rollout-p10-1-netpol.json`); after the restart **0 / 3001 failed**, p99 3.4 ms (`2026-12-07T07-29-13-311Z-rollout-p10-1-netpol.json`). P10.0 without policies: p99 6.1 ms (one run each — no overhead claim).
 - **Not checked:** whether conntrack-established connections survive a newly applied deny (the restart side-stepped it); Qdrant/Ollama/Redis egress from fresh pods by a request (startup connects to PG/Redis/RabbitMQ only; RAG not exercised).
+
+## P10.2 Envoy Gateway (plan approved 2026-12-07; applied and run by the owner 2026-12-07)
+
+Files: `deploy/k8s/platform/install.sh` (Envoy Gateway v1.9.4 `install.yaml`: pinned URL, sha256 `0581247f…051d` = GitHub's asset digest, `apply --server-side --field-manager=movies-platform-install`, wait for `deploy/envoy-gateway`), `deploy/k8s/gateway/` (applied separately: namespace `gateway` (PSA restricted, no pods), GatewayClass `envoy`, EnvoyProxy `movies-proxy`, Gateway `movies` with `allowedRoutes` = `movies` only, HTTPRoute `movies/movies-api` → `movies-api:3000`), api Service → `ClusterIP`, `api-ingress` from `prometheus-agent` + the Envoy pods of `gateway/movies` only, `k8s:validate` + gateway overlay (`-ignore-missing-schemas`).
+
+| Decision | Why | Cost / failure mode |
+| --- | --- | --- |
+| Gateway + EnvoyProxy in `gateway`, HTTPRoute in `movies` | Gateway API role split: platform owns the entry point, the app owns its route; same-namespace backend → no ReferenceGrant | One more namespace; `allowedRoutes` must list every app namespace |
+| Fixed NodePort via `envoyService.patch` (StrategicMerge, key `port: 80`) | No `nodePort` field in EnvoyProxy; host mappings point at fixed node ports | A future EG that builds the Service differently → patch silently no-op → random nodePort, :8080 dead |
+| `externalTrafficPolicy: Cluster` (EG default `Local`) | The host mapping lands on the control-plane, which runs no Envoy pod; `Local` drops it there | Client IP lost (SNAT); one extra node hop |
+| Temporary 30443 for HTTP, then cutover | Verify Envoy end-to-end while :8080 still served the old path | A short gap at the cutover (node ports are cluster-unique) |
+| Policy: add Envoy source before the cutover, drop the kind nodes after | Additive first → no window where Envoy is denied | — |
+
+Findings:
+- `kubectl apply --dry-run=server -k deploy/k8s/gateway` on a fresh cluster fails with `namespaces "gateway" not found`: dry-run creates nothing, so objects in a new namespace can't be checked. EnvoyProxy/Gateway were first validated by the real apply. Later dry-runs work (namespace exists).
+- Proxy: 1 pod `2/2` (envoy + shutdown manager) in `envoy-gateway-system`; Service `envoy-gateway-movies-<hash>` NodePort — the patch took effect (80:30443, then 80:30080). No `server: envoy` header in the response (not added by EG's default config, not investigated).
+- HTTPRoute `Accepted=True`, `ResolvedRefs=True`; GatewayClass `Accepted`, Gateway `Programmed`.
+
+Verification (owner, 2026-12-07):
+- `install.sh`: sha256 OK, controller Available, CRD `bundle-version` v1.6.1; `k8s:validate` 14/18/8/9 valid + gateway 1 valid / 4 skipped (CRDs).
+- Step c, Envoy on :8443 while :8080 still hit the api NodePort: `/readyz` 200 on both; k6 `rollout.ts` 100 req/s × 30 s via Envoy **0 / 3002 failed**, p99 5.0 ms (`…08-25-13-886Z-rollout-p10-2-envoy-temp.json`).
+- Step d, cutover (`deploy.sh` → api ClusterIP, then `apply -k deploy/k8s/gateway` → 30080), measured two ways at once:
+  - new connection every ~0.2 s (`curl /readyz`): 200 until 10:32:07 local, 6 × `000` (refused, not timeouts), 200 from 10:32:09 → **gap ≈ 2 s for new clients**;
+  - k6 keep-alive 100 req/s × 3 m: **0 / 18001 failed**, p99 5.7 ms, max 93 ms (`…08-34-41-984Z-rollout-p10-2-cutover.json`).
+  - Interpretation (hypothesis, check with Envoy metrics in P10.4): k6's connections were opened before the cutover; their conntrack DNAT entries outlived the NodePort rules, so k6 kept talking to the api pods directly, bypassing Envoy. **A keep-alive load test hides a cutover gap that new clients see.**
+  - :8443 → `000` after the cutover (port moved).
+- Step e, `api-ingress` without `172.18.0.0/16`: `/readyz` on :8080 → 200 (only Envoy may reach the api now, so the path is proven); busybox in `default` → api :3000 BLOCKED; k6 fresh connections via Envoy **0 / 3002 failed**, p99 8.7 ms, max 29 ms (`…08-40-43-775Z-rollout-p10-2-via-envoy.json`; single run, p99 noise not analysed).
+- **Not reported:** `up{cluster="kind-movies"}` after step e; `get svc movies-api` (ClusterIP) output.
+- **Open:** `poddisruptionbudget.policy/movies-api configured` on every `deploy.sh` although the PDB is unchanged — cause unknown; check with `kubectl diff -k deploy/k8s/app`.

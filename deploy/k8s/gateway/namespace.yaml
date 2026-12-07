@@ -1,0 +1,8 @@
+# Platform-owned namespace for the Gateway and its EnvoyProxy parameters. No pods run here
+# (the proxies run in envoy-gateway-system); "restricted" keeps it that way for anything else.
+apiVersion: v1
+kind: Namespace
+metadata:
+  name: gateway
+  labels:
+    pod-security.kubernetes.io/enforce: restricted

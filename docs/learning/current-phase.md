@@ -25,13 +25,13 @@ _Read at session start. Active phase only; when it is finished, move this sectio
 
 - [x] **P10.0 Cluster re-creation** — `deploy/kind/cluster.yaml`: second mapping 8443 → 30443, node image pinned v1.36.4; redeployed by the owner 2026-12-07 (nodes v1.36.4, smoke k6 0 / 3002 failed); `deploy.sh` now checks the Secret's shape (two bring-up failures from hand-typed values). Post-deploy probes/HPA/`up` not reported — `docs/progress/kubernetes.md` → P10.0.
 - [x] **P10.1 Services / DNS / kube-proxy + NetworkPolicy** — `deploy/k8s/shared/network-policies.yaml`: default deny in `movies`; ingress api ← kind nodes (NodePort SNAT; Envoy from P10.2) + monitoring, worker ← monitoring; egress DNS + `192.168.65.254/32` on per-process ports. Proven 2026-12-07 (owner): foreign pod and wrong-port/internet egress time out, fresh pods start under the policies, k6 0 / 3001 failed — `docs/progress/kubernetes.md` → P10.1.
-- [ ] **P10.2 Envoy Gateway** — `install.sh`; GatewayClass, Gateway, HTTPRoute → `movies-api`; API Service → ClusterIP; EnvoyProxy NodePort 30080/30443.
+- [x] **P10.2 Envoy Gateway** — done 2026-12-07 (owner): `install.sh` (v1.9.4, sha256, server-side apply), `deploy/k8s/gateway/` (Gateway + EnvoyProxy in `gateway`, HTTPRoute in `movies`), api Service → ClusterIP, Envoy NodePort 30080 (patch, `externalTrafficPolicy: Cluster`), `api-ingress` = agent + Envoy pods only. Cutover gap ≈ 2 s for new connections, invisible to keep-alive k6 (0 / 18001); via Envoy 0 / 3002 failed — `docs/progress/kubernetes.md` → P10.2.
 - [ ] **P10.3 TLS** — cert-manager, self-signed CA → Issuer → Certificate; HTTPS listener; HTTP → HTTPS redirect.
 - [ ] **P10.4 Envoy metrics** — agent scrapes the Envoy pods.
 - [ ] **P10.5 Canary** — `movies-api-canary`, HTTPRoute weights 90/10 under k6; split from Envoy metrics.
 - [ ] **P10.6 Edge timeouts / retries / rate limit** — `BackendTrafficPolicy`: retry GET vs retry PATCH (amplification); local rate limit (no Redis).
 
-**Next task:** P10.2 Envoy Gateway (`install.sh` with pinned URL + sha256 + server-side apply; then GatewayClass/Gateway/HTTPRoute, API → ClusterIP, `api-ingress` from the Envoy pods instead of the kind nodes).
+**Next task:** P10.3 TLS (cert-manager via `install.sh`, self-signed CA → Issuer → Certificate, HTTPS listener on 30443, HTTP → HTTPS redirect). Plan to be proposed first.
 
 ## Phase plan (moved verbatim from `docs/learning/phases.md`, 2026-12-05)
 
