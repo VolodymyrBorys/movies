@@ -189,7 +189,7 @@ Run h1 (owner, 2026-12-05, default stairs): **HPA scaled to 4 replicas, k6 repor
 - Mitigation: `deploy.sh` checks the Secret's shape before step 1 (PG keys present, no empty / `<…>` / `...` / whitespace values, `RABBITMQ_URL` starts with `amqp(s)://`); values decoded into variables, never printed. Tested with a stub `kubectl` (good / placeholder / missing+whitespace); not yet run against the cluster.
 - Stale series: right after the re-creation Prometheus still showed `up=1` for the old cluster's api/worker pods (same `cluster` label, same pod CIDR; a dead agent sends no staleness markers → last sample visible for the 5 min lookback). Hypothesis, not checked with `timestamp(up)`.
 - Smoke `rollout.ts` 100 req/s × 30 s against NodePort :8080: **0 / 3002 failed**, 0 dropped, p95 3.3 ms, p99 6.1 ms, max 36 ms (`docs/perf/runs/2026-12-07T07-06-41-366Z-rollout-p10-0-smoke.json`).
-- **Not reported after the final deploy:** `/readyz` 200, HPA targets (not `<unknown>`), api at 2 replicas, `up{cluster="kind-movies"}` 4 × 1, cAdvisor 3 × 1 (`movies-worker2` showed no value in the first, pre-deploy query).
+- After the final deploy (owner, reported with the P10.1 data collection): `/readyz` 200, HPA `cpu: 7%/50%`, api 2 replicas on different workers, worker 1/1; `up{cluster="kind-movies"}` 4 × 1 and cAdvisor 3 × 1 were confirmed only in P10.1, with the policies applied.
 
 ## P10.1 NetworkPolicy (plan approved 2026-12-07; applied and run by the owner 2026-12-07)
 
