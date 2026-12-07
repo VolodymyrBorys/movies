@@ -12,6 +12,7 @@ _Read at session start. Active phase only; when it is finished, move this sectio
 - Envoy Gateway `install.yaml` 4 MB, `cert-manager.yaml` 1 MB → client-side apply exceeds the 256 KB last-applied annotation; `apply --server-side` needed.
 - Envoy Gateway creates a `LoadBalancer` Service per Gateway; kind has no LB → NodePort with fixed ports. Host port mappings are fixed at cluster creation.
 - NetworkPolicy matches IPs, not names: ExternalName Services don't help; egress to host deps needs an `ipBlock` for `host.docker.internal`.
+- Measured from a pod (owner, 2026-12-07): `host.docker.internal` → `192.168.65.254` (IPv4 only); `postgres`/`redis`/`rabbitmq`/`qdrant` are CNAMEs to it; CoreDNS Service `10.96.0.10`, pods `k8s-app=kube-dns` in `kube-system`; docker network `kind` = `172.18.0.0/16` (+ unused IPv6 range).
 
 ### Decisions (approved by the owner 2026-12-05)
 
@@ -23,14 +24,14 @@ _Read at session start. Active phase only; when it is finished, move this sectio
 ### Plan
 
 - [x] **P10.0 Cluster re-creation** — `deploy/kind/cluster.yaml`: second mapping 8443 → 30443, node image pinned v1.36.4; redeployed by the owner 2026-12-07 (nodes v1.36.4, smoke k6 0 / 3002 failed); `deploy.sh` now checks the Secret's shape (two bring-up failures from hand-typed values). Post-deploy probes/HPA/`up` not reported — `docs/progress/kubernetes.md` → P10.0.
-- [ ] **P10.1 Services / DNS / kube-proxy + NetworkPolicy** — default deny in `movies`; ingress api ← Envoy + monitoring, worker ← monitoring; egress DNS + host deps (`ipBlock`, ports). Proof: denied request from a foreign pod, k6 0 errors.
+- [x] **P10.1 Services / DNS / kube-proxy + NetworkPolicy** — `deploy/k8s/shared/network-policies.yaml`: default deny in `movies`; ingress api ← kind nodes (NodePort SNAT; Envoy from P10.2) + monitoring, worker ← monitoring; egress DNS + `192.168.65.254/32` on per-process ports. Proven 2026-12-07 (owner): foreign pod and wrong-port/internet egress time out, fresh pods start under the policies, k6 0 / 3001 failed — `docs/progress/kubernetes.md` → P10.1.
 - [ ] **P10.2 Envoy Gateway** — `install.sh`; GatewayClass, Gateway, HTTPRoute → `movies-api`; API Service → ClusterIP; EnvoyProxy NodePort 30080/30443.
 - [ ] **P10.3 TLS** — cert-manager, self-signed CA → Issuer → Certificate; HTTPS listener; HTTP → HTTPS redirect.
 - [ ] **P10.4 Envoy metrics** — agent scrapes the Envoy pods.
 - [ ] **P10.5 Canary** — `movies-api-canary`, HTTPRoute weights 90/10 under k6; split from Envoy metrics.
 - [ ] **P10.6 Edge timeouts / retries / rate limit** — `BackendTrafficPolicy`: retry GET vs retry PATCH (amplification); local rate limit (no Redis).
 
-**Next task:** P10.1 NetworkPolicy (first: the `host.docker.internal` IP as seen from a pod).
+**Next task:** P10.2 Envoy Gateway (`install.sh` with pinned URL + sha256 + server-side apply; then GatewayClass/Gateway/HTTPRoute, API → ClusterIP, `api-ingress` from the Envoy pods instead of the kind nodes).
 
 ## Phase plan (moved verbatim from `docs/learning/phases.md`, 2026-12-05)
 

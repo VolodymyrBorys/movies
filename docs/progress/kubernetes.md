@@ -190,3 +190,23 @@ Run h1 (owner, 2026-12-05, default stairs): **HPA scaled to 4 replicas, k6 repor
 - Stale series: right after the re-creation Prometheus still showed `up=1` for the old cluster's api/worker pods (same `cluster` label, same pod CIDR; a dead agent sends no staleness markers → last sample visible for the 5 min lookback). Hypothesis, not checked with `timestamp(up)`.
 - Smoke `rollout.ts` 100 req/s × 30 s against NodePort :8080: **0 / 3002 failed**, 0 dropped, p95 3.3 ms, p99 6.1 ms, max 36 ms (`docs/perf/runs/2026-12-07T07-06-41-366Z-rollout-p10-0-smoke.json`).
 - **Not reported after the final deploy:** `/readyz` 200, HPA targets (not `<unknown>`), api at 2 replicas, `up{cluster="kind-movies"}` 4 × 1, cAdvisor 3 × 1 (`movies-worker2` showed no value in the first, pre-deploy query).
+
+## P10.1 NetworkPolicy (plan approved 2026-12-07; applied and run by the owner 2026-12-07)
+
+`deploy/k8s/shared/network-policies.yaml` (in the shared component → the migration Job already runs under it; `deploy.sh` unchanged): `default-deny` (Ingress + Egress, all pods), `allow-dns` (→ `kube-system`/`k8s-app=kube-dns`, 53 UDP+TCP), per-process egress to `192.168.65.254/32` only on the ports the process uses — api 5432/6379/6333/11434 (no broker), worker 5432/5672/6333/11434 (no Redis), migrate 5432 — ingress api :3000 from `prometheus-agent` + `172.18.0.0/16` (kind nodes), worker :3002 from `prometheus-agent` only.
+
+| Decision | Why | Cost / failure mode |
+| --- | --- | --- |
+| `ipBlock 192.168.65.254/32` for host deps | Policies match IPs; ExternalName = CNAME only (measured: all four names → this address, IPv4 only) | Docker Desktop detail, not a contract (`LAB:`): if it changes, every dependency times out. Production: in-cluster deps by label, egress gateway, FQDN policies (not in kindnet) |
+| Ports per process, not "host open" | Least privilege from `src/server.ts` / `src/worker.ts` | A new dependency of a process needs a policy change (fails as a timeout, not as a clear error) |
+| api ingress from `172.18.0.0/16`, not node IPs | NodePort traffic is SNATed by kube-proxy to the receiving node's IP; node IPs change on re-creation | Any container on the docker network `kind` may reach the api; pod IPs (`10.244.x`) are outside the block. P10.2 replaces it with the Envoy pods |
+| Policies in `shared/` | Cannot be forgotten; the Job migrates under the same network rules | api/worker policies are applied (no-op) in the migrate step |
+
+Verification (owner, 2026-12-07):
+- `kubectl apply --dry-run=server`: 7 policies admitted; `k8s:validate` 14/18/8/9 valid.
+- `deploy.sh` under the policies: migration Job Complete (DNS + new PG connection allowed).
+- `/readyz` 200 through 127.0.0.1:8080: api pods run on the workers, the entry is the control-plane → source = control-plane IP (SNAT hypothesis confirmed).
+- **Deny:** busybox in `default` → `movies-api.movies:3000/healthz` and worker pod `:3002` → timeout. From an api pod: `192.168.65.254:5432` OPEN; `:5672`, `:9090`, `1.1.1.1:443` → timeout (dropped by the policy, not `ECONNREFUSED` from the host).
+- `rollout restart` api + worker under the policies (fresh DNS + connections, not conntrack-established ones): worker logs PostgreSQL + RabbitMQ connected, both consumers started; `up{cluster="kind-movies"}` 4 × 1 with the new pods, cAdvisor 3 × 1.
+- k6 `rollout.ts` 100 req/s × 30 s: before the restart **0 / 3001 failed**, p99 3.5 ms (`2026-12-07T07-26-02-995Z-rollout-p10-1-netpol.json`); after the restart **0 / 3001 failed**, p99 3.4 ms (`2026-12-07T07-29-13-311Z-rollout-p10-1-netpol.json`). P10.0 without policies: p99 6.1 ms (one run each — no overhead claim).
+- **Not checked:** whether conntrack-established connections survive a newly applied deny (the restart side-stepped it); Qdrant/Ollama/Redis egress from fresh pods by a request (startup connects to PG/Redis/RabbitMQ only; RAG not exercised).
