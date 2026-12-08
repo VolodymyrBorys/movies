@@ -14,7 +14,11 @@ _Read at session start. Active phase only; when it is finished, move this sectio
 
 - **P11.3 done (owner, 2026-12-08):** `infra/modules/platform` (no inputs: versions/pins/normalizations coupled; output `import_ids`), root `envs/kind` = module call + root-only `import` + `moved` blocks. Plan `0/0/0` with 87 × `has moved to`; apply rewrote state addresses only; re-plan no changes. One caller → mechanics only, reuse comes with a second environment.
 
-**Next task:** P11.4 — AWS-shaped resources in Moto (`infra/envs/aws-emulated`: S3, IAM role + policy, Secrets Manager secret → External Secrets Operator in kind; check ESO custom endpoint first).
+- **P11.4 sync works (owner, 2026-12-08):** owner approved provider `hashicorp/helm`, CRs via kustomize/kubectl, scope secret + IAM (no S3). ESO v2.15.0 custom endpoint confirmed in source + docs (`AWS_SECRETSMANAGER_ENDPOINT`). Release manifest rejected (namespace `default`, webhook TLS Secret would land in Tofu state) → `helm_release` chart 2.15.0 (`infra/modules/external-secrets`, version-pinned only, `LAB:`). `infra/envs/aws-emulated`: 5 added in Moto (secret, version, policy, role, attachment). ESO pods ready; `deploy/k8s/external-secrets-demo` applied: SecretStore Valid; ExternalSecret first `SecretSyncedError` (created before its store: 2 × `could not get secret data from provider` in the same second), synced by the controller's retry without intervention → Secret `eso-demo` = `hello-from-moto-v1` (pod → `host.docker.internal:5050` → Moto works).
+
+- **P11.4 done (owner, 2026-12-08):** value update via Tofu → secret version `-/+` (immutable versions), ESO picked up `v2` within `refreshInterval`. Moto restart: ExternalSecret `SecretSyncedError`, Secret kept `v2`; `plan` = 5 to add with `v1` (the `-var` value lives only in state; recovery rebuilds code); new secret ARN after re-create; ESO recovered 120 s after `apply` because of exponential backoff (retries 1…128 s), not after 30 s; `force-sync` not proven (run after the sync). Details `docs/progress/cloud.md` §6.
+
+**Next task:** P11.5 — CI on GitHub Actions (plan first: jobs, SHA-pinned actions, backend override for `plan` in CI — MinIO on localhost is unreachable from a runner).
 
 ## Revised scope — "IaC + CD without a cloud" (owner, 2026-12-08)
 

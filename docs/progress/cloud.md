@@ -46,7 +46,10 @@ tofu plan -out=X.tfplan   →   review (tofu show X.tfplan)   →   tofu apply X
 | `infra/local/env.example`, `.env` | MinIO root credentials (`.env` gitignored, generated with `openssl rand`) | — |
 | `infra/local/tofu-env.sh` | `. infra/local/tofu-env.sh` from the repo root: exports them as `AWS_ACCESS_KEY_ID` / `AWS_SECRET_ACCESS_KEY` | — |
 | `infra/bootstrap/` | creates the state bucket `movies-tofu-state` + versioning | **local** file (gitignored) |
-| `infra/envs/kind/` | the kind cluster's platform (P11.2) | MinIO `envs/kind/terraform.tfstate` |
+| `infra/envs/kind/` | the kind cluster's platform (P11.2) + External Secrets Operator (P11.4) | MinIO `envs/kind/terraform.tfstate` |
+| `infra/modules/platform/`, `infra/modules/external-secrets/` | modules called by `envs/kind` (P11.3, P11.4) | — |
+| `infra/envs/aws-emulated/` | AWS-shaped resources in Moto: secret + IAM (P11.4) | MinIO `envs/aws-emulated/terraform.tfstate` |
+| `deploy/k8s/external-secrets-demo/` | SecretStore + ExternalSecret (kubectl, not Tofu) | — |
 
 ## 3. Remote state (P11.0–P11.1)
 
@@ -85,7 +88,7 @@ tofu -chdir=infra/envs/kind plan                             # verify before any
 
 Restoring state does not change reality: after a restore, `plan` shows the difference between the restored memory and what actually exists.
 
-## 4. Platform under Tofu via import (P11.2, in progress)
+## 4. Platform under Tofu via import (P11.2)
 
 **Starting point.** `deploy/k8s/platform/install.sh` installed Envoy Gateway v1.9.4 and cert-manager v1.21.3 from pinned release manifests (sha256) with `kubectl apply --server-side --field-manager=movies-platform-install`. No Helm release exists, so `helm_release` cannot be imported (decision: option A, `kubernetes_manifest` per object).
 
@@ -168,6 +171,35 @@ Lesson: in Kubernetes, drift detection (plan) and drift correction (apply) are d
 - `plan`: `0 to add, 0 to change, 0 to destroy`, 87 × `has moved to`, no create/update/destroy/import lines. `for_each` in `import` over a module output (data-dependent) works, as it did over root locals in P11.2.
 - `apply`: `0 added, 0 changed, 0 destroyed`; re-`plan` = No changes (no `moved` lines: the addresses are in state); `state list` shows `module.platform.…`.
 
-## 6. What emulation does not cover
+## 6. Secrets: Moto Secrets Manager → External Secrets Operator (P11.4)
+
+**Flow.** `infra/envs/aws-emulated` (aws provider → Moto) creates secret `movies/eso-demo` (JSON `{"greeting": …}`), policy `movies-eso-read` (GetSecretValue/DescribeSecret on that ARN only) and role `movies-eso` (IRSA-style trust, placeholder OIDC). `infra/envs/kind` installs ESO v2.15.0 (`helm_release`, module `external-secrets`) with env `AWS_SECRETSMANAGER_ENDPOINT=http://host.docker.internal:5050`. `deploy/k8s/external-secrets-demo` (kubectl) adds SecretStore `moto` + ExternalSecret `eso-demo` (`refreshInterval: 30s`) → Kubernetes Secret `eso-demo` in `movies`.
+
+**Why these choices.** Release manifest rejected: it targets namespace `default`, and the webhook TLS Secret would end up in Tofu state; the Helm chart is pinned by version only (`LAB:`). CRs are not in Tofu: `kubernetes_manifest` needs the CRD at plan time, so CRDs and CRs cannot be created in one apply. The real app secret `movies-secrets` stays out of ESO: Moto is in memory, a restart would leave the app without credentials. `LAB:` static fake keys in `moto-credentials`; on EKS the ESO service account would assume `movies-eso` via IRSA / Pod Identity, and IAM would actually be enforced.
+
+```bash
+. infra/local/tofu-env.sh
+tofu -chdir=infra/envs/aws-emulated init && tofu -chdir=infra/envs/aws-emulated apply
+tofu -chdir=infra/envs/kind init -upgrade && tofu -chdir=infra/envs/kind apply      # helm_release
+kubectl --context kind-movies apply -k deploy/k8s/external-secrets-demo
+kubectl -n movies get externalsecret eso-demo                                       # SecretSynced True
+```
+
+### Evidence (owner, 2026-12-08)
+
+- `aws-emulated`: 5 added. ESO pods ready; SecretStore `Valid`. ExternalSecret first `SecretSyncedError` (created in the same second as its store: 2 × `could not get secret data from provider`), synced by the controller's retry with no intervention → `hello-from-moto-v1` (pod → `host.docker.internal:5050` → Moto works).
+- **Value update via Tofu:** `plan -var demo_value=hello-from-moto-v2` → `aws_secretsmanager_secret_version` **must be replaced** (`-/+`, 1 add / 1 destroy): a version is immutable, a new value is a new version carrying `AWSCURRENT`. The Secret showed `v2` at the first poll; exact latency not measured (apply end time not captured), bounded by `refreshInterval` — ESO **polls**, it is not notified (on AWS each poll is a billed `GetSecretValue`). Not observed: an ESO poll landing between the destroy and the create (a moment with no `AWSCURRENT` → one failed sync, Secret unchanged) — hypothesis.
+
+### Drill: the secret store loses its data (Moto restart)
+
+1. `docker compose … restart moto` (in-memory → every resource gone). ExternalSecret → `SecretSyncedError`, `Ready False`; controller log `Secret does not exist`. Kubernetes Secret `eso-demo` **kept the last value** (`v2`): consumers keep running on the last known value.
+2. `plan` → **5 to add**: refresh found nothing, so Tofu plans to re-create everything — the state is compared with reality, not trusted. The plan restores **`v1`**, not `v2`: `v2` existed only in a `-var` flag and in state; recovery rebuilds what is in **code**. A value that must survive a rebuild belongs in versioned code / `*.tfvars`, not on the command line.
+3. `apply` (16:29:11) → 5 added; the secret got a **new ARN** (`…-pYuwhM` → `…-cZoBfQ`). The policy is correct only because Tofu regenerated it from the new ARN; anything outside Tofu pinned to the old ARN would break on AWS.
+4. **Recovery was not immediate:** the Secret flipped to `v1` at 16:31:11 — **120 s** after the store was back. Controller log, retries of the failing ExternalSecret: intervals 1, 2, 4, 8, 16, 32, 64, 128 s — per-object exponential backoff (consistent with controller-runtime's default rate limiter; its cap, ~1000 s by default, not verified for ESO and not reached). `refreshInterval` applies only after a successful sync: the attempt after 16:29:11 was already scheduled 128 s after the previous failure (16:29:03). The next interval would have been 256 s. After the success: two reconciles in the same second (the second presumably triggered by the update of the owned Secret), then the normal 30 s refresh resumed.
+5. `force-sync` annotation (`kubectl annotate externalsecret eso-demo force-sync=$(date +%s) --overwrite`) was run only after the sync had already happened → **not proven** to skip the backoff.
+
+**Runbook — the secret store was down and is back:** check `kubectl get externalsecret -A` for `Ready False`; expect recovery after up to one backoff interval (minutes after a long outage), or trigger `force-sync` (unproven here). Alert on the ExternalSecret `Ready` condition / ESO sync-error metrics, not on the Secret's value — the Secret looks healthy while it is stale.
+
+## 7. What emulation does not cover
 
 IAM is not enforced by Moto (least privilege only described); no VPC/NAT/security-group networking; no EKS (kind: no node groups, IRSA/Pod Identity, VPC CNI); no RDS/ElastiCache/Amazon MQ; no OIDC → AWS. A green `plan` against MinIO/Moto is not proof it works on AWS.
