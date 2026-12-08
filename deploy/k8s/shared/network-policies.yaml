@@ -47,6 +47,9 @@ spec:
 ---
 # Least privilege per process (src/server.ts, src/worker.ts): the API never talks to the
 # broker; the worker never uses Redis (cache invalidation runs in the API process).
+# P10.5: the API policies also select the canary (component api-canary, same image and
+# process). The canary gets its own component, not `api` + an extra label: the stable
+# Deployment/Service/HPA/PDB select {name, component: api} and would otherwise include it.
 apiVersion: networking.k8s.io/v1
 kind: NetworkPolicy
 metadata:
@@ -55,7 +58,8 @@ spec:
   podSelector:
     matchLabels:
       app.kubernetes.io/name: movies
-      app.kubernetes.io/component: api
+    matchExpressions:
+      - { key: app.kubernetes.io/component, operator: In, values: [api, api-canary] }
   policyTypes: [Egress]
   egress:
     - to:
@@ -121,7 +125,8 @@ spec:
   podSelector:
     matchLabels:
       app.kubernetes.io/name: movies
-      app.kubernetes.io/component: api
+    matchExpressions:
+      - { key: app.kubernetes.io/component, operator: In, values: [api, api-canary] }
   policyTypes: [Ingress]
   ingress:
     - from:

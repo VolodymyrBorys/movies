@@ -28,8 +28,9 @@ scrape_configs:
         action: keep
       # API: port `http` (metrics on /v1/metrics, the same port as traffic). Worker: port
       # `metrics` (3002). Drops the migration Job (no ports) and any other port.
+      # P10.5: the canary (component api-canary) is scraped like the API.
       - source_labels: [__meta_kubernetes_pod_label_app_kubernetes_io_component, __meta_kubernetes_pod_container_port_name]
-        regex: api;http|worker;metrics
+        regex: (api|api-canary);http|worker;metrics
         action: keep
       # Finished pods (Succeeded/Failed) and pods without an IP yet. A terminating pod stays a
       # target until it is gone, so a rollout shows each old pod draining.
@@ -37,12 +38,26 @@ scrape_configs:
         regex: Pending|Succeeded|Failed
         action: drop
       - source_labels: [__meta_kubernetes_pod_label_app_kubernetes_io_component]
-        regex: api
+        regex: api|api-canary
         target_label: __metrics_path__
         replacement: /v1/metrics
+      # Canary and stable share job movies-api, so the existing alerts and SLO rules (by job)
+      # count the canary's errors; `track` tells them apart:
+      #   sum by (track) (rate(http_requests_total{job="movies-api"}[1m]))
       - source_labels: [__meta_kubernetes_pod_label_app_kubernetes_io_component]
+        regex: (api|worker)(?:-canary)?
         target_label: job
         replacement: movies-$1
+      # Adding `track` to stable changes its label set: every api series starts a new series at
+      # the agent's restart (one gap in per-series graphs; sums by job are unaffected).
+      - source_labels: [__meta_kubernetes_pod_label_app_kubernetes_io_component]
+        regex: api
+        target_label: track
+        replacement: stable
+      - source_labels: [__meta_kubernetes_pod_label_app_kubernetes_io_component]
+        regex: api-canary
+        target_label: track
+        replacement: canary
       # Per-pod labels: bounded by replicas, but every rollout creates new series (new pod
       # names). Fine for a lab; production keeps pod labels and lets retention drop old series.
       - source_labels: [__meta_kubernetes_namespace]
