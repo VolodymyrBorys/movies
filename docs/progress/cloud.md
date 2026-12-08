@@ -153,6 +153,21 @@ Rejected: option b (temporary `force_conflicts = true`). It applies to all 58 `w
 
 Lesson: in Kubernetes, drift detection (plan) and drift correction (apply) are different problems. Plan compares values; apply is subject to SSA ownership. An IaC tool that silently forced every field would also fight legitimate owners (an HPA owns `replicas`, cainjector owns `caBundle`).
 
-## 5. What emulation does not cover
+## 5. Module and `moved` (P11.3)
+
+**Layout.** `infra/modules/platform/` (`main.tf` = the former `envs/kind/platform.tf` via `git mv`, `versions.tf`, `outputs.tf`); `infra/envs/kind/platform.tf` = `module "platform"` + `import` + `moved` blocks.
+
+**Why a module with one environment.** Honest scope: there is one caller, so the module brings no reuse yet; this step practises the mechanics — module addresses (`module.platform.kubernetes_manifest.workload["…"]`), provider inheritance, `moved`, root-only `import` blocks. The value appears with a second environment.
+
+**Module interface.** No input variables: versions, sha256 pins and normalizations are coupled (a new version may need new normalizations), so they change together inside the module. A module declares `required_providers` but does not configure providers: the root's `provider "kubernetes"` (kubeconfig, context) is inherited. Output `import_ids` feeds the root's `import` blocks (allowed only in a root module); they are no-ops for objects already in state and matter on a fresh cluster (`install.sh` → `tofu apply` adopts instead of failing on "already exists").
+
+**`moved`.** A changed address without `moved` reads as "destroy old + create new". Here that would be 87 creates (failing: the objects exist) and 87 destroys — and `prevent_destroy` on the CRDs/Namespaces turns a missing or wrong `moved` into a failed plan instead of deleted CRDs. One block per resource moves all its `for_each` instances. `apply` of a moves-only plan rewrites addresses in state and makes no API call to the cluster. The blocks can be removed once every state that had the old addresses is applied (one state here; kept as documentation).
+
+### Evidence (owner, 2026-12-08)
+
+- `plan`: `0 to add, 0 to change, 0 to destroy`, 87 × `has moved to`, no create/update/destroy/import lines. `for_each` in `import` over a module output (data-dependent) works, as it did over root locals in P11.2.
+- `apply`: `0 added, 0 changed, 0 destroyed`; re-`plan` = No changes (no `moved` lines: the addresses are in state); `state list` shows `module.platform.…`.
+
+## 6. What emulation does not cover
 
 IAM is not enforced by Moto (least privilege only described); no VPC/NAT/security-group networking; no EKS (kind: no node groups, IRSA/Pod Identity, VPC CNI); no RDS/ElastiCache/Amazon MQ; no OIDC → AWS. A green `plan` against MinIO/Moto is not proof it works on AWS.

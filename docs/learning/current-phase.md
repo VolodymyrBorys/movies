@@ -12,7 +12,9 @@ _Read at session start. Active phase only; when it is finished, move this sectio
 
 - **P11.2 drift drill done (owner, 2026-12-08):** `kubectl scale --replicas=2` → `kubectl Update scale` owns `.spec.replicas` → `plan` showed only `2 -> 1` → `apply` failed with an SSA field manager conflict (predicted). Owner chose manual revert (option a) over a temporary `force_conflicts = true` (applies to all 58 objects, risk of overriding HPA/cainjector) → `plan` = no changes; `kubectl` stays co-owner of `replicas`. `install.sh` header: fresh-cluster bootstrap only.
 
-**Next task:** P11.3 — modules (`infra/modules/platform`, `moved {}`, no-change plan).
+- **P11.3 done (owner, 2026-12-08):** `infra/modules/platform` (no inputs: versions/pins/normalizations coupled; output `import_ids`), root `envs/kind` = module call + root-only `import` + `moved` blocks. Plan `0/0/0` with 87 × `has moved to`; apply rewrote state addresses only; re-plan no changes. One caller → mechanics only, reuse comes with a second environment.
+
+**Next task:** P11.4 — AWS-shaped resources in Moto (`infra/envs/aws-emulated`: S3, IAM role + policy, Secrets Manager secret → External Secrets Operator in kind; check ESO custom endpoint first).
 
 ## Revised scope — "IaC + CD without a cloud" (owner, 2026-12-08)
 
