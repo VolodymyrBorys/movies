@@ -31,7 +31,11 @@ spec:
   retry:
     numRetries: 2
     retryOn:
-      triggers: [connect-failure, reset]
+      # `retriable-status-codes` is required for httpStatusCodes to do anything: without it EG
+      # renders `retry_on: connect-failure,reset` + the code list, and Envoy ignores the list
+      # (P10.6 c first run: policy Accepted, 0 retries; CRD doc + config_dump confirm).
+      # EG adds retry_host_predicate previous_hosts: a retry goes to a different pod.
+      triggers: [connect-failure, reset, retriable-status-codes]
       httpStatusCodes: [500, 502, 503]
     perRetry:
       # > p99 of the read path (ms) with margin; < route timeout 10 s / 3 attempts.
