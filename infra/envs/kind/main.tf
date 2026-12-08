@@ -15,6 +15,10 @@ terraform {
       source  = "hashicorp/kubernetes"
       version = "~> 3.6"
     }
+    helm = {
+      source  = "hashicorp/helm"
+      version = "~> 3.3"
+    }
   }
 
   backend "s3" {
@@ -53,4 +57,12 @@ variable "kube_context" {
 provider "kubernetes" {
   config_path    = pathexpand(var.kubeconfig_path)
   config_context = var.kube_context
+}
+
+# helm provider 3.x: `kubernetes` is an object attribute (a block in 2.x).
+provider "helm" {
+  kubernetes = {
+    config_path    = pathexpand(var.kubeconfig_path)
+    config_context = var.kube_context
+  }
 }
