@@ -13,3 +13,4 @@ stop.md
 .terraform/
 *.tfstate
 *.tfstate.*
+*.tfplan

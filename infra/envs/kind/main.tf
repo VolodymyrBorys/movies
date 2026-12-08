@@ -4,9 +4,21 @@
 #   tofu -chdir=infra/envs/kind init
 #
 # Backend blocks cannot use variables: endpoint, bucket and key are literals.
+# `plan` needs the kind cluster: the kubernetes provider reads live objects to diff them.
 
 terraform {
   required_version = ">= 1.10"
+
+  required_providers {
+    kubernetes = {
+      source  = "hashicorp/kubernetes"
+      version = "~> 3.6"
+    }
+    http = {
+      source  = "hashicorp/http"
+      version = "~> 3.6"
+    }
+  }
 
   backend "s3" {
     bucket = "movies-tofu-state"
@@ -24,24 +36,24 @@ terraform {
     skip_region_validation      = true
 
     # Lock = object `<key>.tflock` created with a conditional write (If-None-Match).
-    # If the store ignored that header, two writers would both "get" the lock —
-    # the P11.1 lock drill proves MinIO honours it.
+    # P11.1 lock drill: a second writer gets 412 PreconditionFailed from MinIO.
     use_lockfile = true
   }
 }
 
-# P11.1 drill target: a built-in resource with no external effect, so the lock and
-# state-restore drills change only the state. Removed when P11.2 adds the platform.
-variable "drill_marker" {
-  description = "Any value; changing it produces a one-resource plan."
+variable "kubeconfig_path" {
+  description = "Kubeconfig with the kind cluster's context."
   type        = string
-  default     = "v1"
+  default     = "~/.kube/config"
 }
 
-resource "terraform_data" "drill" {
-  input = var.drill_marker
+variable "kube_context" {
+  description = "Must be the kind cluster: the same guard as install.sh / deploy.sh."
+  type        = string
+  default     = "kind-movies"
 }
 
-output "drill_marker" {
-  value = terraform_data.drill.output
+provider "kubernetes" {
+  config_path    = pathexpand(var.kubeconfig_path)
+  config_context = var.kube_context
 }
