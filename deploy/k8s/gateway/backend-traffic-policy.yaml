@@ -1,0 +1,86 @@
+# P10.6 c — edge retries for the `reads` rule of HTTPRoute movies/movies-api ONLY
+# (GET /v1/movies*, /v1/review-jobs* — idempotent). Writes (`default`) and slow/billable calls
+# (`slow`) are never retried at the edge: a retried POST creates a duplicate, a retried PATCH
+# re-applies (P10.6 d), a retried agent/RAG call doubles GPU/billing.
+#
+# Envoy semantics:
+# - numRetries 2 = up to 3 attempts. Each attempt is bounded by perRetry.timeout; the whole
+#   request by the route's timeouts.request (10 s, http-route.yaml) — retries never extend it.
+# - Retry picks a host again by the same weights; it is not guaranteed to be another host
+#   (EG exposes no retry-host predicate here — unchecked).
+# - Retried attempts are extra load on the backend: `envoy_cluster_upstream_rq_retry` is the
+#   amplification counter. A backend that fails because it is overloaded gets up to 3× the load.
+#   Envoy's retry budget / circuit breaker (default max_retries 3 concurrent per cluster) bounds
+#   it — not tuned here (LAB).
+#
+# Status codes: 500 is included (deviation from the plan's "503 only", P10.6 c): the app answers
+# PostgreSQL failures (incl. statement_timeout) with a generic 500, so 503-only would never fire
+# for the bad-canary drill. Cost: a 500 from a real bug is also retried (2 extra attempts that
+# fail the same way) — acceptable for idempotent reads, never for writes.
+apiVersion: gateway.envoyproxy.io/v1alpha1
+kind: BackendTrafficPolicy
+metadata:
+  name: movies-api-reads
+  namespace: movies
+spec:
+  targetRefs:
+    - group: gateway.networking.k8s.io
+      kind: HTTPRoute
+      name: movies-api
+      sectionName: reads
+  retry:
+    numRetries: 2
+    retryOn:
+      # `retriable-status-codes` is required for httpStatusCodes to do anything: without it EG
+      # renders `retry_on: connect-failure,reset` + the code list, and Envoy ignores the list
+      # (P10.6 c first run: policy Accepted, 0 retries; CRD doc + config_dump confirm).
+      # EG adds retry_host_predicate previous_hosts: a retry goes to a different pod.
+      triggers: [connect-failure, reset, retriable-status-codes]
+      httpStatusCodes: [500, 502, 503]
+    perRetry:
+      # > p99 of the read path (ms) with margin; < route timeout 10 s / 3 attempts.
+      timeout: 3s
+      backOff:
+        baseInterval: 25ms
+        maxInterval: 250ms
+  # P10.6 e — edge local rate limit (Envoy token bucket inside the proxy, no Redis). See the
+  # `default` policy below for the semantics; the drill lowers `requests` to 300 temporarily.
+  rateLimit:
+    type: Local
+    local:
+      rules:
+        - limit:
+            requests: 1000
+            unit: Second
+---
+# P10.6 e — edge local rate limit for the `default` rule (everything else incl. writes); no
+# retries here, ever (P10.6 d: one retried PATCH = three committed writes).
+#
+# Local rate limit = a token bucket in each Envoy replica: N proxy replicas → N × the limit
+# (1 replica now). No client identity: the client IP is lost at the edge (x-forwarded-for = kind
+# node IP, P10.4), so this is one global bucket — a cap on total load, not fairness. Per-client
+# and billable-endpoint limits stay in the app (P7.5: Redis, per-IP + global, across replicas).
+# Rejected requests get 429 from Envoy before routing: they never reach the api and are never
+# retried.
+#
+# Value 1000 req/s (owner decision 2026-12-08, option A): above every existing load scenario
+# (k6:hpa peaks at 800 req/s), i.e. a runaway guard, not a measured capacity. LAB: hypothesis.
+# Unchecked: whether the bucket is per rule or per Envoy route (= per match) — P10.6 e checks.
+apiVersion: gateway.envoyproxy.io/v1alpha1
+kind: BackendTrafficPolicy
+metadata:
+  name: movies-api-default
+  namespace: movies
+spec:
+  targetRefs:
+    - group: gateway.networking.k8s.io
+      kind: HTTPRoute
+      name: movies-api
+      sectionName: default
+  rateLimit:
+    type: Local
+    local:
+      rules:
+        - limit:
+            requests: 1000
+            unit: Second

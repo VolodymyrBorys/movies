@@ -1,7 +1,30 @@
 # App-owned route: everything on the Gateway's `https` listener → Service movies-api:3000.
 # P10.3: step b attached it to both listeners (HTTPS verified with no gap on :8080); step c
-# detached it from `http`, which now only redirects (gateway/http-to-https).# No matches = PathPrefix "/". Envoy sends to the Service's endpoints (pod IPs, via EDS), not
+# detached it from `http`, which now only redirects (gateway/http-to-https).
+# No matches = PathPrefix "/". Envoy sends to the Service's endpoints (pod IPs, via EDS), not
 # to its ClusterIP — so the api pods see the Envoy pod as the source (NetworkPolicy api-ingress).
+#
+# P10.6 — rules split by request class so the edge can treat them differently (names are the
+# `sectionName` a BackendTrafficPolicy targets):
+#   default        everything not matched below, incl. all writes — short timeout, NEVER retried
+#   canary-header  `x-canary: always` → canary only (P10.5 b)
+#   reads          GET /v1/movies*, /v1/review-jobs* — idempotent, the only class retries may cover
+#   slow           POST /v1/rag/answer, /v1/agent/ask — long timeout, no retries (billable/GPU)
+# Rules keep their index (EG names Envoy clusters httproute/movies/movies-api/rule/<index>):
+# new rules are appended, so rule/0 (default) and rule/1 (canary-header) keep their stats.
+#
+# Timeouts (timeouts.request = whole request incl. retries): the edge is the backstop, the app's
+# own deadline must fire first (typed error, metrics): default/reads 10 s > PG statement_timeout
+# 2 s and RAG search 5 s; slow 160 s > agent run deadline 150 s (src/config/agent.ts) and RAG
+# answer 30 s. Without a value Envoy applies its 15 s default (P10.6 a: agent → 504 at 15.05 s).
+# LAB: the values are hypotheses until measured (P10.6 b).
+#
+# Precedence (Gateway API): exact path > longest prefix > method > most headers — rule order
+# does not matter. A rule with a longer path or a method beats one with only a header, so
+# canary-header mirrors every path/method match of the other rules plus the header.
+#
+# Canary weights are repeated in every weighted rule (default, reads, slow): a drill patches
+# /spec/rules/{0,2,3}/backendRefs/1/weight together.
 #
 # LAB: simplified — /healthz, /readyz and /v1/metrics are reachable from outside, as they were
 # through the NodePort. Production would route only the public API and keep probes and metrics
@@ -19,6 +42,75 @@ spec:
       namespace: gateway
       sectionName: https
   rules:
-    - backendRefs:
+    # P10.5 c — canary weights (relative, not percent: share = weight / sum). Rollout steps
+    # 100/0 → 90/10 → 50/50 → 100/0, one apply each; rollback = canary weight 0 (keep the
+    # backendRef until the canary is gone: removing the Service first would leave a backendRef
+    # that does not resolve). Per request, not per client: one client alternates between
+    # versions (no session affinity).
+    - name: default
+      timeouts:
+        request: 10s
+      backendRefs:
         - name: movies-api
           port: 3000
+          weight: 90
+        - name: movies-api-canary
+          port: 3000
+          # 0 = canary out of the weighted split (header rule only). During a drill the weight
+          # is switched with `kubectl patch` (instant, no file edit); this file is the resting state.
+          weight: 0
+    # P10.5 b — header route: `x-canary: always` → canary only, to smoke-test it before it gets
+    # any weight. Requires deploy/k8s/canary applied and Ready first. One timeout for all its
+    # matches (the longest, so agent/RAG calls to the canary are not cut).
+    # LAB: simplified — any client can send the header; production restricts it (internal
+    # listener, or strip it at the edge for external traffic).
+    - name: canary-header
+      timeouts:
+        request: 160s
+      matches:
+        - path: { type: PathPrefix, value: /v1/movies }
+          method: GET
+          headers: [{ name: x-canary, value: always }]
+        - path: { type: PathPrefix, value: /v1/review-jobs }
+          method: GET
+          headers: [{ name: x-canary, value: always }]
+        - path: { type: Exact, value: /v1/rag/answer }
+          method: POST
+          headers: [{ name: x-canary, value: always }]
+        - path: { type: Exact, value: /v1/agent/ask }
+          method: POST
+          headers: [{ name: x-canary, value: always }]
+        - headers: [{ name: x-canary, value: always }]
+      backendRefs:
+        - name: movies-api-canary
+          port: 3000
+    - name: reads
+      timeouts:
+        request: 10s
+      matches:
+        - path: { type: PathPrefix, value: /v1/movies }
+          method: GET
+        - path: { type: PathPrefix, value: /v1/review-jobs }
+          method: GET
+      backendRefs:
+        - name: movies-api
+          port: 3000
+          weight: 90
+        - name: movies-api-canary
+          port: 3000
+          weight: 0
+    - name: slow
+      timeouts:
+        request: 160s
+      matches:
+        - path: { type: Exact, value: /v1/rag/answer }
+          method: POST
+        - path: { type: Exact, value: /v1/agent/ask }
+          method: POST
+      backendRefs:
+        - name: movies-api
+          port: 3000
+          weight: 90
+        - name: movies-api-canary
+          port: 3000
+          weight: 0
