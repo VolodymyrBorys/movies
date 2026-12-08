@@ -200,6 +200,29 @@ kubectl -n movies get externalsecret eso-demo                                   
 
 **Runbook — the secret store was down and is back:** check `kubectl get externalsecret -A` for `Ready False`; expect recovery after up to one backoff interval (minutes after a long outage), or trigger `force-sync` (unproven here). Alert on the ExternalSecret `Ready` condition / ESO sync-error metrics, not on the Secret's value — the Secret looks healthy while it is stale.
 
-## 7. What emulation does not cover
+## 7. CI on GitHub Actions (P11.5)
+
+**Workflow.** `.github/workflows/ci.yml`, triggers `pull_request`, `push` to `master`, `workflow_dispatch`. Six independent jobs on `ubuntu-24.04`, nothing pushed or applied:
+
+| Job | Checks |
+| --- | --- |
+| `node` | Node 26.13.1 (= Dockerfile base) → `npm ci`, `npx tsc -p .`, `npm test`, `npm run k6:typecheck` |
+| `promtool` | `check rules` + `test rules` in `prom/prometheus:v3.4.0` (digest) |
+| `k8s` | kubeconform v0.8.0 (sha256-verified download) + runner's kubectl → `npm run k8s:validate` |
+| `image` | `docker build` (no push, D2 = a) + trivy 0.77.0 from its image (digest), HIGH/CRITICAL, **report only** (`--exit-code 0`) |
+| `tofu` | `fmt -check -recursive infra`; `init -backend=false -lockfile=readonly` + `validate` for `bootstrap`, `envs/kind`, `envs/aws-emulated` |
+| `tofu-plan-aws-emulated` | Moto service container (same digest as `infra/local/compose.yml`, `5050:5000`), local backend via a generated `ci_backend_override.tf`, `plan -out` (not uploaded) |
+
+**Supply chain.** Actions pinned by commit SHA with the tag in a comment (`checkout` v7.0.1, `setup-node` v7.2.0, `setup-opentofu` v2.0.2; resolved with `git ls-remote`, 2026-12-08); container images by digest; trivy runs from its own image instead of a third-party action; `permissions: contents: read`, `persist-credentials: false`; no secrets in any job. `-lockfile=readonly`: CI fails instead of rewriting `.terraform.lock.hcl`.
+
+**Why a local backend for `plan` (option a, owner, 2026-12-08).** MinIO runs on the owner's `127.0.0.1` and is unreachable from a runner; MinIO in CI would hold an empty, throwaway state anyway, so it would prove nothing beyond what the P11.1 lock drill already proved. The `*_override.tf` backend block replaces the S3 backend for that run only. Trade-off: CI does not exercise the S3 backend or locking. `envs/kind` gets `validate` only (no cluster in CI; `validate` reads no data sources, so the `data "http"` downloads do not run). `LAB:` a green plan against Moto is not proof it works on AWS.
+
+### Evidence (2026-12-08)
+
+- Assistant, before commit: workflow YAML parses (6 jobs); local `promtool check rules` + `test rules` SUCCESS (local promtool 3.16.0, CI uses 3.4.0); `tofu fmt -check -recursive infra` exit 0.
+- PR #17 (`p11-iac` → `master`, merged by the owner): run on `667fbba` **success**, all six jobs green (job list and durations via the public GitHub API: kubeconform 8 s, promtool 25 s, node 25 s, tofu validate 33 s, plan 33 s, image + trivy 44 s). The `push` run on `master` (`924990e`) was still running when checked.
+- **Not verified:** the deliberate red run (format error → `tofu` job fails); the `plan` summary (expected `5 to add`; job logs need authentication, not read); trivy findings in CI (job is report-only, so green says nothing about vulnerabilities); trivy gate not decided (proposal: `--severity CRITICAL --ignore-unfixed --exit-code 1` + `.trivyignore` with a reason per accepted CVE, after reading the first report).
+
+## 8. What emulation does not cover
 
 IAM is not enforced by Moto (least privilege only described); no VPC/NAT/security-group networking; no EKS (kind: no node groups, IRSA/Pod Identity, VPC CNI); no RDS/ElastiCache/Amazon MQ; no OIDC → AWS. A green `plan` against MinIO/Moto is not proof it works on AWS.
