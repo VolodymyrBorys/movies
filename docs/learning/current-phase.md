@@ -66,11 +66,21 @@ _Read at session start. Active phase only; when it is finished, move this sectio
        - Rollback (both runs): last request to the canary started 53–78 ms after the timestamp taken *before* `kubectl patch` → propagation shorter than the patch command itself; 1 canary request after the timestamp.
        - Findings: (1) **retries hide a bad canary from clients and from edge 5xx** — canary analysis must use app metrics by `track` (or `upstream_rq_retry`), never client error rate alone; (2) EG adds `retry_host_predicate: previous_hosts` (+ `host_selection_retry_max_attempts: 5`) → a retry goes to another pod (answers the plan's "unchecked"); (3) a policy can be `Accepted` and still do nothing — verify behavior (`config_dump`, counters), not status.
     d. **retry PATCH amplification (lab-only temporary policy on `default`)**: script holds a row lock on one seeded movie via `psql` (`SELECT … FOR UPDATE; pg_sleep(1.5)`), per-try timeout 0.5 s, one `PATCH` without `If-Match` → expected `version` +3 and 3 outbox rows for one client request; with `If-Match` → the first attempt commits, retries get 412 → **the client sees 412 for its own successful write**. Policy removed after. Writes to the local DB (one seeded row; version bumps are not rolled back — `LAB:`); needs owner approval to run.
+       **Done 2026-12-08 (owner-approved DB write, `drills/p10-6-d-retry-patch.sh`; movie `b8e7b4b1-…`, `psql nebula`).** Timing as run: lock 1.5 s, PATCH +0.3 s, lab policy on `default` per-try 200 ms, backoff 25–50 ms, 2 retries (removed on exit).
+       | run | client | `version` | outbox rows | edge attempts / retries / per-try timeouts |
+       | --- | --- | --- | --- | --- |
+       | 0 control, no policy | 200 after 1.21 s | +1 | +1 | 1 / 0 / 0 |
+       | 1 retries, no `If-Match` | **504 after 0.66 s** (`upstream request timeout`) | **+3** | **+3** | 3 / 2 / 3 |
+       | 2 retries, `If-Match: "5"` | **504 after 0.64 s** | +1 | +1 | 3 / 2 / 3 |
+       - Run 1: **one client request = three committed writes** (+3 versions, 3 invalidation events) and the client was told it failed. The app does not cancel the transaction when the caller goes away (`updateMovie` has no abort signal) — every abandoned attempt stays queued on the row lock and commits on release.
+       - Run 2: optimistic concurrency limits the damage to exactly one write (attempts 2–3 re-evaluate `version = 5` after the lock → 0 rows → 412, never seen by the client). The client still got 504; its natural retry with the same ETag would now get **412 for its own successful write** (row is at version 6) — the client cannot tell "lost" from "applied".
+       - App log: all 6 retried attempts logged `request aborted` (`statusCode` null, ≈ 200 ms) although each committed → access logs of aborted requests do not mean "nothing happened".
+       - Conclusion: edge retries only on idempotent routes (`reads`); writes need app-level idempotency (an `Idempotency-Key` stored with the result, or the client's ETag + re-read on 504/412) — not implemented (`LAB:` open item); `If-Match` turns duplicates into 412s but does not tell the client the outcome.
     e. **local rate limit**: k6 at 400 req/s → ≈ 100/s 429 from Envoy (`x-envoy-ratelimited`?), app sees ≤ 300; contrast with the app limiter on `/v1/rag/answer`.
     f. docs (`kubernetes.md` → P10.6, edge vs app responsibility table — phase outcome).
   - files: `deploy/k8s/gateway/http-route.yaml`, new `deploy/k8s/gateway/backend-traffic-policy.yaml`, `deploy/k8s/gateway/drills/*.sh`; no app code, no dependencies, no schema. Optional: `load/k6` rate parameter if `rollout.ts` has none (checked in step e).
 
-**Next task:** P10.6 step d — retry PATCH amplification (writes to the local DB: owner approval before the script runs).
+**Next task:** P10.6 step e — local rate limit at the edge (one script, k6 above the limit).
 
 ## Phase plan (moved verbatim from `docs/learning/phases.md`, 2026-12-05)
 
