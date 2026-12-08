@@ -26,6 +26,7 @@ resources:
   - gateway.yaml
   - http-route.yaml
   - http-redirect.yaml # P10.3 step c: http listener → 301 https
+  - backend-traffic-policy.yaml # P10.6 c: edge retries on the `reads` rule only
 
 labels:
   - pairs:
