@@ -80,7 +80,7 @@ _Read at session start. Active phase only; when it is finished, move this sectio
     f. docs (`kubernetes.md` → P10.6, edge vs app responsibility table — phase outcome).
   - files: `deploy/k8s/gateway/http-route.yaml`, new `deploy/k8s/gateway/backend-traffic-policy.yaml`, `deploy/k8s/gateway/drills/*.sh`; no app code, no dependencies, no schema. Optional: `load/k6` rate parameter if `rollout.ts` has none (checked in step e).
 
-**Next task:** P10.6 step e — local rate limit at the edge (one script, k6 above the limit).
+**Next task:** P10.6 step e — owner runs `deploy/k8s/gateway/drills/p10-6-e-ratelimit.sh`. Decision 5 changed by the owner 2026-12-08 (option A): resting limit 1000 req/s on `reads` + `default` (k6:hpa peaks at 800 req/s through Envoy — 300 would break it); the drill lowers `reads` to 300 temporarily.
 
 ## Phase plan (moved verbatim from `docs/learning/phases.md`, 2026-12-05)
 

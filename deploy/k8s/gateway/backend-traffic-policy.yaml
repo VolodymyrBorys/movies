@@ -43,3 +43,44 @@ spec:
       backOff:
         baseInterval: 25ms
         maxInterval: 250ms
+  # P10.6 e — edge local rate limit (Envoy token bucket inside the proxy, no Redis). See the
+  # `default` policy below for the semantics; the drill lowers `requests` to 300 temporarily.
+  rateLimit:
+    type: Local
+    local:
+      rules:
+        - limit:
+            requests: 1000
+            unit: Second
+---
+# P10.6 e — edge local rate limit for the `default` rule (everything else incl. writes); no
+# retries here, ever (P10.6 d: one retried PATCH = three committed writes).
+#
+# Local rate limit = a token bucket in each Envoy replica: N proxy replicas → N × the limit
+# (1 replica now). No client identity: the client IP is lost at the edge (x-forwarded-for = kind
+# node IP, P10.4), so this is one global bucket — a cap on total load, not fairness. Per-client
+# and billable-endpoint limits stay in the app (P7.5: Redis, per-IP + global, across replicas).
+# Rejected requests get 429 from Envoy before routing: they never reach the api and are never
+# retried.
+#
+# Value 1000 req/s (owner decision 2026-12-08, option A): above every existing load scenario
+# (k6:hpa peaks at 800 req/s), i.e. a runaway guard, not a measured capacity. LAB: hypothesis.
+# Unchecked: whether the bucket is per rule or per Envoy route (= per match) — P10.6 e checks.
+apiVersion: gateway.envoyproxy.io/v1alpha1
+kind: BackendTrafficPolicy
+metadata:
+  name: movies-api-default
+  namespace: movies
+spec:
+  targetRefs:
+    - group: gateway.networking.k8s.io
+      kind: HTTPRoute
+      name: movies-api
+      sectionName: default
+  rateLimit:
+    type: Local
+    local:
+      rules:
+        - limit:
+            requests: 1000
+            unit: Second
