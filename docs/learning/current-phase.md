@@ -20,7 +20,9 @@ _Read at session start. Active phase only; when it is finished, move this sectio
 
 - **P11.5 workflow green (2026-12-08):** `.github/workflows/ci.yml` (`667fbba`): node (tsc, `npm test`, `k6:typecheck`), promtool, kubeconform, image build + trivy (report only), tofu fmt/validate, `plan` for `aws-emulated` against a Moto service container with a local backend override (owner: option a). Actions pinned by SHA, images by digest, `contents: read`. PR #17 merged by the owner; all six jobs green (public GitHub API). Open: deliberate red run (format error), `plan` = `5 to add` not read from the log, trivy gate after reading the first report. Details `docs/progress/cloud.md` §7.
 
-**Next task:** finish P11.5 (owner: red run, plan summary, trivy report → gate), then P11.6 — plan artifact + GitHub Environment with manual approval.
+- **P11.6 chain works (2026-12-08):** D3 revised to **B** (owner): a saved plan is bound to its state, so a CI plan cannot be applied to the owner's MinIO state; the whole chain runs in CI against a throwaway Moto, the owner applies the local environment by hand. `.github/workflows/infra.yml`: PR = plan only; `master` = plan encrypted with OpenTofu `TF_ENCRYPTION` (pbkdf2 + aes_gcm, secret `TOFU_PLAN_PASSPHRASE`) → artifact (1 day) → `apply` gated by Environment `moto-ci` (owner reviewer, `master` only) → sha256 check → apply of the saved plan → empty re-plan. Plan job moved out of `ci.yml`. Run 48093549409 (`c51e02d`, PR #18): all steps green, ≈4.5 min waiting for approval. Open: `5 added` line, artifact-is-encrypted check, reject drill, stale-plan drill. Details `docs/progress/cloud.md` §8.
+
+**Next task:** owner drills (P11.5: red run, plan summary, trivy report → gate; P11.6: encryption check, reject, stale re-run), then P11.7 — docs (kind ↔ EKS mapping, managed vs self-hosted decision record, cost estimate, destroy procedure).
 
 ## Revised scope — "IaC + CD without a cloud" (owner, 2026-12-08)
 
@@ -31,7 +33,7 @@ Owner decisions (2026-12-08):
 - Tools: **OpenTofu** (not Terraform), **MinIO** (S3-compatible state backend), **Moto** server (AWS API emulator, Apache-2.0, no account). Repository is public (GitHub Actions free).
 - D1 = **a**: existing platform resources from `deploy/k8s/platform/install.sh` are brought under OpenTofu by `import`, the kind cluster is not re-created (where an import into the chosen resource type is impossible, say so before reinstalling anything).
 - D2 = **a**: CI builds and scans the image only; no push to a registry (push to GHCR would publish the image).
-- D3 = **b**: CD = CI publishes the `tofu plan` as an artifact + GitHub Environment with manual approval; `apply` is run by the owner locally. GitOps (Argo CD / Flux) is an optional later step. Self-hosted runner rejected: on a public repo a fork PR could run code on the owner's machine.
+- D3 = **b**: CD = CI publishes the `tofu plan` as an artifact + GitHub Environment with manual approval; `apply` is run by the owner locally. GitOps (Argo CD / Flux) is an optional later step. Self-hosted runner rejected: on a public repo a fork PR could run code on the owner's machine. **Revised at P11.6 (owner, 2026-12-08) → B:** plan → approval → apply of the same plan file in CI against a throwaway Moto (a CI plan cannot be applied to the owner's state); the owner still applies the local environment.
 
 What emulation does **not** cover (record as open items, `LAB:` in code): IAM is not enforced (least privilege only described), no VPC/NAT/security-group networking, no EKS (kind stands in: no node groups, IRSA/Pod Identity, VPC CNI), no RDS/ElastiCache/Amazon MQ (paper decision record only), no OIDC → AWS. A green `plan` against Moto is not proof it works on AWS.
 
