@@ -18,7 +18,9 @@ _Read at session start. Active phase only; when it is finished, move this sectio
 
 - **P11.4 done (owner, 2026-12-08):** value update via Tofu → secret version `-/+` (immutable versions), ESO picked up `v2` within `refreshInterval`. Moto restart: ExternalSecret `SecretSyncedError`, Secret kept `v2`; `plan` = 5 to add with `v1` (the `-var` value lives only in state; recovery rebuilds code); new secret ARN after re-create; ESO recovered 120 s after `apply` because of exponential backoff (retries 1…128 s), not after 30 s; `force-sync` not proven (run after the sync). Details `docs/progress/cloud.md` §6.
 
-**Next task:** P11.5 — CI on GitHub Actions (plan first: jobs, SHA-pinned actions, backend override for `plan` in CI — MinIO on localhost is unreachable from a runner).
+- **P11.5 workflow green (2026-12-08):** `.github/workflows/ci.yml` (`667fbba`): node (tsc, `npm test`, `k6:typecheck`), promtool, kubeconform, image build + trivy (report only), tofu fmt/validate, `plan` for `aws-emulated` against a Moto service container with a local backend override (owner: option a). Actions pinned by SHA, images by digest, `contents: read`. PR #17 merged by the owner; all six jobs green (public GitHub API). Open: deliberate red run (format error), `plan` = `5 to add` not read from the log, trivy gate after reading the first report. Details `docs/progress/cloud.md` §7.
+
+**Next task:** finish P11.5 (owner: red run, plan summary, trivy report → gate), then P11.6 — plan artifact + GitHub Environment with manual approval.
 
 ## Revised scope — "IaC + CD without a cloud" (owner, 2026-12-08)
 
