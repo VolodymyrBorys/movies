@@ -2,11 +2,49 @@
 
 _Read at session start. Active phase only; when it is finished, move this section back into `docs/learning/phases.md` (in phase order) and put the next phase here. Previous phase P10 (Kubernetes networking, Gateway API, Envoy Gateway, TLS; closed with open items 2026-12-08): `docs/learning/phases.md` → Phase 10 (list "Open at closure"), `docs/progress/kubernetes.md` → P10.0–P10.6._
 
-## Status (current since 2026-12-08; plan NOT yet proposed)
+## Status (current since 2026-12-08; plan approved 2026-12-08)
 
-Nothing started. Before any plan: this phase is the first with **real cost and real credentials** (AWS account, IAM, billing). Owner decisions needed first (to be proposed): which AWS account / region, budget ceiling + alarm, who runs `terraform apply` (owner only — see the safety note below), state backend, whether EKS at all vs a cheaper first step (the plan text below lists EKS + managed services; cost per hour must be estimated before anything is created).
+- **P11.0 done 2026-12-08 (owner):** `infra/local/compose.yml` (+ `env.example`; `.env` generated with `openssl rand`, gitignored): Chainguard `minio` pinned by digest (`latest` of 2026-12-08 = MinIO `RELEASE.2026-12-07T00-10-36Z`, Chainguard builds from source; entrypoint `/usr/bin/minio`, user 65532 — the named volume worked, no permission issue), `motoserver/moto:5.2.7` (index digest, multi-arch; newest stable on PyPI/Docker Hub). OpenTofu 1.13.11 (Homebrew). Health: `/minio/health/live` and `/moto-api/` 200 (first `curl` 1 s after `up` got an empty reply — not ready yet).
 
-**Next task:** propose the P11 plan (facts to check first, decisions with alternatives and cost, steps) — owner approves before any file is written.
+- **P11.1 in progress (owner, 2026-12-08):** `infra/bootstrap/` (local state; aws provider 6.75.0 → MinIO): bucket `movies-tofu-state` + versioning created, re-`plan` = no changes (MinIO returns every bucket attribute the provider reads — no phantom drift). `infra/envs/kind/` on the S3 backend (`use_lockfile`), `terraform_data.drill` = v1 applied. **Lock drill passed:** while `apply` waited at its prompt, a second `plan -lock-timeout=0s` failed with `Error acquiring the state lock` — `PutObject` of the `.tflock` → **412 PreconditionFailed** (MinIO honours `If-None-Match`; SeaweedFS fallback not needed); Lock Info showed operation/host/time; after `no` the lock was released and `plan` passed. The `.tflock` version history records every lock as a PUT + DEL marker pair (apply held it 09:38:37 → 09:39:07); the rejected 412 attempt left no version. **Restore drill passed:** state v2 applied → `mc rm` (delete marker; `mc` = Chainguard `minio-client` pinned by digest, run in the compose network) → `mc cp --version-id <last PUT>` onto the same key → `plan` = no changes, same resource id. Not shown: the `plan` while the state was deleted (expected `1 to add` — applying it would have created a duplicate). `LAB:` no lifecycle rule for noncurrent versions.
+
+**Next task:** P11.2 — platform on kind under Tofu via `import` (D1 = a).
+
+## Revised scope — "IaC + CD without a cloud" (owner, 2026-12-08)
+
+**No AWS account, no cost** (owner). The original scope below stays as the reference of what the cloud version would involve; this section is the plan that is executed.
+
+Owner decisions (2026-12-08):
+
+- Tools: **OpenTofu** (not Terraform), **MinIO** (S3-compatible state backend), **Moto** server (AWS API emulator, Apache-2.0, no account). Repository is public (GitHub Actions free).
+- D1 = **a**: existing platform resources from `deploy/k8s/platform/install.sh` are brought under OpenTofu by `import`, the kind cluster is not re-created (where an import into the chosen resource type is impossible, say so before reinstalling anything).
+- D2 = **a**: CI builds and scans the image only; no push to a registry (push to GHCR would publish the image).
+- D3 = **b**: CD = CI publishes the `tofu plan` as an artifact + GitHub Environment with manual approval; `apply` is run by the owner locally. GitOps (Argo CD / Flux) is an optional later step. Self-hosted runner rejected: on a public repo a fork PR could run code on the owner's machine.
+
+What emulation does **not** cover (record as open items, `LAB:` in code): IAM is not enforced (least privilege only described), no VPC/NAT/security-group networking, no EKS (kind stands in: no node groups, IRSA/Pod Identity, VPC CNI), no RDS/ElastiCache/Amazon MQ (paper decision record only), no OIDC → AWS. A green `plan` against Moto is not proof it works on AWS.
+
+### Facts checked before P11.0 (web search, 2026-12-08)
+
+1. **MinIO: confirmed.** Community Docker images stopped 2025-10-23, community edition is source-only, repo in maintenance mode (announced 2025-12-03; security fixes case by case); last official image `RELEASE.2025-09-07T16-13-09Z` (per a mirror, unverified). Alternatives: Chainguard `minio` image (third-party build), build from source, SeaweedFS / Garage. **Owner decision (2026-12-08): Chainguard `minio` image, pinned by digest**; if the P11.1 lock drill shows no conditional-write support → SeaweedFS.
+2. **OpenTofu `use_lockfile`: since 1.10** (official 1.10 docs; one vendor page says 1.8 — ignored). The lock is a `.tflock` object written with S3 conditional writes (`If-None-Match`): **the S3 store must support conditional writes**, otherwise locking silently doesn't lock — the P11.1 concurrent-plan drill is the proof for the chosen store.
+3. **ESO custom endpoint: plausible, not confirmed.** A community setup points ESO at LocalStack via controller env vars for the Secrets Manager / STS endpoints; exact names not confirmed in official ESO docs, nothing found for Moto. Check at P11.4.
+
+### Steps
+
+| Step | Scope | Proof |
+| --- | --- | --- |
+| P11.0 | `infra/local/compose.yml`: MinIO (or replacement) + Moto server, images pinned by digest; owner installs OpenTofu | `tofu version`; MinIO/Moto health |
+| P11.1 Remote state | S3 backend → MinIO, `use_lockfile`, bucket versioning | two concurrent `tofu plan` → second fails on the lock; restore the previous state version from bucket versioning |
+| P11.2 Platform under Tofu | providers `helm`/`kubernetes` (kind context) take over `install.sh` resources (cert-manager, Envoy Gateway, namespaces) via `import` | `plan` = no changes after import; drift drill: `kubectl` edit → `plan` shows it → `apply` restores |
+| P11.3 Modules | `infra/modules/platform` + root `infra/envs/kind`; provider versions locked (`.terraform.lock.hcl`) | `validate`, `fmt -check`; no-change `plan` after the refactor (`moved {}`, no recreate) |
+| P11.4 AWS-shaped resources via Moto | root `infra/envs/aws-emulated`: S3 bucket, IAM role + policy, Secrets Manager secret → External Secrets Operator in kind syncs it into a Secret | Secret appears in `movies`; `LAB:` IAM not enforced |
+| P11.5 CI (GitHub Actions) | typecheck, `npm test`, `k6:typecheck`, `promtool test rules`, `k8s:validate`, image build + trivy, `tofu fmt/validate` + `plan` for `aws-emulated` (Moto service container); actions pinned by SHA, `permissions: contents: read` | green run on a PR; deliberate format error → red run |
+| P11.6 CD (D3 = b) | plan artifact + GitHub Environment with manual approval; owner applies locally | approval gate visible on a run; applied plan = reviewed artifact |
+| P11.7 Docs | `docs/progress/cloud.md`: kind ↔ EKS mapping, managed vs self-hosted decision record (RDS / ElastiCache / Amazon MQ), cost estimate from public price pages, destroy procedure | `tofu destroy` leaves nothing in Moto/MinIO (listed) |
+
+Every `tofu apply`, `kubectl`, docker command is run by the owner.
+
+Known risks: losing the MinIO bucket = losing state (Tofu forgets resources) → versioning + restore procedure in P11.1; state holds secrets in plain text in MinIO (`LAB:`).
 
 ## Phase plan (moved verbatim from `docs/learning/phases.md`, 2026-12-08)
 
