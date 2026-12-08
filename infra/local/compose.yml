@@ -1,0 +1,42 @@
+# Local stand-ins for AWS (roadmap P11, "IaC + CD without a cloud"; no AWS account).
+#
+#   cp infra/local/env.example infra/local/.env   # set the MinIO root credentials (gitignored)
+#   docker compose -f infra/local/compose.yml --env-file infra/local/.env up -d
+#
+# minio — S3-compatible store for the OpenTofu remote state (P11.1).
+#   Upstream MinIO no longer publishes community images (2025-10); this is Chainguard's build.
+#   LAB: simplified — single node, single drive, no TLS; root credentials are used by OpenTofu.
+#   Production would use real S3 (or an HA store) with TLS, a dedicated least-privilege user,
+#   and bucket versioning + replication for the state.
+# moto  — AWS API emulator (P11.4). State is IN MEMORY: a restart forgets every resource,
+#   while the OpenTofu state still lists them (that is drift; `tofu plan` will want to recreate).
+#   LAB: simplified — IAM policies are NOT enforced; least privilege can only be described.
+#
+# Images are pinned by digest (Chainguard's free tier publishes `latest` only).
+# Published ports bind to 127.0.0.1. Moto uses host 5050: macOS AirPlay Receiver holds :5000.
+
+name: movies-infra-local
+
+services:
+  minio:
+    # `latest` as of 2026-12-08 (entrypoint /usr/bin/minio, user 65532).
+    image: cgr.dev/chainguard/minio@sha256:b76ffa2ab2e8ce1e2616995370c6c512c8acca40643f3c4240be6b1a67ae504c
+    command: ["server", "/data", "--console-address", ":9001"]
+    environment:
+      MINIO_ROOT_USER: ${MINIO_ROOT_USER:?set MINIO_ROOT_USER in infra/local/.env}
+      MINIO_ROOT_PASSWORD: ${MINIO_ROOT_PASSWORD:?set MINIO_ROOT_PASSWORD in infra/local/.env}
+    ports:
+      - "127.0.0.1:9000:9000" # S3 API
+      - "127.0.0.1:9001:9001" # console
+    volumes:
+      - minio-data:/data
+    restart: unless-stopped
+
+  moto:
+    image: motoserver/moto:5.2.7@sha256:9d6a02f85c40484818cece7a5f54cb27ca4a5eabcfe395c8da1462dcd4997219
+    ports:
+      - "127.0.0.1:5050:5000"
+    restart: unless-stopped
+
+volumes:
+  minio-data:

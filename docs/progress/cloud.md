@@ -1,0 +1,205 @@
+# P11 — Infrastructure as Code and CD without a cloud
+
+_Technical source of truth for P11 (plan and decisions: `docs/learning/current-phase.md`). Scope by owner decision (2026-12-08): no AWS account, no cost — OpenTofu, S3-compatible state in local MinIO, Moto as the AWS API emulator, the kind cluster from P9/P10, GitHub Actions._
+
+Every `tofu apply`, `kubectl` and docker command here is run by the owner.
+
+## 1. The model: config, state, reality
+
+```
+ config (*.tf)          state (terraform.tfstate)          reality
+ "what I WANT"          "what Tofu KNOWS it manages"       (kind cluster, MinIO, Moto)
+      │                         │                                │
+      └──────────┐   ┌──────────┘                                │
+                 ▼   ▼                                           │
+              tofu plan  ── refresh: reads real objects ◀────────┘
+                 │          by the IDs stored in state
+                 ▼
+         diff = config vs (state refreshed from reality)
+                 │
+              tofu apply ── calls the APIs (create / update / delete)
+                 │
+                 ▼
+         new state written to the backend (MinIO)
+```
+
+- **Config** is declarative: the desired end state, not the steps.
+- **State** is Tofu's memory: for every address (`aws_s3_bucket.state`) the real object's ID and attributes. Without it Tofu does not know it owns anything (restore drill, §4).
+- **Plan** = refresh + diff. **Apply** executes the diff and writes the new state.
+- **Drift** = reality changed outside Tofu (e.g. `kubectl edit`); the next `plan` shows it.
+- **Providers** are plugins (separate binaries, gRPC) that translate resources into API calls: `hashicorp/aws` (S3 API → MinIO; later AWS API → Moto), `hashicorp/kubernetes` (Kubernetes API), `hashicorp/http`. `tofu init` installs them; `.terraform.lock.hcl` pins versions + hashes (like `package-lock.json`) and is committed.
+- **OpenTofu vs Terraform**: OpenTofu is the MPL-licensed fork (Linux Foundation) made after Terraform moved to BSL in 2023. Same HCL, same state format, same providers (own registry, `registry.opentofu.org`). Used here: `for_each` in `import` blocks (OpenTofu ≥ 1.7).
+
+### The reviewed-plan flow
+
+```
+tofu plan -out=X.tfplan   →   review (tofu show X.tfplan)   →   tofu apply X.tfplan
+```
+
+`apply` without a plan file re-plans and may act on a reality that changed since the review. `apply X.tfplan` executes exactly the reviewed actions and refuses if the state changed in between (stale plan). This is the flow CI/CD uses in P11.6 (plan artifact + manual approval). Plan files are gitignored (`*.tfplan`): they contain state values.
+
+## 2. Layout
+
+| Path | Role | State |
+| --- | --- | --- |
+| `infra/local/compose.yml` | MinIO (Chainguard image) + Moto 5.2.7, both pinned by digest, ports on 127.0.0.1 (MinIO 9000/9001, Moto 5050) | MinIO: named volume `minio-data`; Moto: in memory |
+| `infra/local/env.example`, `.env` | MinIO root credentials (`.env` gitignored, generated with `openssl rand`) | — |
+| `infra/local/tofu-env.sh` | `. infra/local/tofu-env.sh` from the repo root: exports them as `AWS_ACCESS_KEY_ID` / `AWS_SECRET_ACCESS_KEY` | — |
+| `infra/bootstrap/` | creates the state bucket `movies-tofu-state` + versioning | **local** file (gitignored) |
+| `infra/envs/kind/` | the kind cluster's platform (P11.2) + External Secrets Operator (P11.4) | MinIO `envs/kind/terraform.tfstate` |
+| `infra/modules/platform/`, `infra/modules/external-secrets/` | modules called by `envs/kind` (P11.3, P11.4) | — |
+| `infra/envs/aws-emulated/` | AWS-shaped resources in Moto: secret + IAM (P11.4) | MinIO `envs/aws-emulated/terraform.tfstate` |
+| `deploy/k8s/external-secrets-demo/` | SecretStore + ExternalSecret (kubectl, not Tofu) | — |
+
+## 3. Remote state (P11.0–P11.1)
+
+**Why remote.** Local state works for one person. A team and CI need: one shared copy, a lock (two concurrent applies corrupt the state), history (roll back a bad write).
+
+**Why MinIO works.** The S3 backend and the AWS provider are S3 API clients. MinIO implements the S3 API, so pointing `endpoints.s3` at `http://127.0.0.1:9000` is enough, plus: `use_path_style` (`host/bucket/key`), and skipping the AWS-only calls (`skip_credentials_validation`, `skip_requesting_account_id`, `skip_metadata_api_check`, `skip_region_validation`). Backend blocks cannot use variables — the endpoint is a literal.
+
+**Bootstrap (chicken-and-egg).** The bucket that stores state must exist before any remote state. `infra/bootstrap` creates only that bucket and keeps its own state locally. Losing that file loses no data, only Tofu's knowledge of the bucket (`tofu import aws_s3_bucket.state movies-tofu-state` recovers it). `prevent_destroy` on the bucket: destroying it destroys every environment's state.
+
+**Locking (`use_lockfile`, OpenTofu ≥ 1.10).** Before writing state, Tofu creates `<key>.tflock` with a conditional write `If-None-Match: *` ("only if it does not exist"). The store checks atomically; a second writer gets **412 PreconditionFailed** → `Error acquiring the state lock` with Lock Info (who, operation, when). The lock is released by deleting the object. A store that ignored the header would let both writers "hold" the lock — which is why the drill below is the proof for the chosen store. (Before 1.10 the lock lived in a DynamoDB table.)
+
+**Versioning.** Every state write is a new object version; deleting adds a delete marker and keeps the data.
+
+### Evidence (owner, 2026-12-08)
+
+- MinIO `RELEASE.2026-12-07T00-10-36Z` (Chainguard builds from source; upstream stopped publishing community images in 2025-10), Moto 5.2.7, OpenTofu 1.13.11, aws provider 6.75.0.
+- Bootstrap: 2 added; re-`plan` = no changes (MinIO answers every bucket attribute the provider reads — no phantom drift).
+- **Lock drill:** terminal A `apply -var drill_marker=v2` waiting at its prompt (holds the lock); terminal B `plan -lock-timeout=0s` → `PutObject` of the `.tflock` → 412, Lock Info `OperationTypeApply`; A answered `no` → lock released → B's `plan` passed. The `.tflock` version history shows each lock as PUT + DEL marker; the rejected attempt left no version.
+- **Restore drill:** state v2 → `mc rm` (delete marker) → `mc cp --version-id <last PUT>` onto the same key → `plan` = no changes, same resource id. Not shown: the `plan` while the state was missing (expected `1 to add` — applying it would create a duplicate: **a plan that suddenly wants to create things that should exist means check the state first**).
+- `mc`: Chainguard `minio-client` pinned by digest, run as `docker run --rm --network movies-infra-local_default -e MC_HOST_local …` (credentials passed by variable name, not on the command line).
+
+### Runbook: restore a state version
+
+```bash
+. infra/local/tofu-env.sh
+export MC_IMAGE="cgr.dev/chainguard/minio-client@sha256:56fc06cf128a1398407497cadae256989dd244e2d15865cf81fc3c7aa06e3356"
+export MC_HOST_local="http://${AWS_ACCESS_KEY_ID}:${AWS_SECRET_ACCESS_KEY}@minio:9000"
+mc() { docker run --rm --network movies-infra-local_default -e MC_HOST_local "$MC_IMAGE" "$@"; }
+
+mc ls --versions local/movies-tofu-state/envs/kind/          # pick the PUT version of terraform.tfstate
+mc cp --version-id <VERSION_ID> \
+  local/movies-tofu-state/envs/kind/terraform.tfstate \
+  local/movies-tofu-state/envs/kind/terraform.tfstate
+tofu -chdir=infra/envs/kind plan                             # verify before anything else
+```
+
+Restoring state does not change reality: after a restore, `plan` shows the difference between the restored memory and what actually exists.
+
+## 4. Platform under Tofu via import (P11.2)
+
+**Starting point.** `deploy/k8s/platform/install.sh` installed Envoy Gateway v1.9.4 and cert-manager v1.21.3 from pinned release manifests (sha256) with `kubectl apply --server-side --field-manager=movies-platform-install`. No Helm release exists, so `helm_release` cannot be imported (decision: option A, `kubernetes_manifest` per object).
+
+**What `import` does.** It writes "this address = that existing object" into state. It changes nothing in the cluster. After it, Tofu owns the objects: drift shows in `plan`, upgrades go through `apply`, deletes are guarded. The proof that the config describes what runs is a plan with **`0 to add, 0 to change`**: `add` > 0 means an import ID did not match (Tofu would create a second object); `change` > 0 is a diff to understand before applying.
+
+**How `infra/envs/kind/platform.tf` works.**
+
+1. `data "http"` downloads both manifests during `plan`; postconditions require HTTP 200 and `sha256(body)` = the pin (same bytes as `install.sh`; verified offline: the function hashes the body identically).
+2. Each file is split on `---` lines; comment-only documents are skipped by a regex, not `try()` (a real parse error must fail, not drop an object).
+3. One `kubernetes_manifest` instance per object, key `<component>/<kind>/<namespace|_>/<name>`: 87 objects (41 + 47 − the certgen Job), keys unique (checked offline).
+4. Two resources: `foundation` (2 Namespaces + 27 CRDs, `prevent_destroy` — deleting a CRD deletes every Gateway/HTTPRoute/Certificate) and `workload` (58 objects, `depends_on` foundation for a fresh install).
+5. `import` blocks with `for_each` over the same keys; ID format `apiVersion=…,kind=…[,namespace=…],name=…`.
+6. `creationTimestamp: null` (one Envoy Gateway ClusterRole) is removed from the manifest: server-owned field.
+
+**Server-side apply and field managers.** The API server records which manager owns each field (`managedFields`). Tofu applies as `movies-platform-install` — the same manager as `install.sh` — so the takeover has no conflicts (`force_conflicts = false`: a conflict means someone else owns a field, and we want to see it). Fields owned by others stay theirs: the webhooks' `caBundle` is written by cert-manager's cainjector / Envoy Gateway's certgen and is absent from the manifests (checked), so Tofu never overwrites a CA.
+
+**Not managed (`LAB:`).** Job `eg-gateway-helm-certgen`: one-shot, `ttlSecondsAfterFinished: 30`, already gone — nothing to import, and re-running it on every apply is unwanted; a fresh cluster still needs `install.sh` once. State size: every CRD schema is stored (several MB). `plan` needs the cluster (kubeconfig, context `kind-movies`) — CI plans only the emulated-AWS root (P11.5).
+
+### Steps
+
+```bash
+. infra/local/tofu-env.sh
+tofu -chdir=infra/envs/kind init
+tofu -chdir=infra/envs/kind validate
+tofu -chdir=infra/envs/kind plan -out=p11-2.tfplan
+tofu -chdir=infra/envs/kind show p11-2.tfplan | grep -E '^Plan:|will be (created|updated in-place|destroyed)|must be replaced'
+# expected: Plan: 87 to import, 0 to add, 0 to change, 1 to destroy   (the destroy = terraform_data.drill)
+tofu -chdir=infra/envs/kind apply p11-2.tfplan
+```
+
+### Reading the first import plan (owner run, 2026-12-08)
+
+`Plan: 87 to import, 0 to add, 87 to change, 1 to destroy` — "87 to change" is expected for `kubernetes_manifest` and is **not** by itself a change to the cluster. The diff body (195k lines, reviewed by script) showed:
+
+| Diff | Count | Meaning |
+| --- | --- | --- |
+| `+ manifest = {…}` | 87 | import stores only the live `object`; the first apply writes our YAML into state |
+| `labels` / `annotations` `-> (known after apply)` | 64 / 37 | default `computed_fields` of the provider; same values |
+| Deployment `envoy-gateway`: `memory "1Gi" -> "1024Mi"` | 1 | **phantom diff**: upstream YAML says `1024Mi`, the API server stores the canonical `1Gi` |
+| Deployment `envoy-gateway`: `imagePullSecrets null -> []` | 1 | **phantom diff**: the server drops an empty list |
+
+Not applied: a phantom diff appears on every plan, and `kubernetes_manifest` typically fails such an apply with "Provider produced inconsistent result" (planned `1024Mi`, server returns `1Gi`). Fix: `local.eg_deployment_rules` rewrites the two literal JSON fragments of that one object (`1024Mi` → `1Gi`, `"imagePullSecrets":[],` removed); a precondition requires each fragment to occur exactly once, so an upgrade that changes the YAML fails instead of silently losing the fix. Checked offline: both fragments found once, result `limits.memory = "1Gi"`, no `imagePullSecrets`, the other 86 objects byte-identical.
+
+**How to review a `kubernetes_manifest` import plan:** ignore `+ manifest` and labels/annotations `-> (known after apply)`; every other `->` inside `object` is either a real change or a server normalization, and each one must be explained before `apply`.
+
+### Evidence (owner, 2026-12-08)
+
+- Second plan: same summary; scripted scan of the 21 MB plan text (skipping 5,027 CRD description heredocs) found **no leaf value change inside `object`** outside labels/annotations; the 2 Namespaces had no `object` diff at all.
+- `apply p11-2.tfplan` → `87 imported, 0 added, 87 changed, 1 destroyed` (the destroy = `terraform_data.drill`).
+- Deployment `generation` in `envoy-gateway-system` and `cert-manager` identical before and after → no spec change, no rollout.
+- Re-`plan` → **No changes**: config, state and cluster agree.
+- `managedFields` of `envoy-gateway`: `movies-platform-install Apply` + `kube-controller-manager Update` (status) — no new manager: the takeover by the same field manager is invisible to the API server.
+
+### Drift drill (owner, 2026-12-08)
+
+1. `kubectl -n envoy-gateway-system scale deploy/envoy-gateway --replicas=2` → `managedFields` gained `kubectl Update scale`: an Update through the `scale` subresource **takes ownership** of `.spec.replicas` away from the applier.
+2. `plan` → `1 to change`, only `replicas = 2 -> 1` (the other 86 objects unchanged): drift is visible regardless of who made it.
+3. `apply` → **conflict** `Apply failed with 1 conflict: conflict with "kubectl" with subresource "scale" using apps/v1: .spec.replicas`. With `force_conflicts = false` Tofu does not overwrite a field another manager owns with a different value — the hypothesis before the drill, confirmed.
+
+4. Resolution (owner decision: option a, no config change): `kubectl … scale --replicas=1` → `plan` = No changes. `managedFields` keep `kubectl Update scale`: no apply ran, so Tofu did not regain co-ownership of `.spec.replicas`. Harmless today; if a future manifest changes `replicas`, that apply conflicts again.
+
+Rejected: option b (temporary `force_conflicts = true`). It applies to all 58 `workload` objects; forgetting to revert it would make Tofu silently take fields from legitimate owners (HPA → `replicas`, cainjector → `caBundle`) — an outage risk larger than the drift.
+
+**Runbook — `apply` fails with a field manager conflict:** read the conflicting manager and field in the error; decide who should own the field. If the config is right, make the value equal by hand (`kubectl scale` / `kubectl patch`) so the values no longer differ, then `plan`. Never flip `force_conflicts` globally to get past one conflict.
+
+Lesson: in Kubernetes, drift detection (plan) and drift correction (apply) are different problems. Plan compares values; apply is subject to SSA ownership. An IaC tool that silently forced every field would also fight legitimate owners (an HPA owns `replicas`, cainjector owns `caBundle`).
+
+## 5. Module and `moved` (P11.3)
+
+**Layout.** `infra/modules/platform/` (`main.tf` = the former `envs/kind/platform.tf` via `git mv`, `versions.tf`, `outputs.tf`); `infra/envs/kind/platform.tf` = `module "platform"` + `import` + `moved` blocks.
+
+**Why a module with one environment.** Honest scope: there is one caller, so the module brings no reuse yet; this step practises the mechanics — module addresses (`module.platform.kubernetes_manifest.workload["…"]`), provider inheritance, `moved`, root-only `import` blocks. The value appears with a second environment.
+
+**Module interface.** No input variables: versions, sha256 pins and normalizations are coupled (a new version may need new normalizations), so they change together inside the module. A module declares `required_providers` but does not configure providers: the root's `provider "kubernetes"` (kubeconfig, context) is inherited. Output `import_ids` feeds the root's `import` blocks (allowed only in a root module); they are no-ops for objects already in state and matter on a fresh cluster (`install.sh` → `tofu apply` adopts instead of failing on "already exists").
+
+**`moved`.** A changed address without `moved` reads as "destroy old + create new". Here that would be 87 creates (failing: the objects exist) and 87 destroys — and `prevent_destroy` on the CRDs/Namespaces turns a missing or wrong `moved` into a failed plan instead of deleted CRDs. One block per resource moves all its `for_each` instances. `apply` of a moves-only plan rewrites addresses in state and makes no API call to the cluster. The blocks can be removed once every state that had the old addresses is applied (one state here; kept as documentation).
+
+### Evidence (owner, 2026-12-08)
+
+- `plan`: `0 to add, 0 to change, 0 to destroy`, 87 × `has moved to`, no create/update/destroy/import lines. `for_each` in `import` over a module output (data-dependent) works, as it did over root locals in P11.2.
+- `apply`: `0 added, 0 changed, 0 destroyed`; re-`plan` = No changes (no `moved` lines: the addresses are in state); `state list` shows `module.platform.…`.
+
+## 6. Secrets: Moto Secrets Manager → External Secrets Operator (P11.4)
+
+**Flow.** `infra/envs/aws-emulated` (aws provider → Moto) creates secret `movies/eso-demo` (JSON `{"greeting": …}`), policy `movies-eso-read` (GetSecretValue/DescribeSecret on that ARN only) and role `movies-eso` (IRSA-style trust, placeholder OIDC). `infra/envs/kind` installs ESO v2.15.0 (`helm_release`, module `external-secrets`) with env `AWS_SECRETSMANAGER_ENDPOINT=http://host.docker.internal:5050`. `deploy/k8s/external-secrets-demo` (kubectl) adds SecretStore `moto` + ExternalSecret `eso-demo` (`refreshInterval: 30s`) → Kubernetes Secret `eso-demo` in `movies`.
+
+**Why these choices.** Release manifest rejected: it targets namespace `default`, and the webhook TLS Secret would end up in Tofu state; the Helm chart is pinned by version only (`LAB:`). CRs are not in Tofu: `kubernetes_manifest` needs the CRD at plan time, so CRDs and CRs cannot be created in one apply. The real app secret `movies-secrets` stays out of ESO: Moto is in memory, a restart would leave the app without credentials. `LAB:` static fake keys in `moto-credentials`; on EKS the ESO service account would assume `movies-eso` via IRSA / Pod Identity, and IAM would actually be enforced.
+
+```bash
+. infra/local/tofu-env.sh
+tofu -chdir=infra/envs/aws-emulated init && tofu -chdir=infra/envs/aws-emulated apply
+tofu -chdir=infra/envs/kind init -upgrade && tofu -chdir=infra/envs/kind apply      # helm_release
+kubectl --context kind-movies apply -k deploy/k8s/external-secrets-demo
+kubectl -n movies get externalsecret eso-demo                                       # SecretSynced True
+```
+
+### Evidence (owner, 2026-12-08)
+
+- `aws-emulated`: 5 added. ESO pods ready; SecretStore `Valid`. ExternalSecret first `SecretSyncedError` (created in the same second as its store: 2 × `could not get secret data from provider`), synced by the controller's retry with no intervention → `hello-from-moto-v1` (pod → `host.docker.internal:5050` → Moto works).
+- **Value update via Tofu:** `plan -var demo_value=hello-from-moto-v2` → `aws_secretsmanager_secret_version` **must be replaced** (`-/+`, 1 add / 1 destroy): a version is immutable, a new value is a new version carrying `AWSCURRENT`. The Secret showed `v2` at the first poll; exact latency not measured (apply end time not captured), bounded by `refreshInterval` — ESO **polls**, it is not notified (on AWS each poll is a billed `GetSecretValue`). Not observed: an ESO poll landing between the destroy and the create (a moment with no `AWSCURRENT` → one failed sync, Secret unchanged) — hypothesis.
+
+### Drill: the secret store loses its data (Moto restart)
+
+1. `docker compose … restart moto` (in-memory → every resource gone). ExternalSecret → `SecretSyncedError`, `Ready False`; controller log `Secret does not exist`. Kubernetes Secret `eso-demo` **kept the last value** (`v2`): consumers keep running on the last known value.
+2. `plan` → **5 to add**: refresh found nothing, so Tofu plans to re-create everything — the state is compared with reality, not trusted. The plan restores **`v1`**, not `v2`: `v2` existed only in a `-var` flag and in state; recovery rebuilds what is in **code**. A value that must survive a rebuild belongs in versioned code / `*.tfvars`, not on the command line.
+3. `apply` (16:29:11) → 5 added; the secret got a **new ARN** (`…-pYuwhM` → `…-cZoBfQ`). The policy is correct only because Tofu regenerated it from the new ARN; anything outside Tofu pinned to the old ARN would break on AWS.
+4. **Recovery was not immediate:** the Secret flipped to `v1` at 16:31:11 — **120 s** after the store was back. Controller log, retries of the failing ExternalSecret: intervals 1, 2, 4, 8, 16, 32, 64, 128 s — per-object exponential backoff (consistent with controller-runtime's default rate limiter; its cap, ~1000 s by default, not verified for ESO and not reached). `refreshInterval` applies only after a successful sync: the attempt after 16:29:11 was already scheduled 128 s after the previous failure (16:29:03). The next interval would have been 256 s. After the success: two reconciles in the same second (the second presumably triggered by the update of the owned Secret), then the normal 30 s refresh resumed.
+5. `force-sync` annotation (`kubectl annotate externalsecret eso-demo force-sync=$(date +%s) --overwrite`) was run only after the sync had already happened → **not proven** to skip the backoff.
+
+**Runbook — the secret store was down and is back:** check `kubectl get externalsecret -A` for `Ready False`; expect recovery after up to one backoff interval (minutes after a long outage), or trigger `force-sync` (unproven here). Alert on the ExternalSecret `Ready` condition / ESO sync-error metrics, not on the Secret's value — the Secret looks healthy while it is stale.
+
+## 7. What emulation does not cover
+
+IAM is not enforced by Moto (least privilege only described); no VPC/NAT/security-group networking; no EKS (kind: no node groups, IRSA/Pod Identity, VPC CNI); no RDS/ElastiCache/Amazon MQ; no OIDC → AWS. A green `plan` against MinIO/Moto is not proof it works on AWS.

@@ -1,6 +1,11 @@
 #!/usr/bin/env bash
 # P10.2 / P10.3 — install cluster platform components from pinned upstream release manifests.
 #
+# P11.2 (2026-12-08): these objects are now managed by OpenTofu (infra/envs/kind/platform.tf,
+# imported, same field manager). Use this script only to bootstrap a FRESH cluster (it also runs
+# the certgen Job that Tofu does not manage), then `tofu apply`. Upgrades go through Tofu: bump
+# the version + sha256 there (and here, while this script exists).
+#
 #   deploy/k8s/platform/install.sh               # from any cwd; context must be kind-movies
 #
 # Envoy Gateway v1.9.4 `install.yaml` (P10.2): the controller (namespace envoy-gateway-system),

@@ -1,0 +1,24 @@
+# P11.4 — External Secrets Operator demo: a secret in Moto's Secrets Manager
+# (infra/envs/aws-emulated) is synced into Secret `eso-demo` in namespace movies.
+# Applied separately, after ESO is installed by OpenTofu (infra/envs/kind, module
+# external_secrets) — the CRDs must exist first:
+#
+#   kubectl --context kind-movies apply -k deploy/k8s/external-secrets-demo
+#   kubectl --context kind-movies -n movies get secretstore,externalsecret
+#
+# Not applied via OpenTofu: kubernetes_manifest needs a custom resource's CRD at plan time,
+# so CRDs (Helm release) and CRs cannot be created in one apply.
+# Removal: kubectl --context kind-movies delete -k deploy/k8s/external-secrets-demo
+# (the ExternalSecret owns Secret eso-demo → it is deleted with it).
+#
+# The real app secret `movies-secrets` is NOT managed by ESO: Moto keeps data in memory, a
+# Moto restart would leave the app without credentials.
+apiVersion: kustomize.config.k8s.io/v1beta1
+kind: Kustomization
+
+namespace: movies
+
+resources:
+  - moto-credentials.yaml
+  - secret-store.yaml
+  - external-secret.yaml

@@ -8,3 +8,9 @@ continue.md
 stop.md
 !.env.example
 .cache/
+
+# OpenTofu (P11): state stays out of git; .terraform.lock.hcl is committed
+.terraform/
+*.tfstate
+*.tfstate.*
+*.tfplan
