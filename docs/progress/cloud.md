@@ -211,7 +211,7 @@ kubectl -n movies get externalsecret eso-demo                                   
 | `k8s` | kubeconform v0.8.0 (sha256-verified download) + runner's kubectl → `npm run k8s:validate` |
 | `image` | `docker build` (no push, D2 = a) + trivy 0.77.0 from its image (digest), HIGH/CRITICAL, **report only** (`--exit-code 0`) |
 | `tofu` | `fmt -check -recursive infra`; `init -backend=false -lockfile=readonly` + `validate` for `bootstrap`, `envs/kind`, `envs/aws-emulated` |
-| `tofu-plan-aws-emulated` | Moto service container (same digest as `infra/local/compose.yml`, `5050:5000`), local backend via a generated `ci_backend_override.tf`, `plan -out` (not uploaded) |
+| `tofu-plan-aws-emulated` | Moto service container (same digest as `infra/local/compose.yml`, `5050:5000`), local backend via a generated `ci_backend_override.tf`, `plan -out` (not uploaded) — moved to `infra.yml` in P11.6 (§8) |
 
 **Supply chain.** Actions pinned by commit SHA with the tag in a comment (`checkout` v7.0.1, `setup-node` v7.2.0, `setup-opentofu` v2.0.2; resolved with `git ls-remote`, 2026-12-08); container images by digest; trivy runs from its own image instead of a third-party action; `permissions: contents: read`, `persist-credentials: false`; no secrets in any job. `-lockfile=readonly`: CI fails instead of rewriting `.terraform.lock.hcl`.
 
@@ -223,6 +223,25 @@ kubectl -n movies get externalsecret eso-demo                                   
 - PR #17 (`p11-iac` → `master`, merged by the owner): run on `667fbba` **success**, all six jobs green (job list and durations via the public GitHub API: kubeconform 8 s, promtool 25 s, node 25 s, tofu validate 33 s, plan 33 s, image + trivy 44 s). The `push` run on `master` (`924990e`) was still running when checked.
 - **Not verified:** the deliberate red run (format error → `tofu` job fails); the `plan` summary (expected `5 to add`; job logs need authentication, not read); trivy findings in CI (job is report-only, so green says nothing about vulnerabilities); trivy gate not decided (proposal: `--severity CRITICAL --ignore-unfixed --exit-code 1` + `.trivyignore` with a reason per accepted CVE, after reading the first report).
 
-## 8. What emulation does not cover
+## 8. CD: reviewed plan → approval → apply (P11.6)
+
+**Why D3 = b was revised to B (owner, 2026-12-08).** D3 = b said "CI publishes the plan, the owner applies it locally". A saved plan is bound to the state it was made from: CI plans from an empty local state against CI's Moto, the owner's state lives in MinIO and already holds the resources, so the CI plan describes changes to a different infrastructure (exact `tofu apply` error for that case not observed). Re-planning locally would make "applied plan = reviewed artifact" meaningless. Exposing MinIO/Moto to GitHub (tunnel) rejected: public repo + state with secrets. **B:** the whole chain runs in CI against a throwaway Moto; the owner keeps applying the local environment by hand, as before. In production the CI runner reaches the real backend and the problem does not exist — it comes from the lab's `127.0.0.1` state.
+
+**Workflow** `.github/workflows/infra.yml` (triggers: `infra/**`, the workflow, the encryption script):
+
+- `pull_request`: job `plan` only (summary = `tofu show`); no secret, no upload (fork PRs get no secrets anyway).
+- `push` to `master` / `workflow_dispatch`: `plan` (Moto service, local backend override, encrypted, `-out=tfplan`, sha256 → job output, `upload-artifact` retention 1 day) → `apply` (`environment: moto-ci`, waits for approval; fresh Moto; `download-artifact` verifies the upload digest; sha256 == plan job output; `apply tfplan` — no new plan; `plan -detailed-exitcode` must be 0). Job `apply` has its own `concurrency` group with `cancel-in-progress: false`.
+- **Environment `moto-ci`** (owner, GitHub UI): required reviewer = owner, prevent self-review off (single reviewer), deployment branches = `master` only. Without it GitHub creates the Environment on first use with no protection → unapproved apply.
+
+**Encryption.** The plan holds `secret_string` in clear text; artifacts of a public repository can be downloaded outside the workflow. OpenTofu's native encryption (not in Terraform): `TF_ENCRYPTION` = body of the `encryption` block (`pbkdf2` key provider + `aes_gcm`, `enforced = true` for `state` and `plan`), written to `$GITHUB_ENV` by `.github/scripts/tofu-encryption-env.sh` from the repository secret `TOFU_PLAN_PASSPHRASE` (`openssl rand -hex 32`; hex only, so it embeds in HCL without escaping). One script for both jobs: key provider/method names are stored in the encrypted file's metadata — renaming them without a `fallback` block makes old files unreadable. Repository secret, not Environment secret: job `plan` has no `environment`. `LAB:` static passphrase; production = KMS key provider with rotation, and the same encryption for remote state.
+
+### Evidence (2026-12-08)
+
+- PR #18 (`p11-cd`): `ci` all green; `infra` job `plan` success, `apply` **skipped** (by design on PRs).
+- Environment `moto-ci` read via the public API: `required_reviewers` = owner, `prevent_self_review: false`; `custom_branch_policies: true`, policy `master` (branch).
+- Run 48093549409 on `master` (`c51e02d`, merge of PR #18), job/step results via the public API: `plan` 15:26:23→15:27:01 — `encryption config` success (secret present and well-formed), artifact `tfplan-aws-emulated` 11 550 B, digest `sha256:ad4d18a1…`, 1-day expiry; **≈4.5 min waiting for approval**; `apply` 15:31:32→15:32:12 — download (digest verified), `verify plan file = reviewed plan` success (the step fails on any sha256 mismatch), `apply tfplan` success, `re-plan must be empty` success (exit 2 would have failed it).
+- **Not verified:** `Resources: 5 added` / `5 to add` lines (logs need authentication); who approved (timing only); that the artifact is actually encrypted (check: `gh run download … -n tfplan-aws-emulated` → not a zip, no `hello-from-moto` — before the artifact expires); the offline encryption test (declined in the session); reject drill (Reject → `apply` does not run); stale-plan drill (re-run only `apply` — hypothesis: passes, because a fresh Moto is empty again: the freshness guarantee comes from the state, which this setup does not keep); whether a newer run's pending `apply` supersedes an older one waiting for approval.
+
+## 9. What emulation does not cover
 
 IAM is not enforced by Moto (least privilege only described); no VPC/NAT/security-group networking; no EKS (kind: no node groups, IRSA/Pod Identity, VPC CNI); no RDS/ElastiCache/Amazon MQ; no OIDC → AWS. A green `plan` against MinIO/Moto is not proof it works on AWS.
