@@ -1,0 +1,166 @@
+# CI (P11.5): checks that need no running stack. Nothing is pushed, nothing is applied.
+#
+# - Actions are pinned by commit SHA (a tag is mutable); the comment is the tag the SHA was
+#   resolved from (git ls-remote, 2026-12-08). Container images are pinned by digest.
+# - Token is read-only (permissions: contents: read); no secrets are used by any job.
+# - Tofu `plan` for infra/envs/aws-emulated runs against a throwaway Moto service container with
+#   a LOCAL backend (override file written in the job): MinIO on the owner's 127.0.0.1 is not
+#   reachable from a runner, and an empty CI state proves the code plans, not the S3 backend
+#   (locking was proven in the P11.1 drill).
+#   LAB: simplified — a green plan against Moto is not proof it works on AWS.
+
+name: ci
+
+on:
+  pull_request:
+  push:
+    branches: [master]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+jobs:
+  node:
+    name: typecheck + unit tests
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: 26.13.1 # same as the Dockerfile base image
+          cache: npm
+      - run: npm ci
+      - run: npx tsc -p .
+      - run: npm test
+      - run: npm run k6:typecheck
+
+  promtool:
+    name: alert rules (promtool)
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    env:
+      PROMETHEUS_IMAGE: prom/prometheus:v3.4.0@sha256:78ed1f9050eb9eaf766af6e580230b1c4965728650e332cd1ee918c0c4699775
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      # Globs are expanded by the runner shell; -w /p makes the relative paths (and the
+      # tests' `../rules/...`) resolve inside the container.
+      - name: check rules
+        working-directory: observability/prometheus
+        run: docker run --rm -v "$PWD:/p:ro" -w /p --entrypoint promtool "$PROMETHEUS_IMAGE" check rules rules/*.rules.yml
+      - name: test rules
+        working-directory: observability/prometheus
+        run: docker run --rm -v "$PWD:/p:ro" -w /p --entrypoint promtool "$PROMETHEUS_IMAGE" test rules tests/*.test.yml
+
+  k8s:
+    name: manifests (kustomize + kubeconform)
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    env:
+      KUBECONFORM_VERSION: v0.8.0
+      KUBECONFORM_SHA256: 9bc2bffbf71f261128533edaf912153948b7ff238f9a531ae6d34466ec287883 # linux-amd64.tar.gz, release CHECKSUMS
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: install kubeconform (checksum-verified)
+        run: |
+          curl -fsSLo "$RUNNER_TEMP/kubeconform.tar.gz" \
+            "https://github.com/yannh/kubeconform/releases/download/${KUBECONFORM_VERSION}/kubeconform-linux-amd64.tar.gz"
+          echo "${KUBECONFORM_SHA256}  $RUNNER_TEMP/kubeconform.tar.gz" | sha256sum -c -
+          tar -xzf "$RUNNER_TEMP/kubeconform.tar.gz" -C "$RUNNER_TEMP" kubeconform
+          echo "$RUNNER_TEMP" >> "$GITHUB_PATH"
+      - run: kubectl version --client && kubeconform -v
+      # kubectl comes with the runner image (client only, no cluster access needed).
+      - run: npm run k8s:validate
+
+  image:
+    name: image build + trivy
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    env:
+      TRIVY_IMAGE: aquasec/trivy:0.77.0@sha256:6c905f47039ccead7e05e9c452b9a880e02d5a410d7eb6b70fa71fd9f7f54a36
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: build (no push, D2 = a)
+        run: docker build -t movies:ci .
+      # Same trivy version as the owner's scans (P9.1); the binary runs from its image, no
+      # third-party action. LAB: report only (exit code 0) until a gate is agreed on —
+      # known findings: docs/progress/kubernetes.md → Scan results.
+      - name: trivy (HIGH, CRITICAL)
+        run: |
+          docker run --rm -v /var/run/docker.sock:/var/run/docker.sock:ro "$TRIVY_IMAGE" \
+            image --scanners vuln,secret --severity HIGH,CRITICAL --exit-code 0 --no-progress movies:ci
+
+  tofu:
+    name: tofu fmt + validate
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: opentofu/setup-opentofu@a1320f892987e89d278cc92dc5adc984fb93aca4 # v2.0.2
+        with:
+          tofu_version: 1.13.11 # same as the owner's local tofu
+          tofu_wrapper: false
+      - run: tofu fmt -check -recursive -diff infra
+      # -backend=false: no state access; -lockfile=readonly: fail if the committed provider
+      # lock file does not match (it must not be rewritten in CI). Modules are validated
+      # through the roots that call them; validate reads no data sources (no downloads,
+      # no cluster).
+      - name: validate roots
+        run: |
+          for root in infra/bootstrap infra/envs/kind infra/envs/aws-emulated; do
+            echo "::group::$root"
+            tofu -chdir="$root" init -backend=false -input=false -lockfile=readonly
+            tofu -chdir="$root" validate
+            echo "::endgroup::"
+          done
+
+  tofu-plan-aws-emulated:
+    name: tofu plan (aws-emulated → Moto)
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    needs: tofu
+    services:
+      moto:
+        image: motoserver/moto:5.2.7@sha256:9d6a02f85c40484818cece7a5f54cb27ca4a5eabcfe395c8da1462dcd4997219
+        ports:
+          - 5050:5000 # matches var.moto_endpoint default (http://127.0.0.1:5050)
+    env:
+      ROOT: infra/envs/aws-emulated
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: opentofu/setup-opentofu@a1320f892987e89d278cc92dc5adc984fb93aca4 # v2.0.2
+        with:
+          tofu_version: 1.13.11
+          tofu_wrapper: false
+      - name: wait for Moto
+        run: |
+          for i in $(seq 1 30); do
+            curl -fsS -o /dev/null http://127.0.0.1:5050/moto-api/ && exit 0
+            sleep 1
+          done
+          echo "Moto not ready after 30 s" >&2; exit 1
+      # An *_override.tf backend block replaces the S3 backend for this run only (never
+      # committed). State is local to the runner and discarded with it.
+      - name: local backend override
+        run: printf 'terraform {\n  backend "local" {}\n}\n' > "$ROOT/ci_backend_override.tf"
+      - run: tofu -chdir="$ROOT" init -input=false -lockfile=readonly
+      # Against an empty Moto the expected result is "5 to add". The plan file is not
+      # uploaded here (P11.6 adds the artifact + approval).
+      - run: tofu -chdir="$ROOT" plan -input=false -no-color -out=ci.tfplan
