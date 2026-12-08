@@ -32,6 +32,34 @@ subjects:
     name: prometheus-agent
     namespace: monitoring
 ---
+# P10.4 — discover the Envoy proxy pods of Gateway `movies` (job `envoy` in prometheus.yml).
+# Same least-privilege shape: a Role in envoy-gateway-system only (controller-namespace mode:
+# Envoy Gateway runs the proxies there, not in `gateway`). The scrape config also restricts
+# discovery to that namespace.
+apiVersion: rbac.authorization.k8s.io/v1
+kind: Role
+metadata:
+  name: prometheus-agent-discovery
+  namespace: envoy-gateway-system
+rules:
+  - apiGroups: [""]
+    resources: ["pods"]
+    verbs: ["get", "list", "watch"]
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: RoleBinding
+metadata:
+  name: prometheus-agent-discovery
+  namespace: envoy-gateway-system
+roleRef:
+  apiGroup: rbac.authorization.k8s.io
+  kind: Role
+  name: prometheus-agent-discovery
+subjects:
+  - kind: ServiceAccount
+    name: prometheus-agent
+    namespace: monitoring
+---
 # P9.5c — container metrics (cAdvisor) from every kubelet. Nodes are cluster-scoped, so this one
 # needs a ClusterRole: discover nodes (`role: node`) and read the kubelet's /metrics/* endpoints
 # (the kubelet authorizes them as the `nodes/metrics` subresource via SubjectAccessReview).

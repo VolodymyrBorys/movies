@@ -1,0 +1,48 @@
+# The entry point: HTTP listener on port 80 and HTTPS listener on 443 (Envoy binds 10080/10443
+# in the container: privileged ports are shifted by +10000, so no NET_BIND_SERVICE).
+#
+# P10.3: `http` is redirect-only (http-redirect.yaml, platform route in `gateway`); the app
+# route attaches to `https` only. Step b had the app route on both listeners so HTTPS could be
+# verified while :8080 kept working (no gap at the switch).
+apiVersion: gateway.networking.k8s.io/v1
+kind: Gateway
+metadata:
+  name: movies
+  namespace: gateway
+spec:
+  gatewayClassName: envoy
+  infrastructure:
+    parametersRef:
+      group: gateway.envoyproxy.io
+      kind: EnvoyProxy
+      name: movies-proxy
+  listeners:
+    - name: http
+      protocol: HTTP
+      port: 80
+      # Same = routes from `gateway` only: the platform's redirect route. An app route that
+      # still names this listener is not attached (status Accepted=False, NotAllowedByListeners).
+      allowedRoutes:
+        namespaces:
+          from: Same
+    # TLS terminates at Envoy; Envoy → api pods stays plain HTTP inside the cluster.
+    # LAB: simplified — production would encrypt that hop too if required (mTLS via a mesh, or
+    # BackendTLSPolicy) and decide per threat model; here NetworkPolicy limits who reaches :3000.
+    # No hostname: the listener accepts any SNI and none (clients connecting to 127.0.0.1 send
+    # no SNI — an IP literal is not a valid SNI). With several certificates per Gateway,
+    # hostnames would select the certificate by SNI.
+    - name: https
+      protocol: HTTPS
+      port: 443
+      tls:
+        mode: Terminate
+        certificateRefs:
+          - group: ""
+            kind: Secret
+            name: movies-tls # pki.yaml; same namespace → no ReferenceGrant
+      allowedRoutes:
+        namespaces:
+          from: Selector
+          selector:
+            matchLabels:
+              kubernetes.io/metadata.name: movies

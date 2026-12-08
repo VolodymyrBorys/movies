@@ -9,6 +9,7 @@ _Last updated: 2026-12-04 (P9.1–P9.3 done, commits `2b0c95a`, `c475504`, `3858
 - **Manifests** (P9.3): `deploy/k8s/` (kustomize), applied on kind by the owner: 2 API pods Ready on two nodes, worker consumers running, `/readyz`, movies list and knowledge-base search ok through host `:8080`.
 - **Migrations Job** (P9.4): `deploy/k8s/{shared,app,migrate}` + `deploy/k8s/deploy.sh` — run on kind by the owner: Job `nothing to do`, app unchanged, rollouts ok.
 - Not done: exercises under load (P9.5), in-cluster stateful deps (P9.6, optional).
+- P10 (current phase): P10.0–P10.3 done 2026-12-07 — kind re-created, NetworkPolicy, Envoy Gateway, TLS with cert-manager + HTTP → HTTPS redirect (sections below).
 
 Who runs what: the assistant writes files and renders manifests offline (`kubectl kustomize`); docker, kind, kubectl against the cluster, trivy and kubeconform schema download run on the owner's machine (sandbox: no `~/.docker`, no `~/.kube`, TLS to raw.githubusercontent.com fails).
 
@@ -189,4 +190,107 @@ Run h1 (owner, 2026-12-05, default stairs): **HPA scaled to 4 replicas, k6 repor
 - Mitigation: `deploy.sh` checks the Secret's shape before step 1 (PG keys present, no empty / `<…>` / `...` / whitespace values, `RABBITMQ_URL` starts with `amqp(s)://`); values decoded into variables, never printed. Tested with a stub `kubectl` (good / placeholder / missing+whitespace); not yet run against the cluster.
 - Stale series: right after the re-creation Prometheus still showed `up=1` for the old cluster's api/worker pods (same `cluster` label, same pod CIDR; a dead agent sends no staleness markers → last sample visible for the 5 min lookback). Hypothesis, not checked with `timestamp(up)`.
 - Smoke `rollout.ts` 100 req/s × 30 s against NodePort :8080: **0 / 3002 failed**, 0 dropped, p95 3.3 ms, p99 6.1 ms, max 36 ms (`docs/perf/runs/2026-12-07T07-06-41-366Z-rollout-p10-0-smoke.json`).
-- **Not reported after the final deploy:** `/readyz` 200, HPA targets (not `<unknown>`), api at 2 replicas, `up{cluster="kind-movies"}` 4 × 1, cAdvisor 3 × 1 (`movies-worker2` showed no value in the first, pre-deploy query).
+- After the final deploy (owner, reported with the P10.1 data collection): `/readyz` 200, HPA `cpu: 7%/50%`, api 2 replicas on different workers, worker 1/1; `up{cluster="kind-movies"}` 4 × 1 and cAdvisor 3 × 1 were confirmed only in P10.1, with the policies applied.
+
+## P10.1 NetworkPolicy (plan approved 2026-12-07; applied and run by the owner 2026-12-07)
+
+`deploy/k8s/shared/network-policies.yaml` (in the shared component → the migration Job already runs under it; `deploy.sh` unchanged): `default-deny` (Ingress + Egress, all pods), `allow-dns` (→ `kube-system`/`k8s-app=kube-dns`, 53 UDP+TCP), per-process egress to `192.168.65.254/32` only on the ports the process uses — api 5432/6379/6333/11434 (no broker), worker 5432/5672/6333/11434 (no Redis), migrate 5432 — ingress api :3000 from `prometheus-agent` + `172.18.0.0/16` (kind nodes), worker :3002 from `prometheus-agent` only.
+
+| Decision | Why | Cost / failure mode |
+| --- | --- | --- |
+| `ipBlock 192.168.65.254/32` for host deps | Policies match IPs; ExternalName = CNAME only (measured: all four names → this address, IPv4 only) | Docker Desktop detail, not a contract (`LAB:`): if it changes, every dependency times out. Production: in-cluster deps by label, egress gateway, FQDN policies (not in kindnet) |
+| Ports per process, not "host open" | Least privilege from `src/server.ts` / `src/worker.ts` | A new dependency of a process needs a policy change (fails as a timeout, not as a clear error) |
+| api ingress from `172.18.0.0/16`, not node IPs | NodePort traffic is SNATed by kube-proxy to the receiving node's IP; node IPs change on re-creation | Any container on the docker network `kind` may reach the api; pod IPs (`10.244.x`) are outside the block. P10.2 replaces it with the Envoy pods |
+| Policies in `shared/` | Cannot be forgotten; the Job migrates under the same network rules | api/worker policies are applied (no-op) in the migrate step |
+
+Verification (owner, 2026-12-07):
+- `kubectl apply --dry-run=server`: 7 policies admitted; `k8s:validate` 14/18/8/9 valid.
+- `deploy.sh` under the policies: migration Job Complete (DNS + new PG connection allowed).
+- `/readyz` 200 through 127.0.0.1:8080: api pods run on the workers, the entry is the control-plane → source = control-plane IP (SNAT hypothesis confirmed).
+- **Deny:** busybox in `default` → `movies-api.movies:3000/healthz` and worker pod `:3002` → timeout. From an api pod: `192.168.65.254:5432` OPEN; `:5672`, `:9090`, `1.1.1.1:443` → timeout (dropped by the policy, not `ECONNREFUSED` from the host).
+- `rollout restart` api + worker under the policies (fresh DNS + connections, not conntrack-established ones): worker logs PostgreSQL + RabbitMQ connected, both consumers started; `up{cluster="kind-movies"}` 4 × 1 with the new pods, cAdvisor 3 × 1.
+- k6 `rollout.ts` 100 req/s × 30 s: before the restart **0 / 3001 failed**, p99 3.5 ms (`2026-12-07T07-26-02-995Z-rollout-p10-1-netpol.json`); after the restart **0 / 3001 failed**, p99 3.4 ms (`2026-12-07T07-29-13-311Z-rollout-p10-1-netpol.json`). P10.0 without policies: p99 6.1 ms (one run each — no overhead claim).
+- **Not checked:** whether conntrack-established connections survive a newly applied deny (the restart side-stepped it); Qdrant/Ollama/Redis egress from fresh pods by a request (startup connects to PG/Redis/RabbitMQ only; RAG not exercised).
+
+## P10.2 Envoy Gateway (plan approved 2026-12-07; applied and run by the owner 2026-12-07)
+
+Files: `deploy/k8s/platform/install.sh` (Envoy Gateway v1.9.4 `install.yaml`: pinned URL, sha256 `0581247f…051d` = GitHub's asset digest, `apply --server-side --field-manager=movies-platform-install`, wait for `deploy/envoy-gateway`), `deploy/k8s/gateway/` (applied separately: namespace `gateway` (PSA restricted, no pods), GatewayClass `envoy`, EnvoyProxy `movies-proxy`, Gateway `movies` with `allowedRoutes` = `movies` only, HTTPRoute `movies/movies-api` → `movies-api:3000`), api Service → `ClusterIP`, `api-ingress` from `prometheus-agent` + the Envoy pods of `gateway/movies` only, `k8s:validate` + gateway overlay (`-ignore-missing-schemas`).
+
+| Decision | Why | Cost / failure mode |
+| --- | --- | --- |
+| Gateway + EnvoyProxy in `gateway`, HTTPRoute in `movies` | Gateway API role split: platform owns the entry point, the app owns its route; same-namespace backend → no ReferenceGrant | One more namespace; `allowedRoutes` must list every app namespace |
+| Fixed NodePort via `envoyService.patch` (StrategicMerge, key `port: 80`) | No `nodePort` field in EnvoyProxy; host mappings point at fixed node ports | A future EG that builds the Service differently → patch silently no-op → random nodePort, :8080 dead |
+| `externalTrafficPolicy: Cluster` (EG default `Local`) | The host mapping lands on the control-plane, which runs no Envoy pod; `Local` drops it there | Client IP lost (SNAT); one extra node hop |
+| Temporary 30443 for HTTP, then cutover | Verify Envoy end-to-end while :8080 still served the old path | A short gap at the cutover (node ports are cluster-unique) |
+| Policy: add Envoy source before the cutover, drop the kind nodes after | Additive first → no window where Envoy is denied | — |
+
+Findings:
+- `kubectl apply --dry-run=server -k deploy/k8s/gateway` on a fresh cluster fails with `namespaces "gateway" not found`: dry-run creates nothing, so objects in a new namespace can't be checked. EnvoyProxy/Gateway were first validated by the real apply. Later dry-runs work (namespace exists).
+- Proxy: 1 pod `2/2` (envoy + shutdown manager) in `envoy-gateway-system`; Service `envoy-gateway-movies-<hash>` NodePort — the patch took effect (80:30443, then 80:30080). No `server: envoy` header in the response (not added by EG's default config, not investigated).
+- HTTPRoute `Accepted=True`, `ResolvedRefs=True`; GatewayClass `Accepted`, Gateway `Programmed`.
+
+Verification (owner, 2026-12-07):
+- `install.sh`: sha256 OK, controller Available, CRD `bundle-version` v1.6.1; `k8s:validate` 14/18/8/9 valid + gateway 1 valid / 4 skipped (CRDs).
+- Step c, Envoy on :8443 while :8080 still hit the api NodePort: `/readyz` 200 on both; k6 `rollout.ts` 100 req/s × 30 s via Envoy **0 / 3002 failed**, p99 5.0 ms (`…08-25-13-886Z-rollout-p10-2-envoy-temp.json`).
+- Step d, cutover (`deploy.sh` → api ClusterIP, then `apply -k deploy/k8s/gateway` → 30080), measured two ways at once:
+  - new connection every ~0.2 s (`curl /readyz`): 200 until 10:32:07 local, 6 × `000` (refused, not timeouts), 200 from 10:32:09 → **gap ≈ 2 s for new clients**;
+  - k6 keep-alive 100 req/s × 3 m: **0 / 18001 failed**, p99 5.7 ms, max 93 ms (`…08-34-41-984Z-rollout-p10-2-cutover.json`).
+  - Interpretation (hypothesis, check with Envoy metrics in P10.4): k6's connections were opened before the cutover; their conntrack DNAT entries outlived the NodePort rules, so k6 kept talking to the api pods directly, bypassing Envoy. **A keep-alive load test hides a cutover gap that new clients see.**
+  - :8443 → `000` after the cutover (port moved).
+- Step e, `api-ingress` without `172.18.0.0/16`: `/readyz` on :8080 → 200 (only Envoy may reach the api now, so the path is proven); busybox in `default` → api :3000 BLOCKED; k6 fresh connections via Envoy **0 / 3002 failed**, p99 8.7 ms, max 29 ms (`…08-40-43-775Z-rollout-p10-2-via-envoy.json`; single run, p99 noise not analysed).
+- **Not reported:** `up{cluster="kind-movies"}` after step e; `get svc movies-api` (ClusterIP) output.
+- **Open:** `poddisruptionbudget.policy/movies-api configured` on every `deploy.sh` although the PDB is unchanged — cause unknown; check with `kubectl diff -k deploy/k8s/app`.
+
+## P10.3 TLS (plan approved 2026-12-07; applied and run by the owner 2026-12-07)
+
+Files (commits `2588033` a–b, `50e0307` c, `8213cad` d-fix): `deploy/k8s/platform/install.sh` + cert-manager v1.21.3 (`cert-manager.yaml`, sha256 `c04a5129…5c74`, same server-side apply, waits for `cert-manager`, `-cainjector`, `-webhook`); `deploy/k8s/gateway/pki.yaml` — Issuer `selfsigned` → Certificate `movies-ca` (isCA, ECDSA P-256, 10 y) → Issuer `movies-ca` → Certificate `movies-tls` (SAN `localhost`, `127.0.0.1`; 90 d; `rotationPolicy: Always`), all in `gateway`; Gateway listener `https` 443 `Terminate` (`movies-tls`, routes from `movies`); EnvoyProxy patch 443 → NodePort 30443 (host :8443); listener `http` `allowedRoutes: Same` with the platform route `gateway/http-to-https` (`RequestRedirect` https, port 8443, 301); app HTTPRoute on `https` only; `npm run k6:rollout` / `k6:hpa` → `https://127.0.0.1:8443` + `--insecure-skip-tls-verify`.
+
+| Decision | Why | Cost / failure mode |
+| --- | --- | --- |
+| Local CA (selfsigned → CA → leaf), not a self-signed leaf | Client trusts the CA once; the leaf rotates without client changes | CA key in a plain Secret (`LAB:`); anyone with `get secrets` in `gateway` can mint certs |
+| Explicit Certificate, not cert-manager's gateway-shim | Shim derives SANs from listener hostnames; ours has none (127.0.0.1) | SANs maintained by hand in `pki.yaml` |
+| Namespaced Issuers in `gateway` | CA usable only there; listener Secrets must be in the Gateway's namespace anyway | — |
+| Redirect port 8443 (host port), 301 | Location must point where the client connects; standard channel = 301/302 | 301 may turn POST into GET without body; no HSTS (local CA) |
+| App route on both listeners first, then redirect | HTTPS verified while :8080 still served (no gap) | Short 404 window on :8080 at the switch (not measured) |
+| Complete ports in the Service patch (name, protocol, targetPort, nodePort) | Finding 2 below | Port name `https-443` assumed to match EG's; a mismatch is overridden by the patch |
+
+Verification (owner, 2026-12-07; k6 `rollout.ts` 100 req/s × 3 m via `https://127.0.0.1:8443`; p99/max over all phases):
+
+| Run | Result | File |
+| --- | --- | --- |
+| b: HTTPS, app route on both listeners | **0 / 18001 failed**, p99 5.6 ms, max 110 ms | `…09-08-48-640Z-rollout-p10-3-https.json` |
+| c: after redirect + route on `https` only | **0 / 18001 failed**, p99 5.1 ms, max 35 ms | `…09-18-58-385Z-rollout-p10-3-redirect.json` |
+| d1: `kubectl -n gateway delete secret movies-tls` under load | **8 × 5xx / 18001**, all within 70 ms (09:22:14.25–14.32Z), 0 connection errors | `…09-25-08-448Z-rollout-p10-3-rotation.json` |
+| d2: in-place renewal (status condition `Issuing=True`, what `cmctl renew` does) | **0 / 18001 failed**, p99 7.5 ms, max 61 ms | `…09-40-00-456Z-rollout-p10-3-renew.json` |
+
+Also reported OK by the owner (outputs not recorded): both Certificates Ready, listeners Programmed; `openssl s_client` issuer/SAN; `curl --cacert` 200, without it exit 60; `curl -si http://127.0.0.1:8080/...` 301 with `Location: https://127.0.0.1:8443/...`; after d2 a new serial and no Envoy pod restart; after the d-fix the Service shows both ports and no `Required value` in the controller log.
+
+Findings:
+1. **Deleting the certificate Secret ≠ rotating it.** Controller log: 09:22:14.233 `failed to process TLS SecretRef ... Secret "movies-tls" not found` → listener `https` translated without a certificate; requests on existing keep-alive TLS connections got 5xx from Envoy (status code not captured — the access-log grep returned nothing); 09:22:14.303 the reissued Secret (`movies-tls-2`) was processed → recovered. The window was ~70 ms only because cert-manager reissued immediately; with cert-manager down, HTTPS would stay broken until a Secret exists. A real renewal overwrites the Secret in place (d2: 0 failed). Api pods were not involved (0 restarts, age 124 m).
+2. **Service patch entries must be complete ports.** In the same window EG built the proxy Service from the `http` listener only; the bare `{port: 443, nodePort: 30443}` entry was added as an unnamed port → `spec.ports[1].name: Required value`, Service update rejected (old Service kept → no extra impact). On a fresh install with the certificate not yet issued the proxy Service could not be created at all (:8080 down too — inferred, not reproduced). Fixed in `8213cad`.
+3. A keep-alive load test only sees in-flight effects; new TLS handshakes during d1/d2 were not measured separately (no `curl` loop this time).
+
+- **Not verified:** the Envoy status code of the d1 5xx; Envoy reloads the certificate via SDS (inferred from no restart + new serial); the 404 window on :8080 during step c; fresh-install behavior of finding 2.
+
+## P10.4 Envoy metrics (plan approved 2026-12-07; done 2026-12-07, run by the owner)
+
+Files (`cecbdb6`): `deploy/k8s/monitoring/rbac.yaml` (Role + RoleBinding: pods get/list/watch in `envoy-gateway-system`), `deploy/k8s/monitoring/prometheus.yml` job `envoy` (discovery by `owning-gateway-{namespace,name}=gateway/movies` + port `metrics`, path `/stats/prometheus`; keep-list of edge metrics; Envoy's own clusters `xds_cluster`/`prometheus_stats`/`gateway/movies` and connection managers `admin`/`eg-*` dropped).
+
+Facts from the proxy pod (owner, 2026-12-07; Envoy 1.39.6 distroless, EG v1.9.4): port 19001 `metrics` is a static listener that proxies only `GET /stats/prometheus` to the admin port 127.0.0.1:19000; annotations `prometheus.io/*` present (not used); `use_all_default_tags: true`; **`enableDeferredCreationStats: true`** — stats created on first use, so a missing Envoy series ≠ 0 and the first increment can be invisible to `rate()`. Raw output 2298 series / 513 names. Connection-manager prefixes `http-10080`, `https-10443` (+ `admin`, `eg-ready-http`, `eg-stats-http`); app cluster `httproute/movies/movies-api/rule/0` (one cluster per HTTPRoute rule). `envoy_server_days_until_first_cert_expiring` = 89, `envoy_listener_ssl_handshake{envoy_listener_address="0.0.0.0_10443"}` 111, `..._ssl_connection_error` 1 (probably the P10.3 `curl` without `--cacert` — unverified).
+
+Verification:
+- b (owner): agent re-rolled with the new ConfigMap; `up{job="envoy"}` 1, prefixes after filtering only `http-10080`/`https-10443` (reported OK; series count after filtering not recorded).
+- c, Q1 "does all external traffic pass Envoy" (owner, `npm run k6:rollout -- -e RUN_LABEL=p10-4-q1`, 100 req/s via HTTPS): in one Graph evaluation A = Envoy downstream rq on `https-10443`, B = Envoy upstream rq to the app cluster, C = app `http_requests_total` without probes — **all three ≈ 100/s** mid-run; per pod 50.5 / 49.9 (least_request). Downstream rq/cx over 1 m = `+Inf` (no new client connections: keep-alive). A first, separately-timed read gave B = 84.7 — explained by query timing (window over the ramp), not reproduced in the joint query. k6 **0 / 18001 failed**, p99 6.6 ms (`…14-38-15-860Z-rollout-p10-4-q1.json`). **Not recorded:** `envoy_cluster_upstream_cx_active` range (a single read showed 1 with two pods receiving traffic — unexplained).
+- d, Q2 "which 5xx are Envoy's own" (owner): k6 under load + one `curl` 404 (nonexistent movie id) + `kubectl -n gateway delete secret movies-tls` at 14:52:07.115Z. k6 **10 × 5xx / 18000** at 65.59–65.68 s (≈ 14:52:07.3Z, ~90 ms window; `…14-54-01-738Z-rollout-p10-4-q2.json`). `increase(...[5m])` after the run: downstream (`https-10443`) 2xx ≈ 18938, 4xx ≈ 2.0, **5xx ≈ 10.5**; upstream (app cluster) 2xx ≈ 18772, 4xx ≈ 1.3, **no 5xx series at all** (deferred stats: the series would exist after the first upstream 5xx) → **all 10 were Envoy's own replies, the api returned none.** Downstream 4xx 2 vs upstream 1.3: extrapolation noise or one Envoy-local 4xx — not resolved.
+- d, code of the local reply — re-run with the access log streamed to a file (`kubectl logs -f ... | grep -v '"response_code":200,'`), Secret deleted again: k6 **7 × 5xx / 18000** at 47.53–47.59 s (`…15-05-15-299Z-rollout-p10-4-q2-log.json`); log: **7 × `503`, `response_flags` `NC`, `response_code_details` `cluster_not_found`, `upstream_host` null** — exactly the k6 count. Closes the P10.3 open item "status code of the d1 5xx".
+  - Interpretation (hypothesis, not checked in EG source): with the Secret missing, EG translates the `https` listener as invalid and stops emitting the cluster that only its route used; Envoy applies the CDS removal while the old route config (or in-flight streams on existing HTTP/2 connections) still points at it → 503 NC until the reissued Secret restores both. Not a make-before-break update.
+
+- e, Q3 "TLS as the edge sees it" + dashboard + alert (`469f4f2`; owner): Grafana row "Edge — Envoy (P10)" in `movies-api.json` (requests by class to clients vs from the api, Envoy-local 5xx, p99 client side vs Envoy → api, connections + TLS handshakes/errors, days until first cert expiry); alert `EnvoyCertExpiringSoon` (`observability/prometheus/rules/envoy.rules.yml`, runbook in `docs/progress/observability.md`). k6 under in-place renewal + one `curl` without `--cacert` + one with it: **0 / 18001 failed**, p99 8.5 ms, max 57 ms (`…19-50-03-392Z-rollout-p10-4-q3.json`). Reported OK by the owner without values: rule loaded and inactive, panels show data, TLS errors +1 for the untrusted `curl`, days value around the renewal.
+  - Assistant: `promtool check rules` + `promtool test rules` (envoy: 4 cases; all 5 rule test files pass); dashboard JSON parses, diff is insert-only.
+  - Threshold 20, not 30 (plan corrected): cert-manager renews `movies-tls` at 30 d left, so 30 is the normal low point; < 20 = renewal failing ~10 days. Measured at Envoy, not cert-manager: a renewed Secret that Envoy never loads still fires. Gaps: no target-down/`absent()` alert for job `envoy` (`LAB:`); that the metric also covers Envoy's xDS client certificate is assumed.
+  - promtool: a gauge sampled less often than the 5 m lookback is stale between samples (alert resets) → rule tests use 1 m intervals.
+
+Findings (P10.4):
+1. **`kubectl logs` loses the access log under load.** The earliest line available at ~15:00 was `start_time` 14:53:17.725Z — the drill at 14:52:07 was already rotated away (kubelet rotates container logs by size; `kubectl logs` reads only the current file). ~100 req/s of JSON access log (~800 B/line, estimate) fills the default 10 MiB in ~2 min (default not checked). This is also why the P10.3 grep found nothing. Evidence must be streamed (`logs -f`) during a drill or shipped to a log store (the collector → Elasticsearch path of P6 does not cover cluster pods yet).
+2. **k6 → Envoy is HTTP/2** (ALPN over TLS; access log `protocol: HTTP/2`); P10.2 runs over plain HTTP were HTTP/1.1. Connection counts and the "keep-alive hides a cutover" result of P10.2 are therefore not comparable with HTTPS runs.
+3. Access-log fields confirm earlier assumptions: `requested_server_name` null (no SNI for 127.0.0.1, certificate still served); `downstream_remote_address` / `x-forwarded-for` = kind node IP `172.18.0.3` (client IP lost, `externalTrafficPolicy: Cluster`); `upstream_host` = pod IP:3000 (EDS, not the ClusterIP).

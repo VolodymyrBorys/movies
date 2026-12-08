@@ -1,0 +1,167 @@
+# P10.1 — NetworkPolicies of the `movies` namespace: default deny + explicit allows.
+# In the shared component, so the migration Job already runs under them (deploy.sh step 2).
+# Enforced by kind's default CNI (kindnet + kube-network-policies, kind >= v0.24).
+#
+# NetworkPolicy matches pod labels and IPs, never DNS names:
+# - ExternalName Services (postgres, redis, rabbitmq, qdrant → host.docker.internal) are DNS
+#   CNAMEs only, so egress to the host is an `ipBlock` of the address the name resolves to.
+#   192.168.65.254 = host.docker.internal from a pod (owner, 2026-12-07; IPv4 only, no AAAA).
+#   LAB: simplified — that address is a Docker Desktop implementation detail, not a contract.
+#   If it changes, every dependency times out (readiness 503 on PG, ETIMEDOUT in the logs).
+#   Production would select in-cluster dependencies by label, or use an egress gateway /
+#   FQDN policies (Cilium, Calico), which kindnet does not have.
+# - Policies are additive (a union of allows); the only deny is "selected by any policy and
+#   not allowed by any". Traffic from the pod's own node (kubelet probes) is always allowed.
+# Rollback: `kubectl -n movies delete networkpolicy --all` (state of P10.0).
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: default-deny
+spec:
+  podSelector: {}
+  policyTypes: [Ingress, Egress]
+---
+# Without it the default deny breaks name resolution first, and with it everything else.
+# Matches the CoreDNS pods, not the Service IP 10.96.0.10: policies see the destination after
+# kube-proxy's DNAT (hypothesis for kube-network-policies, proven by the first deploy).
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: allow-dns
+spec:
+  podSelector: {}
+  policyTypes: [Egress]
+  egress:
+    - to:
+        - namespaceSelector:
+            matchLabels:
+              kubernetes.io/metadata.name: kube-system
+          podSelector:
+            matchLabels:
+              k8s-app: kube-dns
+      ports:
+        - protocol: UDP
+          port: 53
+        - protocol: TCP
+          port: 53
+---
+# Least privilege per process (src/server.ts, src/worker.ts): the API never talks to the
+# broker; the worker never uses Redis (cache invalidation runs in the API process).
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: api-egress
+spec:
+  podSelector:
+    matchLabels:
+      app.kubernetes.io/name: movies
+      app.kubernetes.io/component: api
+  policyTypes: [Egress]
+  egress:
+    - to:
+        - ipBlock:
+            cidr: 192.168.65.254/32
+      ports:
+        - { protocol: TCP, port: 5432 } # PostgreSQL
+        - { protocol: TCP, port: 6379 } # Redis
+        - { protocol: TCP, port: 6333 } # Qdrant
+        - { protocol: TCP, port: 11434 } # Ollama
+---
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: worker-egress
+spec:
+  podSelector:
+    matchLabels:
+      app.kubernetes.io/name: movies
+      app.kubernetes.io/component: worker
+  policyTypes: [Egress]
+  egress:
+    - to:
+        - ipBlock:
+            cidr: 192.168.65.254/32
+      ports:
+        - { protocol: TCP, port: 5432 } # PostgreSQL (outbox, review jobs, documents)
+        - { protocol: TCP, port: 5672 } # RabbitMQ
+        - { protocol: TCP, port: 6333 } # Qdrant (ingestion)
+        - { protocol: TCP, port: 11434 } # Ollama (embeddings)
+---
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: migrate-egress
+spec:
+  podSelector:
+    matchLabels:
+      app.kubernetes.io/name: movies
+      app.kubernetes.io/component: migrate
+  policyTypes: [Egress]
+  egress:
+    - to:
+        - ipBlock:
+            cidr: 192.168.65.254/32
+      ports:
+        - { protocol: TCP, port: 5432 }
+---
+# Two sources, either one is enough (separate `from` entries = OR):
+# - the in-cluster Prometheus agent (scrape);
+# - P10.2: the Envoy proxy pods of Gateway gateway/movies (they run in envoy-gateway-system and
+#   connect to the pod IPs directly, EDS). Only that Gateway's proxies, not every Envoy the
+#   controller may create later.
+# P10.1 also allowed the kind nodes (172.18.0.0/16): the API was a NodePort and kube-proxy
+# SNATs NodePort traffic to the receiving node's IP. Removed after the P10.2 cutover (API
+# Service = ClusterIP): Envoy is now the only external way in. Kubelet probes still pass
+# (traffic from the pod's own node is always allowed).
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: api-ingress
+spec:
+  podSelector:
+    matchLabels:
+      app.kubernetes.io/name: movies
+      app.kubernetes.io/component: api
+  policyTypes: [Ingress]
+  ingress:
+    - from:
+        - namespaceSelector:
+            matchLabels:
+              kubernetes.io/metadata.name: monitoring
+          podSelector:
+            matchLabels:
+              app.kubernetes.io/name: prometheus-agent
+        - namespaceSelector:
+            matchLabels:
+              kubernetes.io/metadata.name: envoy-gateway-system
+          podSelector:
+            matchLabels:
+              app.kubernetes.io/name: envoy
+              app.kubernetes.io/component: proxy
+              gateway.envoyproxy.io/owning-gateway-name: movies
+              gateway.envoyproxy.io/owning-gateway-namespace: gateway
+      ports:
+        - protocol: TCP
+          port: 3000
+---
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: worker-ingress
+spec:
+  podSelector:
+    matchLabels:
+      app.kubernetes.io/name: movies
+      app.kubernetes.io/component: worker
+  policyTypes: [Ingress]
+  ingress:
+    - from:
+        - namespaceSelector:
+            matchLabels:
+              kubernetes.io/metadata.name: monitoring
+          podSelector:
+            matchLabels:
+              app.kubernetes.io/name: prometheus-agent
+      ports:
+        - protocol: TCP
+          port: 3002

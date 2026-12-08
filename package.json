@@ -18,7 +18,7 @@
     "migrate:create": "node-pg-migrate create --migrations-dir migrations --migration-file-language sql",
     "obs:up": "docker compose -f observability/compose.yml --env-file observability/.env up -d",
     "obs:down": "docker compose -f observability/compose.yml --env-file observability/.env down",
-    "k8s:validate": "kubectl kustomize deploy/k8s/migrate | kubeconform -strict -summary - && kubectl kustomize deploy/k8s/app | kubeconform -strict -summary - && kubectl kustomize deploy/k8s/monitoring | kubeconform -strict -summary - && kubectl kustomize deploy/k8s/metrics-server | kubeconform -strict -summary -",
+    "k8s:validate": "kubectl kustomize deploy/k8s/migrate | kubeconform -strict -summary - && kubectl kustomize deploy/k8s/app | kubeconform -strict -summary - && kubectl kustomize deploy/k8s/monitoring | kubeconform -strict -summary - && kubectl kustomize deploy/k8s/metrics-server | kubeconform -strict -summary - && kubectl kustomize deploy/k8s/gateway | kubeconform -strict -summary -ignore-missing-schemas -",
     "k6:typecheck": "tsc -p load/k6",
     "k6:smoke": "k6 run load/k6/smoke.ts",
     "k6:cached": "k6 run load/k6/read-cached.ts",
@@ -26,8 +26,8 @@
     "k6:ratelimit": "k6 run load/k6/rate-limit.ts",
     "k6:rag": "k6 run load/k6/rag-answer.ts",
     "k6:contention": "k6 run load/k6/search-contention.ts",
-    "k6:rollout": "k6 run -e BASE_URL=http://127.0.0.1:8080 load/k6/rollout.ts",
-    "k6:hpa": "k6 run -e BASE_URL=http://127.0.0.1:8080 load/k6/hpa-stairs.ts"
+    "k6:rollout": "k6 run --insecure-skip-tls-verify -e BASE_URL=https://127.0.0.1:8443 load/k6/rollout.ts",
+    "k6:hpa": "k6 run --insecure-skip-tls-verify -e BASE_URL=https://127.0.0.1:8443 load/k6/hpa-stairs.ts"
   },
   "keywords": [],
   "author": "",

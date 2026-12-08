@@ -1,0 +1,33 @@
+# P10.2 — Gateway API entry point (Envoy Gateway). Requires the controller and the CRDs from
+# `deploy/k8s/platform/install.sh` (Envoy Gateway + cert-manager). Applied separately from the
+# app (like monitoring/). pki.yaml goes through cert-manager's webhook: right after install it may
+# reject with an x509 / "failed calling webhook" error → re-apply after a few seconds.
+#
+#   kubectl --context kind-movies apply --dry-run=server -k deploy/k8s/gateway   # CRD schema + CEL
+#   kubectl --context kind-movies apply -k deploy/k8s/gateway
+#
+# Role split (Gateway API): the platform owns the entry point — namespace `gateway` holds the
+# Gateway and its EnvoyProxy parameters; the application owns its route — the HTTPRoute lives in
+# `movies` next to the Service it targets (same namespace → no ReferenceGrant needed). The
+# Gateway admits routes from `movies` only.
+#
+# The Envoy proxy pods themselves run in envoy-gateway-system (controller-namespace mode, the
+# default), labelled app.kubernetes.io/name=envoy + gateway.envoyproxy.io/owning-gateway-*.
+#
+# No top-level `namespace:` — objects live in two namespaces; each sets its own.
+apiVersion: kustomize.config.k8s.io/v1beta1
+kind: Kustomization
+
+resources:
+  - namespace.yaml
+  - gateway-class.yaml
+  - envoy-proxy.yaml
+  - pki.yaml # P10.3: cert-manager Issuers/Certificates (needs cert-manager from install.sh)
+  - gateway.yaml
+  - http-route.yaml
+  - http-redirect.yaml # P10.3 step c: http listener → 301 https
+
+labels:
+  - pairs:
+      app.kubernetes.io/part-of: movies
+    includeSelectors: false
