@@ -10,12 +10,9 @@ terraform {
   required_version = ">= 1.10"
 
   required_providers {
+    # Configured here, inherited by modules (http is used only inside modules/platform).
     kubernetes = {
       source  = "hashicorp/kubernetes"
-      version = "~> 3.6"
-    }
-    http = {
-      source  = "hashicorp/http"
       version = "~> 3.6"
     }
   }
