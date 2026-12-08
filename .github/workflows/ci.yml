@@ -3,11 +3,8 @@
 # - Actions are pinned by commit SHA (a tag is mutable); the comment is the tag the SHA was
 #   resolved from (git ls-remote, 2026-12-08). Container images are pinned by digest.
 # - Token is read-only (permissions: contents: read); no secrets are used by any job.
-# - Tofu `plan` for infra/envs/aws-emulated runs against a throwaway Moto service container with
-#   a LOCAL backend (override file written in the job): MinIO on the owner's 127.0.0.1 is not
-#   reachable from a runner, and an empty CI state proves the code plans, not the S3 backend
-#   (locking was proven in the P11.1 drill).
-#   LAB: simplified — a green plan against Moto is not proof it works on AWS.
+# - Tofu here is fmt + validate only; plan → approval → apply of infra/envs/aws-emulated
+#   against a throwaway Moto lives in infra.yml (P11.6).
 
 name: ci
 
@@ -128,39 +125,3 @@ jobs:
             tofu -chdir="$root" validate
             echo "::endgroup::"
           done
-
-  tofu-plan-aws-emulated:
-    name: tofu plan (aws-emulated → Moto)
-    runs-on: ubuntu-24.04
-    timeout-minutes: 10
-    needs: tofu
-    services:
-      moto:
-        image: motoserver/moto:5.2.7@sha256:9d6a02f85c40484818cece7a5f54cb27ca4a5eabcfe395c8da1462dcd4997219
-        ports:
-          - 5050:5000 # matches var.moto_endpoint default (http://127.0.0.1:5050)
-    env:
-      ROOT: infra/envs/aws-emulated
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          persist-credentials: false
-      - uses: opentofu/setup-opentofu@a1320f892987e89d278cc92dc5adc984fb93aca4 # v2.0.2
-        with:
-          tofu_version: 1.13.11
-          tofu_wrapper: false
-      - name: wait for Moto
-        run: |
-          for i in $(seq 1 30); do
-            curl -fsS -o /dev/null http://127.0.0.1:5050/moto-api/ && exit 0
-            sleep 1
-          done
-          echo "Moto not ready after 30 s" >&2; exit 1
-      # An *_override.tf backend block replaces the S3 backend for this run only (never
-      # committed). State is local to the runner and discarded with it.
-      - name: local backend override
-        run: printf 'terraform {\n  backend "local" {}\n}\n' > "$ROOT/ci_backend_override.tf"
-      - run: tofu -chdir="$ROOT" init -input=false -lockfile=readonly
-      # Against an empty Moto the expected result is "5 to add". The plan file is not
-      # uploaded here (P11.6 adds the artifact + approval).
-      - run: tofu -chdir="$ROOT" plan -input=false -no-color -out=ci.tfplan
