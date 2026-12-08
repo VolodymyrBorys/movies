@@ -8,7 +8,11 @@ _Read at session start. Active phase only; when it is finished, move this sectio
 
 - **P11.1 in progress (owner, 2026-12-08):** `infra/bootstrap/` (local state; aws provider 6.75.0 → MinIO): bucket `movies-tofu-state` + versioning created, re-`plan` = no changes (MinIO returns every bucket attribute the provider reads — no phantom drift). `infra/envs/kind/` on the S3 backend (`use_lockfile`), `terraform_data.drill` = v1 applied. **Lock drill passed:** while `apply` waited at its prompt, a second `plan -lock-timeout=0s` failed with `Error acquiring the state lock` — `PutObject` of the `.tflock` → **412 PreconditionFailed** (MinIO honours `If-None-Match`; SeaweedFS fallback not needed); Lock Info showed operation/host/time; after `no` the lock was released and `plan` passed. The `.tflock` version history records every lock as a PUT + DEL marker pair (apply held it 09:38:37 → 09:39:07); the rejected 412 attempt left no version. **Restore drill passed:** state v2 applied → `mc rm` (delete marker; `mc` = Chainguard `minio-client` pinned by digest, run in the compose network) → `mc cp --version-id <last PUT>` onto the same key → `plan` = no changes, same resource id. Not shown: the `plan` while the state was deleted (expected `1 to add` — applying it would have created a duplicate). `LAB:` no lifecycle rule for noncurrent versions.
 
-**Next task:** P11.2 — platform on kind under Tofu via `import` (D1 = a).
+- **P11.2 import done (owner, 2026-12-08):** option A (`kubernetes_manifest` + `for_each` import, field manager `movies-platform-install`, certgen Job outside Tofu). First plan had two phantom diffs in Deployment `envoy-gateway` (`1024Mi` vs server `1Gi`, `imagePullSecrets: []` vs absent) → normalized with a precondition. Apply: 87 imported, 87 changed (manifest written to state), drill destroyed; Deployment generations unchanged; re-plan = no changes. Details: `docs/progress/cloud.md` §4.
+
+- **P11.2 drift drill done (owner, 2026-12-08):** `kubectl scale --replicas=2` → `kubectl Update scale` owns `.spec.replicas` → `plan` showed only `2 -> 1` → `apply` failed with an SSA field manager conflict (predicted). Owner chose manual revert (option a) over a temporary `force_conflicts = true` (applies to all 58 objects, risk of overriding HPA/cainjector) → `plan` = no changes; `kubectl` stays co-owner of `replicas`. `install.sh` header: fresh-cluster bootstrap only.
+
+**Next task:** P11.3 — modules (`infra/modules/platform`, `moved {}`, no-change plan).
 
 ## Revised scope — "IaC + CD without a cloud" (owner, 2026-12-08)
 
