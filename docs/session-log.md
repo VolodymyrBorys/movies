@@ -3,33 +3,31 @@
 Last session only; rewritten on each save. Previous checkpoints: `docs/sessions/archive/` (history, not read at session start).
 "owner" = verified by the repository owner outside the assistant sandbox. Plan: `docs/learning-roadmap.md`, active phase: `docs/learning/current-phase.md`; per-topic details: `docs/progress/`.
 
-## 2026-12-07 (session 22, final save) · P10.3 TLS and P10.4 Envoy metrics done; P10.5 canary plan proposed
+## 2026-12-08 (session 23) · P10.5 canary and P10.6 edge done; P10 closed; P11 current (no plan yet)
 
-Branch `p10-gateway`, **not pushed** (owner confirmed mid-session). Commits after `baf0f4b`: P10.3 `2588033`, `50e0307`, `8213cad`, `5739b8d`, `861690a`; mid-session save `d14d8e2` (archived); P10.4 `cecbdb6`, `dd4b50c`, `cba0f98`, `469f4f2`, `cfdc715`, `0896f2f`; P10.5 plan `9daf26b`; + this save.
+Branch `p10-gateway`, pushed (0 ahead of `origin/p10-gateway` at `f9bea7e`); PR to `master` created by the owner. Commits after `fc7b262`: P10.5 `a6e9cd1`, `8f6dbf7`, `4cd862e`, `ace60b0`, `ecdbe98`, `c9a6841`; P10.6 `6bc2949`, `90ecb58`, `299b3dd`, `05778af`, `0d3f6ff`, `e35122b`, `474e2ca`, `470874a`, `881c022`, `a515cf3`; closure `f9bea7e`; + this save.
 
 ### Completed
-- P10.3 TLS: cert-manager v1.21.3 in `install.sh`, local CA PKI (`deploy/k8s/gateway/pki.yaml`), `https` listener on host :8443, `http` = 301 redirect only, k6 scripts on HTTPS; EnvoyProxy Service patch with complete ports (fix after a drill).
-- P10.4 Envoy metrics: agent job `envoy` + Role in `envoy-gateway-system`; Q1 all traffic via Envoy, Q2 Envoy-local 5xx identified, Q3 TLS; Grafana row "Edge — Envoy (P10)"; alert `EnvoyCertExpiringSoon` + promtool tests + runbook.
-- P10.5: plan proposed in `current-phase.md` (decisions 1–5), not approved; no files.
-- Docs: `docs/progress/kubernetes.md` → P10.3, P10.4; `observability.md` runbook; roadmap, `implementation-status.md`, `CLAUDE.md` "Current state" (owner-approved, P10.3 and P10.4).
+- P10.5 canary: `deploy/k8s/canary/` (`component: api-canary`), NetworkPolicies + agent relabel (`track`), header rule `x-canary`, weighted rule (resting weight 0). Bad-canary step d deferred, then closed by P10.6 c.
+- P10.6 edge: HTTPRoute rules `default` / `canary-header` / `reads` / `slow` with `timeouts.request` (10 s / 160 s); `deploy/k8s/gateway/backend-traffic-policy.yaml` (retries on `reads` only, local rate limit 1000 req/s on `reads` + `default`); one-command drills `deploy/k8s/gateway/drills/p10-6-*.sh`.
+- P10 closed with open items (owner): Phase 10 moved to `phases.md`; P11 in `current-phase.md` (plan not proposed); roadmap, `implementation-status.md`, `CLAUDE.md` "Current state" updated (owner-approved).
 
-### Decisions (why: `docs/progress/kubernetes.md` → P10.3 / P10.4)
-- Owner: P10.3 decisions 1–6; P10.4 decisions 1–5; Q2 closed by metrics (+ the code from a second drill).
-- Assistant: complete ports in the Service patch; step d of P10.3 redone as in-place renewal (Secret delete = failure-mode finding); keep-list built from the owner's raw dump (drop `admin`/`eg-*`, `gateway/movies`); alert threshold 20 d, not 30 (cert-manager renews at 30 d left); runbook anchor in `observability.md`.
+### Decisions (why: `docs/progress/kubernetes.md` → P10.5 / P10.6)
+- Owner: P10.5 decisions 1–5; P10.5 d deferred (multi-terminal flow) → every later drill is one script; P10.6 decisions 1–6; retry codes 500/502/503 (app maps PG failures to 500); rate limit option A (1000 req/s resting, k6:hpa peaks at 800); DB write approved for the retry-PATCH drill (`psql nebula`).
+- Assistant: header rule appended (stable keeps Envoy `rule/0`); `canary-header` mirrors the path/method matches (Gateway API precedence: path > method > headers); route weights patched with `kubectl patch` during drills, file = resting state; lab retry policy on `default` created and deleted by the drill only.
 
 ### Verification
-- Assistant: `bash -n install.sh`; `kubectl kustomize` (gateway, monitoring); `promtool check config --syntax-only` (agent config); `promtool check rules` + `promtool test rules` (all 5 test files pass); dashboard JSON parses, insert-only diff; k6 summaries read from JSON. `kubeconform` not run (permission denied).
-- Owner, k6 `rollout.ts` 100 req/s × 3 m via HTTPS: P10.3 HTTPS 0/18001, redirect 0/18001, Secret delete 8 × 5xx, renewal 0/18001; P10.4 Q1 0/18001 (A≈B≈C≈100/s, pods 50.5/49.9), Q2 10 × 5xx (downstream 5xx ≈ 10, no upstream 5xx series), Q2 re-run 7 × 5xx = 7 × `503 NC cluster_not_found` in the streamed access log, Q3 renewal 0/18001. Controller log of the Secret delete; raw Envoy dump 2298 series / 513 names; `start_time` of the oldest log line (rotation).
-- Owner reported "все ок" without outputs: P10.3 openssl/curl/301/serial; P10.4 series count after filtering, rule loaded/inactive, panels with data, TLS error +1, days around renewal.
-- **Not verified:** that `envoy_server_days_until_first_cert_expiring` covers the xDS client cert; SDS reload mechanism (inferred); kubelet log-rotation default (10 MiB, assumed); `cx_active` = 1 with two pods; downstream 4xx 2 vs upstream 1.3; 404 window on :8080 at P10.3 step c; fresh-install behavior of the old patch.
+- Assistant: `kubectl kustomize` (app, migrate, monitoring, canary, gateway); `promtool check config --syntax-only` (agent config); `bash -n` with macOS `/bin/bash` 3.2 on all drill scripts. `shellcheck` not installed; `kubeconform` not run.
+- Owner (kind, k6 via HTTPS): P10.5 a/b/c applies 0 failed (18001 / 18001 / 18000); P10.6 a: agent via Envoy 504 at 15.05 s (Envoy 15 s default); b: agent 200 after 39.4 s, 1 × 5xx at the route apply; c: split 10.05 %, canary error rate 55 %, client 5xx 315 → 2 with 524 retries, rollback < 0.1 s; d: one retried PATCH → version +3, outbox +3, client 504; e: api capped at 300/s, 429 `RL` 96/s. Numbers + k6 summaries: `current-phase` history in `phases.md` → Phase 10, `kubernetes.md` → P10.5/P10.6.
+- **Not verified:** code of the 5xx at the cluster-adding route apply; cause of the agent 503 under k6; why Envoy `upstream_rq_5xx` excludes retried attempts (observed only); `x-canary` rate-limit bypass (from config, not load-tested); why `http-to-https` reports `configured` on every apply.
 
 ### Known issues
-- No target-down / `absent()` alert for job `envoy` (`LAB:`).
-- `kubectl logs` loses Envoy access-log lines under load (rotation): stream with `logs -f` during drills; cluster logs are not shipped to Elasticsearch.
-- Carried over: PDB `configured` on every `deploy.sh`; server dry-run of `deploy/k8s/gateway` fails on a fresh cluster; `192.168.65.254` in policies (`LAB:`); duplicate `"component"` key in worker logs; P10.2 keep-alive cutover hypothesis unproven (HTTPS k6 is HTTP/2 — not comparable); `up{cluster="kind-movies"}` after P10.2 not reported; collector config `c806dce` not validated; P5–P9 open items (`phases.md`).
-- Sandbox: no docker, no `~/.kube`, no local ports, kubeconform schema download fails; `.env*` unreadable.
+- P10 open items (`phases.md` → Phase 10 "Open at closure"): no app-level write idempotency (`Idempotency-Key`); `x-canary` client-settable; retry budget untuned; no `absent()` alert for job `envoy`; cluster logs not shipped, `kubectl logs` loses access-log lines under load; Envoy `x-request-id` ≠ app `requestId`; two 429 contracts (Envoy `text/plain` vs app JSON + `Retry-After`); stale route parent `http`.
+- Carried over: collector config `c806dce` not validated; `192.168.65.254` in policies (`LAB:`); PDB `configured` on every `deploy.sh`; P5–P9 open items (`phases.md`).
+- Cluster resting state: canary Deployment running (weight 0, header route only); retry + rate-limit policies applied.
+- Sandbox: no docker, no `~/.kube`, no local ports; `.env*` unreadable.
 
 ### Next steps
-1. Owner: push `p10-gateway`; PR `p9-k8s` → `master` if not created.
-2. Owner: approve / change the P10.5 canary plan (`current-phase.md`, decisions 1–5; main trade-offs: separate `component: api-canary`, bad canary via `PG_STATEMENT_TIMEOUT_MS=1`).
-3. Assistant (after approval): P10.5 step a — NetworkPolicies select `component In (api, api-canary)`, agent relabel adds `track`; owner verifies stable unchanged.
+1. Owner: answer the P11 prerequisites — AWS account + region, budget ceiling, start without EKS (Terraform remote state, budget alarm, ECR, CI with OIDC) or with EKS.
+2. Assistant (after 1): propose the P11 plan in `current-phase.md` (facts to check incl. current prices, decisions with cost, steps); nothing written to infra before approval; every `terraform apply` / cloud action is run by the owner.
+3. Optional before P11: P10 open item "write idempotency" (app change, own plan).
