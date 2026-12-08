@@ -19,9 +19,20 @@ spec:
       namespace: gateway
       sectionName: https
   rules:
+    # P10.5 c — canary weights (relative, not percent: share = weight / sum). Rollout steps
+    # 100/0 → 90/10 → 50/50 → 100/0, one apply each; rollback = canary weight 0 (keep the
+    # backendRef until the canary is gone: removing the Service first would leave a backendRef
+    # that does not resolve). Per request, not per client: one client alternates between
+    # versions (no session affinity).
     - backendRefs:
         - name: movies-api
           port: 3000
+          weight: 90
+        - name: movies-api-canary
+          port: 3000
+          # 0 = canary out of the weighted split (header rule only). During a drill the weight
+          # is switched with `kubectl patch` (instant, no file edit); this file is the resting state.
+          weight: 0
     # P10.5 b — header route: `x-canary: always` → canary only, to smoke-test it before it gets
     # any weight. Precedence is by specificity, not by order (same path "/", more header
     # matches wins), so this rule is appended: EG names Envoy clusters by rule index
