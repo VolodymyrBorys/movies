@@ -9,7 +9,7 @@ _Last updated: 2026-12-04 (P9.1–P9.3 done, commits `2b0c95a`, `c475504`, `3858
 - **Manifests** (P9.3): `deploy/k8s/` (kustomize), applied on kind by the owner: 2 API pods Ready on two nodes, worker consumers running, `/readyz`, movies list and knowledge-base search ok through host `:8080`.
 - **Migrations Job** (P9.4): `deploy/k8s/{shared,app,migrate}` + `deploy/k8s/deploy.sh` — run on kind by the owner: Job `nothing to do`, app unchanged, rollouts ok.
 - Not done: exercises under load (P9.5), in-cluster stateful deps (P9.6, optional).
-- P10 (current phase): P10.0–P10.3 done 2026-12-07 — kind re-created, NetworkPolicy, Envoy Gateway, TLS with cert-manager + HTTP → HTTPS redirect (sections below).
+- P10 (current phase): P10.0–P10.4 done 2026-12-07 — kind re-created, NetworkPolicy, Envoy Gateway, TLS with cert-manager + HTTP → HTTPS redirect, Envoy metrics; P10.5 canary 2026-12-08 (header route + 90/10 split proven, bad-canary drill deferred) (sections below).
 
 Who runs what: the assistant writes files and renders manifests offline (`kubectl kustomize`); docker, kind, kubectl against the cluster, trivy and kubeconform schema download run on the owner's machine (sandbox: no `~/.docker`, no `~/.kube`, TLS to raw.githubusercontent.com fails).
 
@@ -294,3 +294,30 @@ Findings (P10.4):
 1. **`kubectl logs` loses the access log under load.** The earliest line available at ~15:00 was `start_time` 14:53:17.725Z — the drill at 14:52:07 was already rotated away (kubelet rotates container logs by size; `kubectl logs` reads only the current file). ~100 req/s of JSON access log (~800 B/line, estimate) fills the default 10 MiB in ~2 min (default not checked). This is also why the P10.3 grep found nothing. Evidence must be streamed (`logs -f`) during a drill or shipped to a log store (the collector → Elasticsearch path of P6 does not cover cluster pods yet).
 2. **k6 → Envoy is HTTP/2** (ALPN over TLS; access log `protocol: HTTP/2`); P10.2 runs over plain HTTP were HTTP/1.1. Connection counts and the "keep-alive hides a cutover" result of P10.2 are therefore not comparable with HTTPS runs.
 3. Access-log fields confirm earlier assumptions: `requested_server_name` null (no SNI for 127.0.0.1, certificate still served); `downstream_remote_address` / `x-forwarded-for` = kind node IP `172.18.0.3` (client IP lost, `externalTrafficPolicy: Cluster`); `upstream_host` = pod IP:3000 (EDS, not the ClusterIP).
+
+## P10.5 Canary (plan approved 2026-12-08; steps a–c run by the owner 2026-12-08, step d deferred)
+
+Files: `deploy/k8s/shared/network-policies.yaml` + `deploy/k8s/monitoring/prometheus.yml` (a, `a6e9cd1`), `deploy/k8s/canary/` + header rule in `deploy/k8s/gateway/http-route.yaml` (b, `8f6dbf7`), weighted backendRefs on rule 0, resting weight 0 (c, `ace60b0`).
+
+Design (decisions in `docs/learning/current-phase.md` → P10.5):
+- Canary pods have their own `app.kubernetes.io/component: api-canary` (+ informational `track: canary`), Deployment `movies-api-canary` ×1 + Service `movies-api-canary`. Not `component: api` + an extra label: the stable Deployment (immutable selector), Service, HPA, PDB and topology spread all select `{name: movies, component: api}` and would include the canary (traffic outside the route weights, HPA averaging canary CPU, PDB counting it).
+- NetworkPolicies `api-ingress`/`api-egress` select `component In (api, api-canary)`. The agent scrapes both into job `movies-api` (existing alerts/SLOs count canary errors) with label `track` = `stable`|`canary`.
+- Routing: rule 0 = weighted backendRefs (stable 90 / canary N), rule 1 = header `x-canary: always` → canary only. The header rule is appended, not prepended: precedence is by match specificity, and EG names Envoy clusters by rule index, so stable keeps `rule/0` and its stats. Resting state in git: canary weight 0; a drill switches the weight with `kubectl patch` (JSON patch on `/spec/rules/0/backendRefs/1/weight`).
+- Order: canary Ready before its backendRef carries weight; weight 0 before deleting the canary.
+
+Verification (owner, k6 `rollout.ts` 100 req/s via HTTPS):
+- a: policies show the `In (api, api-canary)` selector; `count by (track) (up{job="movies-api"})` = stable 2; all kind targets up; k6 **0 / 18001** during `deploy.sh` + agent re-roll (`…06-09-05-002Z-rollout.json`). Old api series without `track` went stale after the agent restart (label set changed → one gap per series).
+- b: canary `1/1 Running`, route `Accepted` on `https`; k6 on stable **0 / 18001** during both applies (`…06-17-27-574Z-rollout.json`); `curl -H 'x-canary: always'` → 200 from the canary pod (its request log); `envoy_cluster_upstream_rq_total{envoy_cluster_name="…/rule/1"}` = 21 = the header requests sent.
+- c: weights 90/10 applied under k6 → 0 failed (second run **0 / 18000**, `…07-21-30-958Z-rollout.json`). Per-track share of `http_requests_total` without probes and `/v1/metrics` plateaus at **≈ 0.9 / 0.1** on the graph.
+
+Findings (P10.5):
+1. **Weighted backendRefs of one rule = ONE Envoy cluster.** `rule/0` has `envoy_cluster_membership_total` = 3 (2 stable + 1 canary pod); no per-backend cluster. Envoy stats cannot split by version → the split and per-version errors are read from app metrics by `track` only. How EG encodes the weights (locality weights vs endpoint weights) not checked (`egctl config` not run).
+2. **Kubelet probes are counted in `http_requests_total`** (idle canary: 36 requests / 2 min = `/readyz` every 5 s + `/healthz` every 10 s; not in the request log, `UNLOGGED_PATHS`). Split and error-ratio queries must exclude `route=~"/healthz|/readyz|/v1/metrics"`, otherwise a low-traffic canary is dominated by probes.
+3. **Short-window split readings mislead.** 7.3 % from a `[1m]` window that straddled the apply; 11.8 % from an `increase[2m]` evaluated after k6 had ended (≈ 30 s of traffic in the window). Per-series extrapolation + unaligned 15 s scrapes add error beyond the binomial ±0.4 % → read the plateau of a range graph, or a window fully inside the run.
+4. **Stale route parent.** `movies-api` status still lists parent `http` (`Accepted=False NotAllowedByListeners`, `observedGeneration` 2 vs generation 4) from P10.3 step b, when the route was attached to both listeners; EG did not prune it. Harmless (`https` parent `Accepted=True`), but status-based checks must select the parent by `sectionName`.
+5. **Envoy `x-request-id` ≠ app `requestId`.** Envoy generates/forwards `x-request-id`; the app always generates its own (`genReqId` in `src/app.ts`) → the Envoy access log and the app log cannot be joined by request id (only by time + upstream pod). Open item, no code change (trusting an incoming id needs validation and a decision on client-supplied ids).
+6. `kubectl apply -k deploy/k8s/gateway` reported `http-to-https configured` although the file had not changed since P10.3; `kubectl diff` right after → exit 0 (no persistent diff). Cause not known.
+
+Open (P10.5):
+- **Step d deferred by the owner** (manual multi-terminal flow): bad canary (`PG_STATEMENT_TIMEOUT_MS=1` on the canary only) at 10 % under k6, overall error ≈ 0.1 × canary error, rollback to 0 and the time from the patch to the last canary request (streamed Envoy access log, `upstream_host` = canary pod IP). To resume as one script (`deploy/k8s/canary/drill.sh`) + `k6:rollout`. Hypotheses: by-id → 5xx, list partly served from Redis (→ canary error ≈ 50 %, overall ≈ 5 % while weighted), `/readyz` may fail at 1 ms → new canary pod never Ready, rollout stalls with the old pod serving. Phase verification item "canary error budget observed" stays open until then.
+- Not verified: EG weight encoding in Envoy; whether the header can be stripped for external clients (`LAB:` any client can force the canary); `kubeconform` on the canary overlay (not in `k8s:validate`).
