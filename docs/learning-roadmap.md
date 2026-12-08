@@ -34,7 +34,7 @@ Order and scope unchanged; details in `docs/learning/phases.md` (P7: `docs/learn
 
 | Phase | Status | Open / deferred |
 | --- | --- | --- |
-| P0 Foundation and reproducibility | ◐ mostly done | ⏸ compose for app deps; optional CI |
+| P0 Foundation and reproducibility | ◐ mostly done | ⏸ compose for app deps (CI added in P11.5: `.github/workflows/ci.yml`) |
 | P1 Metrics, dashboards, alerting | ◐ in progress | ⏸ drills 2–3, replica-lag alert (replica decision first), watchdog, inhibition rules |
 | P2 Load testing and baseline | ◐ P2.0 smoke passed, P2.1 cached 100–1600 req/s green | ⏸ cached 3200+, P2.2 cold, P2.3–P2.8 |
 | P3 PostgreSQL internals | ◐ block C done early (CRUD, ETag/If-Match, expand/contract NOT NULL) | rest of the phase not started |
