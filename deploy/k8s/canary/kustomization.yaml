@@ -1,0 +1,28 @@
+# P10.5 — canary of the API: Deployment movies-api-canary (1 replica) + Service movies-api-canary.
+# Applied separately, after deploy.sh (the app overlay must be running; the migration Job has
+# already run — the canary runs no migrations of its own):
+#
+#   kubectl --context kind-movies apply -k deploy/k8s/canary
+#   kubectl --context kind-movies -n movies rollout status deploy/movies-api-canary
+#
+# Only then may an HTTPRoute backendRef point at it (deploy/k8s/gateway/http-route.yaml): a
+# backendRef without ready endpoints gets 5xx for its share. Removal in the reverse order:
+# weight 0 / no backendRef first, then
+#   kubectl --context kind-movies -n movies delete deploy,svc movies-api-canary
+#
+# Includes the `shared` component so the hashed movies-config resolves to the same name as the
+# stable pods use; the namespace, external Services and NetworkPolicies it also renders are
+# identical → `unchanged` on apply.
+#
+# LAB: simplified — the canary runs the same image tag as stable (`shared` images:); a real
+# canary differs by image (new tag here) and/or config. P10.5 step d makes it "bad" by config.
+apiVersion: kustomize.config.k8s.io/v1beta1
+kind: Kustomization
+
+namespace: movies
+
+resources:
+  - canary.yaml
+
+components:
+  - ../shared

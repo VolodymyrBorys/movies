@@ -1,0 +1,110 @@
+# Same pod spec as deploy/k8s/app/api.yaml (keep the two in sync), different identity:
+# component `api-canary`, not `api`. The stable Deployment, Service, HPA, PDB and topology spread
+# select {name: movies, component: api}; a canary labelled `component: api` would be counted by
+# all of them (stable Service sends it traffic outside the HTTPRoute weights, HPA averages its
+# CPU, PDB counts it as available). Disjoint selectors keep the split under the route's control.
+# NetworkPolicies api-ingress/api-egress and the agent relabel include api-canary (P10.5 a).
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: movies-api-canary
+spec:
+  # Fixed, no HPA/PDB: the canary's share of traffic is set by the route weight, not by load.
+  replicas: 1
+  selector:
+    matchLabels:
+      app.kubernetes.io/name: movies
+      app.kubernetes.io/component: api-canary
+  strategy:
+    type: RollingUpdate
+    rollingUpdate:
+      maxSurge: 1
+      maxUnavailable: 0
+  template:
+    metadata:
+      labels:
+        app.kubernetes.io/name: movies
+        app.kubernetes.io/component: api-canary
+        # Informational (kubectl get pods -L track); the metrics `track` label comes from the
+        # component in the agent relabel.
+        track: canary
+    spec:
+      terminationGracePeriodSeconds: 30
+      automountServiceAccountToken: false
+      enableServiceLinks: false
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 1000
+        runAsGroup: 1000
+        seccompProfile:
+          type: RuntimeDefault
+      containers:
+        - name: api
+          image: movies
+          imagePullPolicy: Never
+          ports:
+            - name: http
+              containerPort: 3000
+          envFrom:
+            - configMapRef:
+                name: movies-config
+            - secretRef:
+                name: movies-secrets
+          env:
+            # Same SERVICE_NAME as stable: `service` is a metric label shared by both tracks;
+            # the agent adds `track`.
+            - name: SERVICE_NAME
+              value: movies-api
+          resources:
+            requests:
+              cpu: 100m
+              memory: 128Mi
+            limits:
+              memory: 256Mi
+          startupProbe:
+            httpGet:
+              path: /healthz
+              port: http
+            periodSeconds: 2
+            failureThreshold: 30
+          readinessProbe:
+            httpGet:
+              path: /readyz
+              port: http
+            periodSeconds: 5
+            timeoutSeconds: 3
+            failureThreshold: 2
+          livenessProbe:
+            httpGet:
+              path: /healthz
+              port: http
+            periodSeconds: 10
+            timeoutSeconds: 2
+            failureThreshold: 3
+          securityContext:
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            capabilities:
+              drop: ["ALL"]
+          volumeMounts:
+            - name: tmp
+              mountPath: /tmp
+      volumes:
+        - name: tmp
+          emptyDir:
+            sizeLimit: 64Mi
+---
+# Endpoint selector for the HTTPRoute backendRef (Envoy sends to the pod IPs, EDS).
+apiVersion: v1
+kind: Service
+metadata:
+  name: movies-api-canary
+spec:
+  type: ClusterIP
+  selector:
+    app.kubernetes.io/name: movies
+    app.kubernetes.io/component: api-canary
+  ports:
+    - name: http
+      port: 3000
+      targetPort: http
