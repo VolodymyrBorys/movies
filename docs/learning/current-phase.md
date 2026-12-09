@@ -20,7 +20,9 @@ Done earlier (block C, 2026-11-19): CRUD, `If-Match`/ETag → 412 (lost update r
 
 - **P3.3 done (2026-12-09):** `n_distinct` target 100 → 1000 moves the estimate 0.73 → 0.94 (actual 0.98) but changes no plan → no `SET STATISTICS`; `pg_buffercache` (approved): 128 MB `shared_buffers` full, heap lifetime hit 68%, RAM 16 GB; visibility map: 47.7% of `movies` pages not all-visible (autovacuum never ran: 20% threshold), one VACUUM (0.92 s, 192 MB WAL) → index-only scan heap fetches 154 890 → 0, buffers −82%; no autovacuum tuning (app queries need the heap anyway). Optional, not run: `shared_buffers` 1 GB experiment. Details `postgres.md` → P3.3c/d.
 
-**Next task:** P3.4 concurrency — `SELECT … FOR UPDATE` vs ETag/`If-Match`; write skew under Read Committed vs Serializable with bounded retry on `40001` (design proposal first).
+- **P3.4 done (2026-12-09, integration tests passed, owner):** `src/infrastructure/postgres-concurrency.int.test.ts` — read-modify-write without lock loses 7 of 8 increments while `version` moves +8; `FOR UPDATE` keeps all 8 at 8× latency; write skew under READ COMMITTED breaks a two-row invariant, SERIALIZABLE aborts one with 40001, bounded retry makes the loser decline. Details `postgres.md` → P3.4.
+
+**Next task:** P3.5 pool exhaustion + locks drill (proposal first), then P3.6 replica lag.
 
 ## Owner decisions (2026-12-09)
 

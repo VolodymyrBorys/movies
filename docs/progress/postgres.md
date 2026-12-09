@@ -292,3 +292,26 @@ Migration `1796821249070_movies_created_at_id_asc_idx.ts` (expand, `noTransactio
 **`shared_buffers`:** machine RAM 16 GB (owner, `hw.memsize`) → 128 MB is 0.8% (common starting point ~25% of RAM for a dedicated server). The whole DB is 424 MB; the rest is served from the macOS page cache (double buffering). Hypothesis: raising `shared_buffers` to 1 GB would remove `blks_read` for this DB but change latency little, because those reads already come from RAM. Not measured (needs a PostgreSQL restart + k6 run; owner decision).
 
 **P3.3 done** (except the optional `shared_buffers` experiment): DESC → ASC keyset index (−29 MB, online), `n_distinct` analysed (no change needed), buffer cache contents and hit ratios, visibility map + VACUUM.
+
+## P3.4 Concurrency anomalies (integration tests, owner run 2026-12-09: all passed)
+
+`src/infrastructure/postgres-concurrency.int.test.ts` — learning tests that pin down PostgreSQL behaviour (READ COMMITTED default); the app's own fix (compare-and-set + `If-Match` → 412, 8 writers → 1×200 + 7×412) stays in `src/routes/movies.int.test.ts`.
+
+**P3.4a — read-modify-write** (read `duration_minutes`, +1 in JS, write back; 8 concurrent transactions, 100 ms between read and write; pool pre-warmed so all reads happen before the first commit):
+
+| | data | `version` | elapsed |
+| --- | --- | --- | --- |
+| no lock | **+1** (7 updates lost) | +8 | < 8 × 100 ms (overlapping) |
+| `SELECT … FOR UPDATE` | +8 | +8 | ≥ 8 × 100 ms (queued on the row lock) |
+
+`version = version + 1` is computed in SQL on the newest row version (the UPDATE waits for the row lock, then re-evaluates on the committed row), so the ETag moved 8 times while the data moved once — a version column only protects writes that **check** it. Comparison: ETag/compare-and-set fails fast (412, the client decides) and holds no lock across the client's think time; `FOR UPDATE` serializes and keeps a pool connection busy per waiter — fine inside one short transaction, wrong across an HTTP round trip.
+
+**P3.4b — write skew** (test-only table `p3_on_call`, invariant "at least one doctor on call"; each transaction counts, then takes only its own row off call; both read before either writes):
+
+| | result | on call after |
+| --- | --- | --- |
+| READ COMMITTED | both `off` | **0 — invariant broken** (different rows → no row-lock conflict) |
+| SERIALIZABLE | one `off`, one **40001** | 1 |
+| SERIALIZABLE + bounded retry (≤ 3, jittered backoff, whole transaction) | `off` + `declined`, attempts [1, 2] | 1 |
+
+Takeaways: row locks and version columns do not protect invariants that span rows; options are SERIALIZABLE + retry of the whole transaction (only safe if the transaction has no side effects outside the DB), an explicit lock on what the invariant reads (`SELECT … FOR UPDATE` on all rows checked, or an advisory/parent-row lock), or a constraint that encodes the invariant. The app has no such cross-row invariant today (`review_jobs` uses a partial unique index for its "one active job per movie version" rule — the constraint option).
