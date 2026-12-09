@@ -11,7 +11,9 @@ Done earlier (block C, 2026-11-19): CRUD, `If-Match`/ETag → 412 (lost update r
 
 - **P3.1c (2026-12-09):** retention plan measured (`scripts/p3-retention-plan.sql`: backlog batch ~2 ms with or without index; "nothing to delete" batch 21 ms per 100k rows without index vs 0.03 ms with) → owner: no new index; implemented `src/workers/outbox-retention.ts` + runner in the worker (7 days, batch 1000, every 10 min, metrics `outbox_retention_*`); unit + integration tests pass (integration: owner). Details `postgres.md` → P3.1c.
 
-**Next task:** P3.1c proof step 3 (dead tuples / autovacuum after a large retention run) or move on to P3.3.
+- **P3.1 done (2026-12-09):** step 3 (`scripts/p3-retention-vacuum.sql`, committed in movies_test): 200k rows deleted in 350 ms (200 batches); 200k dead tuples cleaned by autovacuum 31 s later without tuning; heap stays 3627 blocks (freed pages at the start, live tail blocks truncation); 100k new rows land in blocks 0–1428 (space reused, no growth). P3.2 (`CREATE INDEX CONCURRENTLY`) moves into P3.3: the retention index was not needed.
+
+**Next task:** P3.3 — index bloat (`movies_created_at_id_idx` ~52%), `pgstattuple` in `nebula` (approved), `ASC` vs `DESC`, `REINDEX CONCURRENTLY` / `CREATE INDEX CONCURRENTLY`; `n_distinct`; `shared_buffers` 128 MB vs 335 MB heap.
 
 ## Owner decisions (2026-12-09)
 

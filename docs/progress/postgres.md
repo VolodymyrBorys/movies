@@ -168,3 +168,26 @@ Reading:
 
 
 **Decision (owner, 2026-12-09): no new index, V1.** Implemented: `src/workers/outbox-retention.ts` (one run over both tables: `DELETE … WHERE id IN (SELECT id … WHERE <done> < now() - make_interval(days => 7) ORDER BY id LIMIT 1000 FOR UPDATE SKIP LOCKED)`, repeat while batches are full, 30 s budget per table, 50 ms pause between batches, never throws) + `outbox-retention-runner.ts` (worker process: first run at start, then every 10 min; stopped in the graceful shutdown with the relay). Metrics: `outbox_retention_deleted_total{table}`, `outbox_retention_runs_total{table,outcome}` (`completed|budget_exhausted|stopped|error`, pre-created at 0), `outbox_retention_duration_seconds{table}` — the signal for adding the partial index (≈ 100 ms per run ≈ 500k done rows per week). Under concurrent runs `completed` means "last batch was short": rows locked by the other run are left to it. Tests: unit `outbox-retention.test.ts` (4: loop, error per table, stop, pre-created series), integration `outbox-retention.int.test.ts` (4: which rows go/stay in both tables, batching, time budget, two concurrent runs = 40 deleted / counted once) — **integration passed (owner, 2026-12-09)**. Not yet measured: dead tuples + autovacuum after a large retention run (P3.1c proof step 3).
+
+### P3.1c step 3 — what a large retention run leaves behind (owner run 2026-12-09)
+
+`scripts/p3-retention-vacuum.sql` (movies_test, **commits**; 3 steps), output `docs/perf/runs/p3-1c-vacuum.txt`. 200k old done (blocks 0–2857) + 50k recent done (blocks 2857–3626), manual `VACUUM` baseline, then the retention DELETE (batches of 1000, one COMMIT each).
+
+| Moment | heap | blocks | `n_dead_tup` | last autovacuum | rows by block |
+| --- | --- | --- | --- | --- | --- |
+| baseline | 28 MB | 3627 | 0 | — | old 0–2857, recent 2857–3626 |
+| after delete (200 batches, **350 ms**) | 28 MB | 3627 | **200 000** | — | recent 2857–3626 |
+| +2 min | 28 MB | 3627 | **0** | 14:34:51 (**31 s** after the delete) | recent 2857–3626 |
+| +100k new rows | **28 MB** | **3627** | 0 | — | **new 0–1428**, recent 2857–3626 |
+
+All predictions confirmed:
+
+1. **Delete cost:** 1.75 ms per batch of 1000 on average — same as the single-batch plan (P3.1c).
+2. **Dead tuples → autovacuum without tuning:** 200k dead > threshold 50 + 0.2 × 250k ≈ 50k; the next autovacuum wake-up (naptime 60 s) cleaned them 31 s later.
+3. **The heap does not shrink** (3627 blocks throughout): VACUUM returns space to the OS only by truncating **empty pages at the end** of the file; the freed pages are at the start (old rows), the live tail (recent rows) blocks truncation. The space stays in the file, recorded in the free space map.
+4. **New rows reuse the freed space at the start of the heap** (blocks 0–1428), no growth — confirms the P3.1c hypothesis: after the first retention + vacuum, physical order ≠ age, so a retention batch without `ORDER BY id` (V2, seq scan) would meet new rows first. `ORDER BY id` stays correct.
+5. Steady state: the table settles at the size of the retention window (+ free space between vacuums) instead of growing forever. `VACUUM FULL` / `pg_repack` would shrink it but are not needed (ACCESS EXCLUSIVE lock for `VACUUM FULL`).
+
+Side note: `n_live_tup` read 500 000 at the baseline for 250 000 rows (then 300 000 after the delete, 50 000 after autovacuum). Hypothesis: the manual VACUUM reported 250k live, then this backend's insert counters (+250k) were flushed by `pg_stat_force_next_flush()` on top of it. `n_live_tup` is an estimate; autovacuum reset it to the true value.
+
+**P3.1 done.** Retention implemented and proven: claim in index order (P3.1b), retention batch plan (P3.1c), dead tuples / autovacuum / space reuse (step 3). `CREATE INDEX CONCURRENTLY` (P3.2) moves to P3.3 — the retention index turned out not to be needed.

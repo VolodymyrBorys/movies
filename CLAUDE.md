@@ -40,6 +40,7 @@ General engineering, security and workflow rules live in `~/.claude/CLAUDE.md`; 
 - Movie mutations insert into `cache_invalidation_outbox` inside the same `PG.transaction`. Keep that atomic; never invalidate before commit.
 - Worker (`src/workers/cache-invalidation.ts`) claims batches with `FOR UPDATE SKIP LOCKED` and a 30s lease, retries with backoff + jitter, dead-letters via `dead_lettered_at`.
 - Delivery is at-least-once: handlers must be idempotent. Don't retry non-idempotent side effects.
+- Retention (P3.1c): `src/workers/outbox-retention.ts`, run by the worker process every 10 min, deletes done rows of both outbox tables older than 7 days (batches of 1000, `ORDER BY id`, `SKIP LOCKED`; dead-lettered and pending rows are never deleted; no index on the done column by decision — watch `outbox_retention_duration_seconds`). The cache-invalidation claim orders by `available_at, id` to match its partial index (P3.1b).
 
 ## Redis
 
