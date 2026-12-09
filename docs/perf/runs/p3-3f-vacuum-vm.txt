@@ -1,0 +1,91 @@
+Пейджер не використовується.
+== 1. Autovacuum view of movies: activity since the last (auto)vacuum / analyze ==
+ n_live_tup | n_dead_tup | n_mod_since_analyze | n_ins_since_vacuum |          last_vacuum          | last_autovacuum |         last_analyze         | last_autoanalyze | vacuum_count | autovacuum_count 
+------------+------------+---------------------+--------------------+-------------------------------+-----------------+------------------------------+------------------+--------------+------------------
+    1000007 |      39435 |               69727 |              29810 | 2026-11-19 18:12:50.913482+02 |                 | 2026-12-09 15:20:25.63576+02 |                  |            1 |                0
+(1 рядок)
+
+ dead_tuples_to_trigger_vacuum | inserts_to_trigger_vacuum | changes_to_trigger_analyze 
+-------------------------------+---------------------------+----------------------------
+            200051.40000000002 |        201001.40000000002 |         100050.70000000001
+(1 рядок)
+
+== 2. Pages NOT all-visible before VACUUM (pgstattuple_approx scans only those) ==
+ not_all_visible_pct | dead_tuple_count | free_pct 
+---------------------+------------------+----------
+               47.69 |               99 |     1.75
+(1 рядок)
+
+== 3. Index-only scan before VACUUM ==
+                                                                                   QUERY PLAN                                                                                   
+--------------------------------------------------------------------------------------------------------------------------------------------------------------------------------
+ Aggregate  (cost=26841.67..26841.68 rows=1 width=8) (actual time=57.282..57.282 rows=1 loops=1)
+   Buffers: shared hit=18023
+   ->  Limit  (cost=24929.72..26591.67 rows=20000 width=24) (actual time=53.100..56.618 rows=20000 loops=1)
+         Buffers: shared hit=18023
+         ->  Index Only Scan Backward using movies_created_at_id_asc_idx on movies  (cost=0.42..83098.64 rows=1000007 width=24) (actual time=2.460..48.042 rows=320000 loops=1)
+               Heap Fetches: 154890
+               Buffers: shared hit=18023
+ Planning:
+   Buffers: shared hit=71
+ Planning Time: 0.769 ms
+ Execution Time: 57.295 ms
+(11 рядків)
+
+== 4. VACUUM (VERBOSE) movies ==
+Таймер увімкнено.
+psql:scripts/p3-vacuum-vm.sql:37: INFO:  vacuuming "nebula.public.movies"
+psql:scripts/p3-vacuum-vm.sql:37: INFO:  launched 1 parallel vacuum worker for index vacuuming (planned: 1)
+psql:scripts/p3-vacuum-vm.sql:37: INFO:  finished vacuuming "nebula.public.movies": index scans: 1
+pages: 0 removed, 43274 remain, 43274 scanned (100.00% of total)
+tuples: 99 removed, 1000007 remain, 0 are dead but not yet removable
+removable cutoff: 40253, which was 0 XIDs old when operation ended
+frozen: 0 pages from table (0.00% of total) had 0 tuples frozen
+index scan needed: 20303 pages from table (46.92% of total) had 39435 dead item identifiers removed
+index "movies_pkey": pages: 4896 in total, 0 newly deleted, 0 currently deleted, 0 reusable
+index "movies_created_at_id_asc_idx": pages: 5093 in total, 145 newly deleted, 145 currently deleted, 0 reusable
+avg read rate: 388.288 MB/s, avg write rate: 216.112 MB/s
+buffer usage: 72483 hits, 45566 misses, 25361 dirtied
+WAL usage: 46250 records, 25320 full page images, 192573183 bytes
+system usage: CPU: user: 0.14 s, system: 0.30 s, elapsed: 0.91 s
+psql:scripts/p3-vacuum-vm.sql:37: INFO:  vacuuming "nebula.pg_toast.pg_toast_33077"
+psql:scripts/p3-vacuum-vm.sql:37: INFO:  finished vacuuming "nebula.pg_toast.pg_toast_33077": index scans: 0
+pages: 0 removed, 0 remain, 0 scanned (100.00% of total)
+tuples: 0 removed, 0 remain, 0 are dead but not yet removable
+removable cutoff: 40253, which was 0 XIDs old when operation ended
+new relfrozenxid: 40253, which is 39292 XIDs ahead of previous value
+frozen: 0 pages from table (100.00% of total) had 0 tuples frozen
+index scan not needed: 0 pages from table (100.00% of total) had 0 dead item identifiers removed
+avg read rate: 12.480 MB/s, avg write rate: 0.000 MB/s
+buffer usage: 27 hits, 1 misses, 0 dirtied
+WAL usage: 1 records, 0 full page images, 188 bytes
+system usage: CPU: user: 0.00 s, system: 0.00 s, elapsed: 0.00 s
+VACUUM
+Час: 917,674 мс
+Таймер вимкнено.
+== 5. After VACUUM ==
+ not_all_visible_pct | dead_tuple_count | free_pct 
+---------------------+------------------+----------
+                0.00 |                0 |     1.71
+(1 рядок)
+
+                                                                                   QUERY PLAN                                                                                   
+--------------------------------------------------------------------------------------------------------------------------------------------------------------------------------
+ Aggregate  (cost=11569.42..11569.43 rows=1 width=8) (actual time=22.803..22.804 rows=1 loops=1)
+   Buffers: shared hit=3256
+   ->  Limit  (cost=10611.98..11319.42 rows=20000 width=24) (actual time=20.635..22.319 rows=20000 loops=1)
+         Buffers: shared hit=3256
+         ->  Index Only Scan Backward using movies_created_at_id_asc_idx on movies  (cost=0.42..35372.53 rows=1000007 width=24) (actual time=0.005..15.177 rows=320000 loops=1)
+               Heap Fetches: 0
+               Buffers: shared hit=3256
+ Planning:
+   Buffers: shared hit=4
+ Planning Time: 0.043 ms
+ Execution Time: 22.813 ms
+(11 рядків)
+
+ n_dead_tup | n_ins_since_vacuum |          last_vacuum          
+------------+--------------------+-------------------------------
+          0 |                  0 | 2026-12-09 15:22:19.414398+02
+(1 рядок)
+

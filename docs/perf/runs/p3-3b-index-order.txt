@@ -1,0 +1,112 @@
+Пейджер не використовується.
+DO
+CREATE EXTENSION
+BEGIN
+CREATE TABLE
+CREATE TABLE
+CREATE INDEX
+CREATE INDEX
+INSERT 0 1000000
+INSERT 0 1000000
+ANALYZE
+ANALYZE
+== 2. After 1M organic inserts ==
+ idx  | version | tree_level | index_size | root_block_no | internal_pages | leaf_pages | empty_pages | deleted_pages | avg_leaf_density | leaf_fragmentation 
+------+---------+------------+------------+---------------+----------------+------------+-------------+---------------+------------------+--------------------
+ desc |       4 |          2 |   72867840 |           412 |             44 |       8850 |           0 |             0 |            50.19 |              99.98
+ asc  |       4 |          2 |   40509440 |           412 |             18 |       4926 |           0 |             0 |            89.94 |                  0
+(2 рядки)
+
+== 3a. First keyset page (LIMIT 21) — DESC index ==
+                                                                       QUERY PLAN                                                                        
+---------------------------------------------------------------------------------------------------------------------------------------------------------
+ Limit  (cost=0.42..3.69 rows=21 width=24) (actual time=0.029..0.034 rows=21 loops=1)
+   Buffers: shared read=5 written=2
+   ->  Index Only Scan using p3_probe_desc_idx on p3_probe_desc  (cost=0.42..155696.95 rows=1000010 width=24) (actual time=0.028..0.032 rows=21 loops=1)
+         Heap Fetches: 21
+         Buffers: shared read=5 written=2
+ Planning:
+   Buffers: shared hit=11 read=10 written=3
+ Planning Time: 0.153 ms
+ Execution Time: 0.040 ms
+(9 рядків)
+
+== 3a. First keyset page (LIMIT 21) — ASC index (expect Index Scan Backward) ==
+                                                                          QUERY PLAN                                                                           
+---------------------------------------------------------------------------------------------------------------------------------------------------------------
+ Limit  (cost=0.42..3.36 rows=21 width=24) (actual time=0.006..0.009 rows=21 loops=1)
+   Buffers: shared hit=5
+   ->  Index Only Scan Backward using p3_probe_asc_idx on p3_probe_asc  (cost=0.42..139896.73 rows=999995 width=24) (actual time=0.006..0.008 rows=21 loops=1)
+         Heap Fetches: 21
+         Buffers: shared hit=5
+ Planning Time: 0.017 ms
+ Execution Time: 0.012 ms
+(7 рядків)
+
+== 3b. Deep keyset page — DESC index ==
+                                                                       QUERY PLAN                                                                       
+--------------------------------------------------------------------------------------------------------------------------------------------------------
+ Limit  (cost=0.42..5.41 rows=21 width=24) (actual time=0.011..0.015 rows=21 loops=1)
+   Buffers: shared hit=1 read=4
+   ->  Index Only Scan using p3_probe_desc_idx on p3_probe_desc  (cost=0.42..118934.31 rows=500736 width=24) (actual time=0.011..0.014 rows=21 loops=1)
+         Index Cond: (ROW(created_at, id) < ROW('2025-05-28 00:34:54+03'::timestamp with time zone, 'eff74a07-e266-44d2-86bf-13168e2711d4'::uuid))
+         Heap Fetches: 21
+         Buffers: shared hit=1 read=4
+ Planning Time: 0.032 ms
+ Execution Time: 0.042 ms
+(8 рядків)
+
+== 3b. Deep keyset page — ASC index ==
+                                                                          QUERY PLAN                                                                           
+---------------------------------------------------------------------------------------------------------------------------------------------------------------
+ Limit  (cost=0.42..5.06 rows=21 width=24) (actual time=0.019..0.028 rows=21 loops=1)
+   Buffers: shared hit=5 read=1 written=1
+   ->  Index Only Scan Backward using p3_probe_asc_idx on p3_probe_asc  (cost=0.42..111179.22 rows=503263 width=24) (actual time=0.019..0.026 rows=21 loops=1)
+         Index Cond: (ROW(created_at, id) < ROW('2025-05-28 00:34:54+03'::timestamp with time zone, 'eff74a07-e266-44d2-86bf-13168e2711d4'::uuid))
+         Heap Fetches: 21
+         Buffers: shared hit=5 read=1 written=1
+ Planning Time: 0.036 ms
+ Execution Time: 0.038 ms
+(8 рядків)
+
+== 3c. Range of 10k rows (leaf pages dominate) — DESC index ==
+                                                                         QUERY PLAN                                                                         
+------------------------------------------------------------------------------------------------------------------------------------------------------------
+ Limit  (cost=0.42..1557.37 rows=10000 width=24) (actual time=0.003..2.821 rows=10000 loops=1)
+   Buffers: shared hit=5 read=541 written=190
+   ->  Index Only Scan using p3_probe_desc_idx on p3_probe_desc  (cost=0.42..155696.95 rows=1000010 width=24) (actual time=0.003..2.439 rows=10000 loops=1)
+         Heap Fetches: 10000
+         Buffers: shared hit=5 read=541 written=190
+ Planning Time: 0.009 ms
+ Execution Time: 3.022 ms
+(7 рядків)
+
+== 3c. Range of 10k rows — ASC index ==
+                                                                            QUERY PLAN                                                                            
+------------------------------------------------------------------------------------------------------------------------------------------------------------------
+ Limit  (cost=0.42..1399.39 rows=10000 width=24) (actual time=0.005..1.453 rows=10000 loops=1)
+   Buffers: shared hit=507
+   ->  Index Only Scan Backward using p3_probe_asc_idx on p3_probe_asc  (cost=0.42..139896.73 rows=999995 width=24) (actual time=0.004..1.083 rows=10000 loops=1)
+         Heap Fetches: 10000
+         Buffers: shared hit=507
+ Planning Time: 0.016 ms
+ Execution Time: 1.690 ms
+(7 рядків)
+
+== 4. REINDEX of the DESC index (plain, inside the transaction) ==
+REINDEX
+      idx       | version | tree_level | index_size | root_block_no | internal_pages | leaf_pages | empty_pages | deleted_pages | avg_leaf_density | leaf_fragmentation 
+----------------+---------+------------+------------+---------------+----------------+------------+-------------+---------------+------------------+--------------------
+ desc_reindexed |       4 |          2 |   40525824 |           290 |             19 |       4927 |           0 |             0 |            89.92 |                  0
+(1 рядок)
+
+== 5. +100k newer rows into both: does the rebuilt DESC index stay dense? ==
+INSERT 0 100000
+INSERT 0 100000
+         idx         | version | tree_level | index_size | root_block_no | internal_pages | leaf_pages | empty_pages | deleted_pages | avg_leaf_density | leaf_fragmentation 
+---------------------+---------+------------+------------+---------------+----------------+------------+-------------+---------------+------------------+--------------------
+ desc_reindexed+100k |       4 |          2 |   47808512 |           290 |             23 |       5812 |           0 |             0 |            83.87 |              15.23
+ asc+100k            |       4 |          2 |   44564480 |           412 |             20 |       5419 |           0 |             0 |            89.94 |                  0
+(2 рядки)
+
+ROLLBACK

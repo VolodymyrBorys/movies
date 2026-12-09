@@ -90,7 +90,7 @@ VACUUM (ANALYZE) movies;
 
 SELECT count(*) AS rows_after,
        pg_size_pretty(pg_relation_size('movies')) AS heap,
-       pg_size_pretty(pg_relation_size('movies_created_at_id_idx')) AS created_at_idx,
+       pg_size_pretty(pg_relation_size('movies_created_at_id_asc_idx')) AS created_at_idx, -- P3.3: was movies_created_at_id_idx (DESC)
        pg_size_pretty(pg_relation_size('movies_pkey')) AS pkey
 FROM movies;
 

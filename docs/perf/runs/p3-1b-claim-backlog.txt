@@ -1,0 +1,45 @@
+Пейджер не використовується.
+DO
+BEGIN
+INSERT 0 200000
+INSERT 0 100000
+ANALYZE
+== sizes inside the transaction ==
+ heap  | pending_idx |  pkey   
+-------+-------------+---------
+ 42 MB | 4232 kB     | 6600 kB
+(1 рядок)
+
+== A. current code: ORDER BY id ==
+                                                                                    QUERY PLAN                                                                                    
+----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------
+ Limit  (cost=0.42..4.71 rows=25 width=14) (actual time=18.762..18.769 rows=25 loops=1)
+   Buffers: shared hit=4211
+   ->  LockRows  (cost=0.42..17164.09 rows=99967 width=14) (actual time=18.761..18.768 rows=25 loops=1)
+         Buffers: shared hit=4211
+         ->  Index Scan using cache_invalidation_outbox_pkey on cache_invalidation_outbox  (cost=0.42..16164.42 rows=99967 width=14) (actual time=18.759..18.762 rows=25 loops=1)
+               Filter: ((processed_at IS NULL) AND (dead_lettered_at IS NULL) AND (available_at <= now()) AND ((locked_until IS NULL) OR (locked_until < now())))
+               Rows Removed by Filter: 200000
+               Buffers: shared hit=4186
+ Planning:
+   Buffers: shared hit=38 read=1
+ Planning Time: 0.217 ms
+ Execution Time: 18.781 ms
+(12 рядків)
+
+== B. candidate fix: ORDER BY available_at, id (index order) ==
+                                                                                      QUERY PLAN                                                                                       
+---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------
+ Limit  (cost=0.42..4.56 rows=25 width=22) (actual time=0.007..0.029 rows=25 loops=1)
+   Buffers: shared hit=53
+   ->  LockRows  (cost=0.42..16549.76 rows=99967 width=22) (actual time=0.007..0.028 rows=25 loops=1)
+         Buffers: shared hit=53
+         ->  Index Scan using cache_invalidation_outbox_pending_idx on cache_invalidation_outbox  (cost=0.42..15550.09 rows=99967 width=22) (actual time=0.006..0.023 rows=25 loops=1)
+               Index Cond: (available_at <= now())
+               Filter: ((processed_at IS NULL) AND (dead_lettered_at IS NULL) AND ((locked_until IS NULL) OR (locked_until < now())))
+               Buffers: shared hit=28
+ Planning Time: 0.041 ms
+ Execution Time: 0.035 ms
+(10 рядків)
+
+ROLLBACK

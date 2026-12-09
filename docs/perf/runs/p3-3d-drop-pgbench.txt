@@ -1,0 +1,27 @@
+pgbench (17.12 (Homebrew))
+progress: 5.0 s, 198.1 tps, lat 3.549 ms stddev 4.721, 0 failed, lag 1.666 ms
+progress: 10.0 s, 206.6 tps, lat 3.010 ms stddev 2.882, 0 failed, lag 1.416 ms
+progress: 15.0 s, 199.3 tps, lat 3.076 ms stddev 2.793, 0 failed, lag 1.493 ms
+progress: 20.0 s, 195.2 tps, lat 3.266 ms stddev 4.032, 0 failed, lag 1.645 ms
+progress: 25.0 s, 193.6 tps, lat 2.936 ms stddev 2.610, 0 failed, lag 1.444 ms
+progress: 30.0 s, 195.2 tps, lat 2.797 ms stddev 2.825, 0 failed, lag 1.322 ms
+progress: 35.0 s, 201.0 tps, lat 2.846 ms stddev 2.699, 0 failed, lag 1.378 ms
+progress: 40.0 s, 197.0 tps, lat 2.635 ms stddev 2.144, 0 failed, lag 1.412 ms
+progress: 45.0 s, 198.6 tps, lat 2.544 ms stddev 1.951, 0 failed, lag 1.409 ms
+progress: 50.0 s, 206.5 tps, lat 2.750 ms stddev 2.650, 0 failed, lag 1.405 ms
+progress: 55.0 s, 203.1 tps, lat 2.704 ms stddev 2.580, 0 failed, lag 1.383 ms
+progress: 60.0 s, 205.6 tps, lat 2.926 ms stddev 2.970, 0 failed, lag 1.443 ms
+transaction type: scripts/p3-cic-insert.pgbench
+scaling factor: 1
+query mode: simple
+number of clients: 4
+number of threads: 2
+maximum number of tries: 1
+duration: 60 s
+number of transactions actually processed: 12001
+number of failed transactions: 0 (0.000%)
+latency average = 2.921 ms
+latency stddev = 3.008 ms
+rate limit schedule lag: avg 1.451 (max 42.633) ms
+initial connection time = 12.684 ms
+tps = 200.014120 (without initial connection time)

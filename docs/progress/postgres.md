@@ -105,3 +105,213 @@ What it shows:
    `created_at`. Experiment: `ALTER TABLE movies ALTER COLUMN created_at SET STATISTICS 1000`,
    `ANALYZE`, compare.
 3. `shared_buffers` vs working set: check the setting; relevant for P2 load numbers.
+   **Checked 2026-12-09 (P3.1a):** `shared_buffers` = 16384 × 8 kB = **128 MB** (default) vs the
+   335 MB `movies` heap → the heap does not fit; analysed in P3.3.
+
+## P3.1 Outbox health and retention
+
+### P3.1a — current state of `nebula` (owner run 2026-12-09, PostgreSQL 17.12 Homebrew)
+
+Script `scripts/p3-outbox-health.sql` (read-only), output `docs/perf/runs/p3-1a-outbox-health.txt`.
+
+| | `cache_invalidation_outbox` | `message_outbox` |
+| --- | --- | --- |
+| pending / done / dead-lettered | 0 / 17 / 0 | 0 / 99 / 0 |
+| done older than 7 days (retention would delete) | 12 | 7 |
+| total size | 48 kB | 128 kB |
+| `n_dead_tup` | 8 | 51 |
+| autovacuum runs | 0 (`reltuples = -1`: never vacuumed/analyzed) | 1 (2026-12-03) |
+| HOT updates / updates | 12 / 24 | 87 / 226 |
+| deletes | 0 | 0 |
+
+Reading:
+
+1. **Volume is negligible** — retention is justified by unbounded growth (no row is ever deleted), not by the current size. Its effect must be shown on synthetic data (P3.1b/c), not on `nebula`.
+2. **The Sort is already there** (prediction "no Sort on a tiny backlog" was wrong): cache-invalidation claim = `Index Scan using cache_invalidation_outbox_pending_idx` → `Sort Key: id` → `LockRows` → `Limit`. The Sort must consume **every** eligible pending row before `LIMIT 25` → cost grows with the backlog. The relay (`ORDER BY available_at, id`) has no Sort: `Limit` stops the index scan early. Size of the effect: P3.1b.
+3. **HOT ratio ≈ 50% (hypothesis about the mechanism):** the claim updates `locked_by`/`locked_until`/`attempts` (not indexed) → HOT; marking done changes `processed_at`, a column of the partial index **predicate** — predicate columns count as indexed → not HOT. 12 claims + 12 completions = 12 HOT of 24.
+4. **Autovacuum never triggers on tiny tables:** dead-tuple threshold 50 + 0.2 × rows, insert threshold 1000 + 0.2 × rows (PG 13+). Harmless at this size; relevant for retention (a batched `DELETE` creates dead tuples that autovacuum must clean — measure in P3.1c).
+5. **Anomaly:** `count(*)` = 17 but `n_tup_ins` = 12 for `cache_invalidation_outbox` → statistics counted since a reset (hypothesis: unclean server stop — since PG 15 cumulative stats survive only a clean shutdown). Not checked.
+6. Index usage: `cache_invalidation_outbox_pending_idx` 756 688 scans, `message_outbox_pending_idx` 414 511 — the pollers; `message_outbox_message_id_key` 0 scans (unique constraint only).
+
+### P3.1b — claim cost on a synthetic backlog (owner run 2026-12-09)
+
+`scripts/p3-claim-backlog.sql` on `movies_test` (guard: database name must end with `_test`): one transaction, 200k done + 100k pending rows (`available_at` random within the last hour), `ANALYZE`, `EXPLAIN (ANALYZE, BUFFERS)` of A = `ORDER BY id` (old code) vs B = `ORDER BY available_at, id`, `ROLLBACK`. Output `docs/perf/runs/p3-1b-claim-backlog.txt`. Sizes in the transaction: heap 42 MB, pending index 4232 kB, pkey 6600 kB.
+
+| | Plan | Rows removed by filter | Buffers | Execution |
+| --- | --- | --- | --- | --- |
+| A `ORDER BY id` | `Index Scan using cache_invalidation_outbox_pkey` + Filter → LockRows → Limit (no Sort) | **200 000** | 4211 hit | **18.8 ms** |
+| B `ORDER BY available_at, id` | `Index Scan using cache_invalidation_outbox_pending_idx`, `Index Cond: available_at <= now()` → Limit | 0 | 53 hit | **0.035 ms** |
+
+All buffers were `hit` (warm cache) → the ×80 in buffers / ×540 in time is CPU + page visits, not disk; cold it would be worse for A.
+
+**Prediction wrong in mechanism, right in direction.** With 100k pending rows the planner abandoned "partial index + Sort" (seen on the tiny `nebula` table) for a walk of the **pkey** in id order, filtering every row: it avoids the Sort and expects `LIMIT 25` to stop after ~75 rows, assuming pending rows are spread evenly over ids (estimated cost 4.71). They are not: done rows are always the **old, low ids**, pending rows the newest — so the walk crossed all 200 000 done rows first. Classic `LIMIT` + filter misestimate under correlation between the order column and the filter. In production the cost of A grows with the **whole history** of the table (every done row ever written, until retention + vacuum remove them), not with the backlog. B touches only due pending entries.
+
+**Fix applied (2026-12-09):** `src/workers/cache-invalidation.ts` claim → `ORDER BY available_at, id` (relay already used it). Semantics: the longest-due event first instead of the lowest id; for cache invalidation order does not matter (every event bumps the same version key, the handler is idempotent). Regression test `cache-invalidation.int.test.ts` → "claims the longest-due events first" (26 events, the highest id due 1 h earlier must be in the first batch of 25 — fails with `ORDER BY id`). **Integration tests passed (owner, 2026-12-09, all green).** Unit: `npx tsc -p .` OK; `npm test` 903 passed, 132 failed = route tests with `listen EPERM` (sandbox, known).
+
+### P3.1c — retention batch: is a new index needed? (owner run 2026-12-09)
+
+`scripts/p3-retention-plan.sql` on `movies_test` (two transactions + ROLLBACK, each DELETE inside a savepoint), output `docs/perf/runs/p3-1c-retention-plan.txt`. One batch = `DELETE … WHERE id IN (SELECT id … WHERE processed_at < now() - 7 days [ORDER BY …] LIMIT 1000 FOR UPDATE SKIP LOCKED)`. All buffers `hit`.
+
+| Scenario | V1 `ORDER BY id` | V2 no `ORDER BY` | V3 `ORDER BY processed_at` + partial index |
+| --- | --- | --- | --- |
+| **A** backlog: 200k old done + 100k recent + 50 dead + 1k pending (heap 43 MB) | pkey walk, 50 removed by filter, **2.0 ms**, 6025 buffers | seq scan from heap start, **1.6 ms**, 6021 | probe index, **1.5 ms**, 6025 |
+| **B** steady state: nothing older than 7 days (101 050 rows) | seq scan + Sort (planner switched), **21.1 ms**, 7310 buffers | seq scan, **20.4 ms**, 7310 | **0.034 ms**, 2 buffers |
+
+Partial index on `processed_at`: 6600 kB for 300k done rows (~22 B/row).
+
+Reading:
+
+1. **Deleting a backlog is cheap with or without the index** (~1.5–2 ms per 1000 rows; ~5000 of the 6000 buffers are the delete itself: pkey lookups + heap). The index does not help there.
+2. **The index matters only for the "nothing to delete" check:** without it the last batch of every run reads the whole retention window (here 101k rows, 21 ms); with it, 2 pages. The no-index cost grows linearly with the **7-day volume**, not with history (history is what retention removes).
+3. **V2 is fast in A only because of the physical insert order.** After retention + vacuum, freed space at the start of the heap is reused by new inserts → a seq scan would meet recent rows first (hypothesis, not measured). V1's pkey order does not depend on physical placement → V1 if no index.
+4. Current volume (P3.1a): dozens of events per week. 21 ms per 100k rows → ~100 ms at ~500k rows/week, once per run (every 10 min).
+
+
+**Decision (owner, 2026-12-09): no new index, V1.** Implemented: `src/workers/outbox-retention.ts` (one run over both tables: `DELETE … WHERE id IN (SELECT id … WHERE <done> < now() - make_interval(days => 7) ORDER BY id LIMIT 1000 FOR UPDATE SKIP LOCKED)`, repeat while batches are full, 30 s budget per table, 50 ms pause between batches, never throws) + `outbox-retention-runner.ts` (worker process: first run at start, then every 10 min; stopped in the graceful shutdown with the relay). Metrics: `outbox_retention_deleted_total{table}`, `outbox_retention_runs_total{table,outcome}` (`completed|budget_exhausted|stopped|error`, pre-created at 0), `outbox_retention_duration_seconds{table}` — the signal for adding the partial index (≈ 100 ms per run ≈ 500k done rows per week). Under concurrent runs `completed` means "last batch was short": rows locked by the other run are left to it. Tests: unit `outbox-retention.test.ts` (4: loop, error per table, stop, pre-created series), integration `outbox-retention.int.test.ts` (4: which rows go/stay in both tables, batching, time budget, two concurrent runs = 40 deleted / counted once) — **integration passed (owner, 2026-12-09)**. Not yet measured: dead tuples + autovacuum after a large retention run (P3.1c proof step 3).
+
+### P3.1c step 3 — what a large retention run leaves behind (owner run 2026-12-09)
+
+`scripts/p3-retention-vacuum.sql` (movies_test, **commits**; 3 steps), output `docs/perf/runs/p3-1c-vacuum.txt`. 200k old done (blocks 0–2857) + 50k recent done (blocks 2857–3626), manual `VACUUM` baseline, then the retention DELETE (batches of 1000, one COMMIT each).
+
+| Moment | heap | blocks | `n_dead_tup` | last autovacuum | rows by block |
+| --- | --- | --- | --- | --- | --- |
+| baseline | 28 MB | 3627 | 0 | — | old 0–2857, recent 2857–3626 |
+| after delete (200 batches, **350 ms**) | 28 MB | 3627 | **200 000** | — | recent 2857–3626 |
+| +2 min | 28 MB | 3627 | **0** | 14:34:51 (**31 s** after the delete) | recent 2857–3626 |
+| +100k new rows | **28 MB** | **3627** | 0 | — | **new 0–1428**, recent 2857–3626 |
+
+All predictions confirmed:
+
+1. **Delete cost:** 1.75 ms per batch of 1000 on average — same as the single-batch plan (P3.1c).
+2. **Dead tuples → autovacuum without tuning:** 200k dead > threshold 50 + 0.2 × 250k ≈ 50k; the next autovacuum wake-up (naptime 60 s) cleaned them 31 s later.
+3. **The heap does not shrink** (3627 blocks throughout): VACUUM returns space to the OS only by truncating **empty pages at the end** of the file; the freed pages are at the start (old rows), the live tail (recent rows) blocks truncation. The space stays in the file, recorded in the free space map.
+4. **New rows reuse the freed space at the start of the heap** (blocks 0–1428), no growth — confirms the P3.1c hypothesis: after the first retention + vacuum, physical order ≠ age, so a retention batch without `ORDER BY id` (V2, seq scan) would meet new rows first. `ORDER BY id` stays correct.
+5. Steady state: the table settles at the size of the retention window (+ free space between vacuums) instead of growing forever. `VACUUM FULL` / `pg_repack` would shrink it but are not needed (ACCESS EXCLUSIVE lock for `VACUUM FULL`).
+
+Side note: `n_live_tup` read 500 000 at the baseline for 250 000 rows (then 300 000 after the delete, 50 000 after autovacuum). Hypothesis: the manual VACUUM reported 250k live, then this backend's insert counters (+250k) were flushed by `pg_stat_force_next_flush()` on top of it. `n_live_tup` is an estimate; autovacuum reset it to the true value.
+
+**P3.1 done.** Retention implemented and proven: claim in index order (P3.1b), retention batch plan (P3.1c), dead tuples / autovacuum / space reuse (step 3). `CREATE INDEX CONCURRENTLY` (P3.2) moves to P3.3 — the retention index turned out not to be needed.
+
+## P3.3 Index bloat, statistics, memory
+
+### P3.3a — physical state of `nebula` (owner run 2026-12-09)
+
+`scripts/p3-index-bloat.sql` (`CREATE EXTENSION pgstattuple` 1.5 in `nebula`, rest read-only), output `docs/perf/runs/p3-3a-index-bloat.txt`.
+
+| | size | leaf pages | `avg_leaf_density` | `leaf_fragmentation` |
+| --- | --- | --- | --- | --- |
+| `movies_created_at_id_idx` (`created_at DESC, id DESC`) | 69 MB | 8849 | **50.68%** | **99.98%** |
+| `movies_pkey` (`id`, random uuids) | 37 MB | 4770 | 73.09% | 49.92% |
+| heap `movies` | 338 MB | — | tuples 97.9%, dead 0, free 1.7% | — |
+
+Reading:
+
+1. **Finding 1 confirmed: the DESC index is half empty.** The seed inserted `ORDER BY created_at` → every new key is the smallest in `DESC` order → always the leftmost leaf. nbtree packs a split ~90/10 only for the **rightmost** page (ascending inserts); any other page splits around the middle → every leaf left behind is ~50% full and never filled again (no inserts land there). Organic production inserts (new movie = newest `created_at`) have the same pattern.
+2. **`leaf_fragmentation` 99.98%:** almost every leaf's logical right sibling sits at a **lower** block number. A split keeps the left half in the old page and moves the right half to a new page at the end of the file; with inserts always at the left edge the logical order of leaves runs backwards through the file. A forward index scan (our `DESC` keyset reads) reads the file backwards — no OS read-ahead on a cold cache (hypothesis about the effect, not measured).
+3. **pkey 73% / 50% fragmentation** = the expected steady state of random inserts (~ln 2 ≈ 69–75%).
+4. **Finding 2 confirmed:** `n_distinct(created_at)` = −0.745 (74.5% distinct) vs actual 981 007 / 1 000 007 = 98.1%. `correlation` created_at 0.99998 (heap in time order), id −0.007 (random).
+5. **Finding 3:** `shared_buffers` 128 MB vs heap 338 MB + indexes 106 MB; `effective_cache_size` 4 GB (planner assumes OS cache), `work_mem` 4 MB.
+
+### P3.3b — key order vs insert order (owner run 2026-12-09)
+
+`scripts/p3-index-order.sql` on `movies_test` (one transaction + ROLLBACK; `pgstattuple` created there, owner approval), output `docs/perf/runs/p3-3b-index-order.txt`. Two tables, 1M rows inserted oldest first into an existing index: `(created_at DESC, id DESC)` vs `(created_at, id)`.
+
+| State | DESC index | ASC index |
+| --- | --- | --- |
+| after 1M organic inserts | 69.5 MB, 8850 leaves, **50.19%**, fragmentation 99.98% | **38.6 MB**, 4926 leaves, **89.94%**, fragmentation 0 |
+| DESC after `REINDEX` | 38.6 MB, 4927 leaves, 89.92%, 0 | — |
+| +100k newer rows | 45.6 MB, +885 leaves, **83.87%**, 15.23% | 42.5 MB, +493 leaves, **89.94%**, 0 |
+
+Queries (`ORDER BY created_at DESC, id DESC`; the ASC index is used as `Index Only Scan Backward`, heap fetches for every row because the visibility map is not set inside the transaction):
+
+| | DESC | ASC |
+| --- | --- | --- |
+| first page, `LIMIT 21` | 5 buffers | 5 buffers |
+| deep page (`(created_at, id) < mid`) | 5 | 6 |
+| 10k rows | 546 buffers | 507 buffers |
+
+Reading:
+
+1. **Every prediction held.** DESC + time-ordered inserts reproduces `nebula` exactly (50% / 99.98%); ASC stays ~90% because inserts land on the rightmost page (90/10 split).
+2. **`REINDEX` cures DESC only temporarily:** +10% newer rows → 83.87% and growing fragmentation; it converges back to ~50% as the table grows. ASC removes the cause.
+3. **Query effect at warm cache is small:** 10k rows = 39 extra buffers (≈ 88 vs 49 leaf pages); the heap dominates. Single keyset pages are identical. The win is **size**: −31 MB of index per 1M rows, i.e. a quarter of `shared_buffers` (128 MB) at our size.
+4. **Fragmentation is not a reason for ASC:** a backward scan of the ASC index also walks leaves from high to low block numbers — both variants read the file backwards for `DESC` order. (Correction of the P3.3a hypothesis about read-ahead: it would affect both equally.)
+5. Timings (3.0 vs 1.7 ms for 10k rows) are not comparable: the DESC run read 541 pages from the OS and wrote 190 dirty buffers (eviction after the 2 × 1M inserts with 128 MB `shared_buffers`).
+
+### P3.2 via P3.3 — `CREATE INDEX CONCURRENTLY` under insert load (owner run 2026-12-09)
+
+Migration `1796821249070_movies_created_at_id_asc_idx.ts` (expand, `noTransaction()`, TS exception approved by the owner) applied with `npm run migrate:up -- 1` on `nebula` while `pgbench` inserted into `movies` (`scripts/p3-cic-insert.pgbench`, 4 clients, `-R 200`, 90 s). Outputs `docs/perf/runs/p3-3c-cic-*.txt`; `amcheck` created in `nebula` (owner approval).
+
+- **pgbench: 17 803 inserts, 0 failed, 197.9 tps** (target 200); latency avg 2.99 ms, stddev 2.95 ms; schedule lag avg 1.4 ms, **max 28 ms** → inserts were never blocked for longer than 28 ms during the build. (Per-5-s progress went to stderr and was not captured.)
+- **New index valid and complete:** `indisvalid = t`; `bt_index_check(heapallindexed => true)` passed → every heap row, including the 17 803 inserted during the build (15:04:40–15:06:10), has its entry.
+- **Size:** ASC 39 MB, 89.94%, fragmentation 0 vs DESC 71 MB (grew from 69 MB with the probe rows: +157 leaves for 17.8k rows ≈ 50% density), 50.67%, 99.98% — as predicted by P3.3b.
+- **Planner switched without an app change:** keyset first page = `Index Scan Backward using movies_created_at_id_asc_idx`, 24 buffers, 0.019 ms.
+- **Not captured:** lock monitor — `\watch 0.5` was rejected by psql under the uk_UA locale (decimal comma); fixed to `\watch 1`, the lock view is collected during the contract step. Migration duration not recorded.
+
+**Contract (owner run 2026-12-09):** `1796821249071_drop_movies_created_at_id_desc_idx.ts` (`DROP INDEX CONCURRENTLY`) under the same pgbench load (60 s): **12 001 inserts, 0 failed, 200.0 tps**, every 5-s interval 193–207 tps, latency 2.5–3.5 ms, schedule lag max 42.6 ms. Lock monitor (`\watch 1`, 137 snapshots 15:09:26–15:11:42): **`lock_waiters` = 0 in every snapshot**; the migration's lock was never caught (the drop finished between two 1-s samples), pgbench's `RowExclusiveLock` seen 3 times. Probe rows (17 803 + 12 001 = 29 804 expected) deleted by `scripts/p3-cic-cleanup.sql` — the DELETE count was not captured. Final state: `movies_pkey` 38 MB + `movies_created_at_id_asc_idx` 40 MB (was 69 MB DESC); keyset plan `Index Scan Backward using movies_created_at_id_asc_idx`.
+
+**Result of P3.2/P3.3a–b:** −29 MB of index (−27% of all `movies` index bytes) that stays dense under time-ordered inserts, swapped online in two migrations with no blocked write. `scripts/seed-movies.sql` report query updated to the new index name. Frozen copy `eval/corpus/postgres.md` (RAG eval) still names the old index — by design, not edited.
+
+### P3.3c — statistics and memory (owner run 2026-12-09)
+
+`scripts/p3-stats-memory.sql` (part A in a transaction + ROLLBACK; `pg_buffercache` created in `nebula`, owner approval), output `docs/perf/runs/p3-3e-stats-memory.txt`.
+
+**A. `n_distinct(created_at)`** (actual 981 007 / 1 000 007 = 0.981):
+
+| | n_distinct | `GROUP BY created_at` estimate | `WHERE created_at = …` estimate | keyset plan |
+| --- | --- | --- | --- | --- |
+| target 100, three ANALYZE runs | −0.729 / −0.738 / −0.714 | 713 697 groups | 1 row | unchanged |
+| target 1000 (300k sample) | −0.939 | 939 128 groups | 1 row | unchanged |
+
+- Sampling noise is visible run to run (±1.2 pp); a 10× sample moves the estimate from ~73% to ~94% of distinct — still below 98%: the sample-based estimator underestimates near-unique columns with a few ties (hypothesis about the estimator, not checked in source).
+- **No plan changed:** `GROUP BY` is a `GroupAggregate` over the already sorted index in both cases (no hash table whose size would depend on the estimate); equality stays 1 row; the keyset query does not use `n_distinct`. Decision: **no `SET STATISTICS`** — Finding 2 is real but harmless for this app. ROLLBACK restored the default target (verified).
+
+**B. `shared_buffers` (128 MB) vs data (424 MB in the DB: heap 338, indexes 40 + 38):**
+
+- `pg_buffercache`: all 16 384 buffers in use; `movies` heap 110 MB (32.6% of it), `movies_created_at_id_asc_idx` 14 MB (35.3%), `movies_pkey` not among the top 10 (< 13 buffers) at that moment; 1003 dirty heap buffers.
+- Lifetime hit ratio (`stats_reset` NULL = never reset): `movies` heap **68.3%** (1.72M blocks read from outside shared_buffers), `movies_pkey` 99.7%, new ASC index 67.7%. A "read" here is not necessarily disk: macOS page cache serves it (`effective_cache_size` = 4 GB is the planner's assumption of that cache).
+- B3 (same range twice): both runs all hits (18 021 / 18 023) — the "cold" run was already warm; the cold/warm comparison did not happen (prediction wrong: the range had been cached by earlier statements).
+- **Unexpected:** that index-only scan over 320k rows did **154 890 heap fetches** — about half of the pages in the newest part of the table are not all-visible in the visibility map, so the index-only scan visits the heap anyway. Autovacuum has not been triggered for `movies` (thresholds: 50 + 0.2 × 1M dead, 1000 + 0.2 × 1M inserted). Not explained yet → P3.3d (VACUUM and the visibility map).
+
+### P3.3d — VACUUM and the visibility map (owner run 2026-12-09)
+
+`scripts/p3-vacuum-vm.sql` (one `VACUUM (VERBOSE) movies` on `nebula`), output `docs/perf/runs/p3-3f-vacuum-vm.txt`.
+
+| | before VACUUM | after |
+| --- | --- | --- |
+| pages not all-visible (`pgstattuple_approx.scanned_percent`) | **47.69%** | 0% |
+| `n_dead_tup` | 39 435 | 0 |
+| same index-only scan (320k rows) | Heap Fetches **154 890**, 18 023 buffers, 57 ms | Heap Fetches **0**, **3 256 buffers (−82%)**, 23 ms |
+| planner cost of that scan | 26 842 | 11 569 (it reads `relallvisible`) |
+
+- **Why the map had decayed:** last vacuum of `movies` was the manual one after the seed (2026-11-19); **autovacuum never ran** (`autovacuum_count` 0). Since then 39 435 dead tuples on 20 303 pages (46.9% of the heap — the probe rows of P3.2 are only the tail; the rest are earlier writes spread over the table) cleared the all-visible bits. Thresholds at 1M rows: 200 051 dead tuples or 201 001 inserts — 20% of the table must change before autovacuum looks at it.
+- **VACUUM cost:** 0.92 s, scanned **100%** of the 43 274 pages although 52% were all-visible (hypothesis: VACUUM skips only runs of ≥ 32 consecutive all-visible pages, and the dirty pages were scattered); removed 39 435 dead item identifiers, 145 index pages deleted in the ASC index; **192 MB of WAL** (25 320 full-page images — first change of each page after a checkpoint) — the replicas receive all of it.
+- Prediction "~20% not all-visible" was wrong (47.7%); "heap fetches → 0, buffers → index only" held.
+- **Effect on this app is small:** the list and GET queries select every column → a plain index scan visits the heap anyway; only index-only scans (counts, id-only reads) profit from the visibility map. Decision: **no per-table autovacuum tuning now**. Production lever if index-only scans or bloat matter: per-table `autovacuum_vacuum_scale_factor` / `autovacuum_vacuum_insert_scale_factor` (e.g. 0.02) so large tables are vacuumed after 2% change instead of 20%.
+
+**`shared_buffers`:** machine RAM 16 GB (owner, `hw.memsize`) → 128 MB is 0.8% (common starting point ~25% of RAM for a dedicated server). The whole DB is 424 MB; the rest is served from the macOS page cache (double buffering). Hypothesis: raising `shared_buffers` to 1 GB would remove `blks_read` for this DB but change latency little, because those reads already come from RAM. Not measured (needs a PostgreSQL restart + k6 run; owner decision).
+
+**P3.3 done** (except the optional `shared_buffers` experiment): DESC → ASC keyset index (−29 MB, online), `n_distinct` analysed (no change needed), buffer cache contents and hit ratios, visibility map + VACUUM.
+
+## P3.4 Concurrency anomalies (integration tests, owner run 2026-12-09: all passed)
+
+`src/infrastructure/postgres-concurrency.int.test.ts` — learning tests that pin down PostgreSQL behaviour (READ COMMITTED default); the app's own fix (compare-and-set + `If-Match` → 412, 8 writers → 1×200 + 7×412) stays in `src/routes/movies.int.test.ts`.
+
+**P3.4a — read-modify-write** (read `duration_minutes`, +1 in JS, write back; 8 concurrent transactions, 100 ms between read and write; pool pre-warmed so all reads happen before the first commit):
+
+| | data | `version` | elapsed |
+| --- | --- | --- | --- |
+| no lock | **+1** (7 updates lost) | +8 | < 8 × 100 ms (overlapping) |
+| `SELECT … FOR UPDATE` | +8 | +8 | ≥ 8 × 100 ms (queued on the row lock) |
+
+`version = version + 1` is computed in SQL on the newest row version (the UPDATE waits for the row lock, then re-evaluates on the committed row), so the ETag moved 8 times while the data moved once — a version column only protects writes that **check** it. Comparison: ETag/compare-and-set fails fast (412, the client decides) and holds no lock across the client's think time; `FOR UPDATE` serializes and keeps a pool connection busy per waiter — fine inside one short transaction, wrong across an HTTP round trip.
+
+**P3.4b — write skew** (test-only table `p3_on_call`, invariant "at least one doctor on call"; each transaction counts, then takes only its own row off call; both read before either writes):
+
+| | result | on call after |
+| --- | --- | --- |
+| READ COMMITTED | both `off` | **0 — invariant broken** (different rows → no row-lock conflict) |
+| SERIALIZABLE | one `off`, one **40001** | 1 |
+| SERIALIZABLE + bounded retry (≤ 3, jittered backoff, whole transaction) | `off` + `declined`, attempts [1, 2] | 1 |
+
+Takeaways: row locks and version columns do not protect invariants that span rows; options are SERIALIZABLE + retry of the whole transaction (only safe if the transaction has no side effects outside the DB), an explicit lock on what the invariant reads (`SELECT … FOR UPDATE` on all rows checked, or an advisory/parent-row lock), or a constraint that encodes the invariant. The app has no such cross-row invariant today (`review_jobs` uses a partial unique index for its "one active job per movie version" rule — the constraint option).

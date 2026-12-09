@@ -1,87 +1,76 @@
-# Current phase: P11 — AWS, Terraform, EKS and CI/CD
+# Current phase: P3 — PostgreSQL internals and performance
 
-_Read at session start. Active phase only; when it is finished, move this section back into `docs/learning/phases.md` (in phase order) and put the next phase here. Previous phase P10 (Kubernetes networking, Gateway API, Envoy Gateway, TLS; closed with open items 2026-12-08): `docs/learning/phases.md` → Phase 10 (list "Open at closure"), `docs/progress/kubernetes.md` → P10.0–P10.6._
+_Read at session start. Active phase only; when it is finished, move this section back into `docs/learning/phases.md` (in phase order) and put the next phase here. Previous phase P11 (IaC + CD without a cloud; closed with open items 2026-12-09): `docs/learning/phases.md` → Phase 11 (list "Open at closure"), `docs/progress/cloud.md`. After P3: P4 Redis (owner, 2026-12-09)._
 
-## Status (current since 2026-12-08; plan approved 2026-12-08)
+## Status (current since 2026-12-09; plan approved 2026-12-09)
 
-- **P11.0 done 2026-12-08 (owner):** `infra/local/compose.yml` (+ `env.example`; `.env` generated with `openssl rand`, gitignored): Chainguard `minio` pinned by digest (`latest` of 2026-12-08 = MinIO `RELEASE.2026-12-07T00-10-36Z`, Chainguard builds from source; entrypoint `/usr/bin/minio`, user 65532 — the named volume worked, no permission issue), `motoserver/moto:5.2.7` (index digest, multi-arch; newest stable on PyPI/Docker Hub). OpenTofu 1.13.11 (Homebrew). Health: `/minio/health/live` and `/moto-api/` 200 (first `curl` 1 s after `up` got an empty reply — not ready yet).
+Done earlier (block C, 2026-11-19): CRUD, `If-Match`/ETag → 412 (lost update reproduced and fixed), expand/contract NOT NULL; keyset plan on 1M rows (P0). Findings to investigate: `docs/progress/postgres.md` → Findings for P3.
 
-- **P11.1 done (owner, 2026-12-08):** `infra/bootstrap/` (local state; aws provider 6.75.0 → MinIO): bucket `movies-tofu-state` + versioning created, re-`plan` = no changes (MinIO returns every bucket attribute the provider reads — no phantom drift). `infra/envs/kind/` on the S3 backend (`use_lockfile`), `terraform_data.drill` = v1 applied. **Lock drill passed:** while `apply` waited at its prompt, a second `plan -lock-timeout=0s` failed with `Error acquiring the state lock` — `PutObject` of the `.tflock` → **412 PreconditionFailed** (MinIO honours `If-None-Match`; SeaweedFS fallback not needed); Lock Info showed operation/host/time; after `no` the lock was released and `plan` passed. The `.tflock` version history records every lock as a PUT + DEL marker pair (apply held it 09:38:37 → 09:39:07); the rejected 412 attempt left no version. **Restore drill passed:** state v2 applied → `mc rm` (delete marker; `mc` = Chainguard `minio-client` pinned by digest, run in the compose network) → `mc cp --version-id <last PUT>` onto the same key → `plan` = no changes, same resource id. Not shown: the `plan` while the state was deleted (expected `1 to add` — applying it would have created a duplicate). `LAB:` no lifecycle rule for noncurrent versions.
+- **P3.1a done (owner, 2026-12-09):** `scripts/p3-outbox-health.sql` on `nebula`: 17 / 99 rows, all done, nothing ever deleted; cache-invalidation claim plan already has `Sort Key: id` above the partial index scan (relay has none); `shared_buffers` 128 MB < 335 MB `movies` heap. Details `docs/progress/postgres.md` → P3.1a.
+- **P3.1b done (owner run, 2026-12-09):** 200k done + 100k pending in `movies_test`: `ORDER BY id` → planner walks the **pkey** over all 200k done rows (18.8 ms, 4211 buffers; no Sort — prediction wrong in mechanism), `ORDER BY available_at, id` → pending index, 25 rows (0.035 ms, 53 buffers). Fix applied in `cache-invalidation.ts` + regression integration test (passed, owner). Details `postgres.md` → P3.1b.
 
-- **P11.2 import done (owner, 2026-12-08):** option A (`kubernetes_manifest` + `for_each` import, field manager `movies-platform-install`, certgen Job outside Tofu). First plan had two phantom diffs in Deployment `envoy-gateway` (`1024Mi` vs server `1Gi`, `imagePullSecrets: []` vs absent) → normalized with a precondition. Apply: 87 imported, 87 changed (manifest written to state), drill destroyed; Deployment generations unchanged; re-plan = no changes. Details: `docs/progress/cloud.md` §4.
+- **P3.1c (2026-12-09):** retention plan measured (`scripts/p3-retention-plan.sql`: backlog batch ~2 ms with or without index; "nothing to delete" batch 21 ms per 100k rows without index vs 0.03 ms with) → owner: no new index; implemented `src/workers/outbox-retention.ts` + runner in the worker (7 days, batch 1000, every 10 min, metrics `outbox_retention_*`); unit + integration tests pass (integration: owner). Details `postgres.md` → P3.1c.
 
-- **P11.2 drift drill done (owner, 2026-12-08):** `kubectl scale --replicas=2` → `kubectl Update scale` owns `.spec.replicas` → `plan` showed only `2 -> 1` → `apply` failed with an SSA field manager conflict (predicted). Owner chose manual revert (option a) over a temporary `force_conflicts = true` (applies to all 58 objects, risk of overriding HPA/cainjector) → `plan` = no changes; `kubectl` stays co-owner of `replicas`. `install.sh` header: fresh-cluster bootstrap only.
+- **P3.1 done (2026-12-09):** step 3 (`scripts/p3-retention-vacuum.sql`, committed in movies_test): 200k rows deleted in 350 ms (200 batches); 200k dead tuples cleaned by autovacuum 31 s later without tuning; heap stays 3627 blocks (freed pages at the start, live tail blocks truncation); 100k new rows land in blocks 0–1428 (space reused, no growth). P3.2 (`CREATE INDEX CONCURRENTLY`) moves into P3.3: the retention index was not needed.
 
-- **P11.3 done (owner, 2026-12-08):** `infra/modules/platform` (no inputs: versions/pins/normalizations coupled; output `import_ids`), root `envs/kind` = module call + root-only `import` + `moved` blocks. Plan `0/0/0` with 87 × `has moved to`; apply rewrote state addresses only; re-plan no changes. One caller → mechanics only, reuse comes with a second environment.
+- **P3.3a/b done (2026-12-09):** `nebula` DESC keyset index 69 MB, 50.7% leaf density, 99.98% fragmentation; `pgstattuple` in `nebula` and `movies_test`. Probe (movies_test, 1M organic inserts): DESC 50% / ASC 90% (38.6 MB); REINDEX of DESC decays to 84% after +10% rows; queries differ little (10k rows: 546 vs 507 buffers) — the win is size. Details `postgres.md` → P3.3.
+- **P3.2 via P3.3 (2026-12-09, owner approved the TS exception):** migrations `1796821249070_movies_created_at_id_asc_idx.ts` (expand: `CREATE INDEX CONCURRENTLY … (created_at, id)`) and `1796821249071_drop_movies_created_at_id_desc_idx.ts` (contract), both `noTransaction()`. Drill: `scripts/p3-cic-insert.pgbench` (insert load), `p3-cic-watch.sql`, `p3-cic-verify.sql` (amcheck `heapallindexed`, pending approval), `p3-cic-cleanup.sql`. Not applied yet.
 
-- **P11.4 sync works (owner, 2026-12-08):** owner approved provider `hashicorp/helm`, CRs via kustomize/kubectl, scope secret + IAM (no S3). ESO v2.15.0 custom endpoint confirmed in source + docs (`AWS_SECRETSMANAGER_ENDPOINT`). Release manifest rejected (namespace `default`, webhook TLS Secret would land in Tofu state) → `helm_release` chart 2.15.0 (`infra/modules/external-secrets`, version-pinned only, `LAB:`). `infra/envs/aws-emulated`: 5 added in Moto (secret, version, policy, role, attachment). ESO pods ready; `deploy/k8s/external-secrets-demo` applied: SecretStore Valid; ExternalSecret first `SecretSyncedError` (created before its store: 2 × `could not get secret data from provider` in the same second), synced by the controller's retry without intervention → Secret `eso-demo` = `hello-from-moto-v1` (pod → `host.docker.internal:5050` → Moto works).
+- **P3.2 done (owner, 2026-12-09):** expand under 200 inserts/s: 17 803 inserts, 0 failed, max lag 28 ms; `bt_index_check(heapallindexed)` passed; new ASC index 39 MB / 89.9%, planner switched to `Index Scan Backward`. Contract (`DROP INDEX CONCURRENTLY`): 12 001 inserts, 0 failed, 0 lock waiters in 137 snapshots. `amcheck` created in `nebula` (owner approval). DESC index gone: 69 → 40 MB.
 
-- **P11.4 done (owner, 2026-12-08):** value update via Tofu → secret version `-/+` (immutable versions), ESO picked up `v2` within `refreshInterval`. Moto restart: ExternalSecret `SecretSyncedError`, Secret kept `v2`; `plan` = 5 to add with `v1` (the `-var` value lives only in state; recovery rebuilds code); new secret ARN after re-create; ESO recovered 120 s after `apply` because of exponential backoff (retries 1…128 s), not after 30 s; `force-sync` not proven (run after the sync). Details `docs/progress/cloud.md` §6.
+- **P3.3 done (2026-12-09):** `n_distinct` target 100 → 1000 moves the estimate 0.73 → 0.94 (actual 0.98) but changes no plan → no `SET STATISTICS`; `pg_buffercache` (approved): 128 MB `shared_buffers` full, heap lifetime hit 68%, RAM 16 GB; visibility map: 47.7% of `movies` pages not all-visible (autovacuum never ran: 20% threshold), one VACUUM (0.92 s, 192 MB WAL) → index-only scan heap fetches 154 890 → 0, buffers −82%; no autovacuum tuning (app queries need the heap anyway). Optional, not run: `shared_buffers` 1 GB experiment. Details `postgres.md` → P3.3c/d.
 
-- **P11.5 workflow green (2026-12-08):** `.github/workflows/ci.yml` (`667fbba`): node (tsc, `npm test`, `k6:typecheck`), promtool, kubeconform, image build + trivy (report only), tofu fmt/validate, `plan` for `aws-emulated` against a Moto service container with a local backend override (owner: option a). Actions pinned by SHA, images by digest, `contents: read`. PR #17 merged by the owner; all six jobs green (public GitHub API). `plan` = `5 to add` confirmed from the log (owner, session 26). Open: deliberate red run (format error), trivy gate after reading the first report. Details `docs/progress/cloud.md` §7.
+- **P3.4 done (2026-12-09, integration tests passed, owner):** `src/infrastructure/postgres-concurrency.int.test.ts` — read-modify-write without lock loses 7 of 8 increments while `version` moves +8; `FOR UPDATE` keeps all 8 at 8× latency; write skew under READ COMMITTED breaks a two-row invariant, SERIALIZABLE aborts one with 40001, bounded retry makes the loser decline. Details `postgres.md` → P3.4.
 
-- **P11.6 chain works (2026-12-08):** D3 revised to **B** (owner): a saved plan is bound to its state, so a CI plan cannot be applied to the owner's MinIO state; the whole chain runs in CI against a throwaway Moto, the owner applies the local environment by hand. `.github/workflows/infra.yml`: PR = plan only; `master` = plan encrypted with OpenTofu `TF_ENCRYPTION` (pbkdf2 + aes_gcm, secret `TOFU_PLAN_PASSPHRASE`) → artifact (1 day) → `apply` gated by Environment `moto-ci` (owner reviewer, `master` only) → sha256 check → apply of the saved plan → empty re-plan. Plan job moved out of `ci.yml`. Run 48093549409 (`c51e02d`, PR #18): all steps green, ≈4.5 min waiting for approval.
+**Next task:** P3.5 pool exhaustion + locks drill — proposal made (session 27, not yet approved): `scripts/p3-lock-drill.sh` holds `FOR UPDATE` on one movie in a background psql, fires 20 parallel PATCH (pool max 10, `statement_timeout` 2 s, pool wait 5 s) + GET of another movie + `/readyz`, snapshots `pg_stat_activity` / `pg_blocking_pids()` / `pg_pool_connections`; hypothesis: one row lock exhausts the pool → whole API and `/readyz` fail, timeouts surface as 500. Fixes proposed only after the drill (write `lock_timeout`, 503/504 mapping, `idle_in_transaction_session_timeout`). Then P3.6 replica lag.
 
-- **P11.6 drills (owner, session 26, 2026-12-08):** `5 to add` → `5 added` → `No changes` read from the log; downloaded artifact is encrypted (JSON envelope `encrypted_data`/`encryption_version`/`meta`, not a zip, no secret string); stale-plan re-run of only `apply` (attempt 2) applied the old plan again — as predicted: every apply starts from an empty state, so Tofu's stale check cannot fire; protection = 1-day retention + approval. Open: reject drill. Details `docs/progress/cloud.md` §8.
+## Owner decisions (2026-12-09)
 
-**Next task:** owner drills (P11.6: reject; P11.5: red run, trivy report → gate), then P11.7 — docs (kind ↔ EKS mapping, managed vs self-hosted decision record, cost estimate, destroy procedure).
+- Plan and order below approved.
+- Retention: processed/published outbox rows deleted after **7 days**; dead-lettered rows are **never** deleted automatically.
+- `CREATE EXTENSION pgstattuple` in the local DB `nebula`: approved (P3.3).
+- Two working local replicas exist (P3.6 runs; the app uses at most one via `PG_REPLICA_*`, currently unset).
+- PgBouncer deferred: the phase plan requires P2 evidence of the need, there is none.
+- TS migrations with `pgm.noTransaction()` allowed only for statements that cannot run in a transaction (P3.2). Extensions created with approval: `pgstattuple` (`nebula`, `movies_test`), `amcheck`, `pg_buffercache` (`nebula`).
+- Keyset index switched to ASC `(created_at, id)`; no `SET STATISTICS`; no per-table autovacuum tuning; `shared_buffers` experiment optional (owner).
 
-## Revised scope — "IaC + CD without a cloud" (owner, 2026-12-08)
-
-**No AWS account, no cost** (owner). The original scope below stays as the reference of what the cloud version would involve; this section is the plan that is executed.
-
-Owner decisions (2026-12-08):
-
-- Tools: **OpenTofu** (not Terraform), **MinIO** (S3-compatible state backend), **Moto** server (AWS API emulator, Apache-2.0, no account). Repository is public (GitHub Actions free).
-- D1 = **a**: existing platform resources from `deploy/k8s/platform/install.sh` are brought under OpenTofu by `import`, the kind cluster is not re-created (where an import into the chosen resource type is impossible, say so before reinstalling anything).
-- D2 = **a**: CI builds and scans the image only; no push to a registry (push to GHCR would publish the image).
-- D3 = **b**: CD = CI publishes the `tofu plan` as an artifact + GitHub Environment with manual approval; `apply` is run by the owner locally. GitOps (Argo CD / Flux) is an optional later step. Self-hosted runner rejected: on a public repo a fork PR could run code on the owner's machine. **Revised at P11.6 (owner, 2026-12-08) → B:** plan → approval → apply of the same plan file in CI against a throwaway Moto (a CI plan cannot be applied to the owner's state); the owner still applies the local environment.
-
-What emulation does **not** cover (record as open items, `LAB:` in code): IAM is not enforced (least privilege only described), no VPC/NAT/security-group networking, no EKS (kind stands in: no node groups, IRSA/Pod Identity, VPC CNI), no RDS/ElastiCache/Amazon MQ (paper decision record only), no OIDC → AWS. A green `plan` against Moto is not proof it works on AWS.
-
-### Facts checked before P11.0 (web search, 2026-12-08)
-
-1. **MinIO: confirmed.** Community Docker images stopped 2025-10-23, community edition is source-only, repo in maintenance mode (announced 2025-12-03; security fixes case by case); last official image `RELEASE.2025-09-07T16-13-09Z` (per a mirror, unverified). Alternatives: Chainguard `minio` image (third-party build), build from source, SeaweedFS / Garage. **Owner decision (2026-12-08): Chainguard `minio` image, pinned by digest**; if the P11.1 lock drill shows no conditional-write support → SeaweedFS.
-2. **OpenTofu `use_lockfile`: since 1.10** (official 1.10 docs; one vendor page says 1.8 — ignored). The lock is a `.tflock` object written with S3 conditional writes (`If-None-Match`): **the S3 store must support conditional writes**, otherwise locking silently doesn't lock — the P11.1 concurrent-plan drill is the proof for the chosen store.
-3. **ESO custom endpoint: plausible, not confirmed.** A community setup points ESO at LocalStack via controller env vars for the Secrets Manager / STS endpoints; exact names not confirmed in official ESO docs, nothing found for Moto. Check at P11.4.
-
-### Steps
+## Steps
 
 | Step | Scope | Proof |
 | --- | --- | --- |
-| P11.0 | `infra/local/compose.yml`: MinIO (or replacement) + Moto server, images pinned by digest; owner installs OpenTofu | `tofu version`; MinIO/Moto health |
-| P11.1 Remote state | S3 backend → MinIO, `use_lockfile`, bucket versioning | two concurrent `tofu plan` → second fails on the lock; restore the previous state version from bucket versioning |
-| P11.2 Platform under Tofu | providers `helm`/`kubernetes` (kind context) take over `install.sh` resources (cert-manager, Envoy Gateway, namespaces) via `import` | `plan` = no changes after import; drift drill: `kubectl` edit → `plan` shows it → `apply` restores |
-| P11.3 Modules | `infra/modules/platform` + root `infra/envs/kind`; provider versions locked (`.terraform.lock.hcl`) | `validate`, `fmt -check`; no-change `plan` after the refactor (`moved {}`, no recreate) |
-| P11.4 AWS-shaped resources via Moto | root `infra/envs/aws-emulated`: S3 bucket, IAM role + policy, Secrets Manager secret → External Secrets Operator in kind syncs it into a Secret | Secret appears in `movies`; `LAB:` IAM not enforced |
-| P11.5 CI (GitHub Actions) | typecheck, `npm test`, `k6:typecheck`, `promtool test rules`, `k8s:validate`, image build + trivy, `tofu fmt/validate` + `plan` for `aws-emulated` (Moto service container); actions pinned by SHA, `permissions: contents: read` | green run on a PR; deliberate format error → red run |
-| P11.6 CD (D3 = b) | plan artifact + GitHub Environment with manual approval; owner applies locally | approval gate visible on a run; applied plan = reviewed artifact |
-| P11.7 Docs | `docs/progress/cloud.md`: kind ↔ EKS mapping, managed vs self-hosted decision record (RDS / ElastiCache / Amazon MQ), cost estimate from public price pages, destroy procedure | `tofu destroy` leaves nothing in Moto/MinIO (listed) |
+| P3.1 Outbox health + retention | (a) size, dead tuples, autovacuum of both outbox tables; (b) `EXPLAIN` of the claim on a synthetic backlog in `movies_test` — cache-invalidation claims `ORDER BY id` over the `(available_at, id)` partial index (relay already matches its index) → fix the order if a Sort is proven (code only); (c) retention: batched delete of done rows older than 7 days, periodic task in the worker process, metrics; dead-lettered kept | `EXPLAIN (ANALYZE, BUFFERS)` before/after, `pg_stat_user_tables` before/after, integration test |
+| P3.2 Online migration | retention index via `CREATE INDEX CONCURRENTLY` (needs a migration outside a transaction — check node-pg-migrate support for SQL files **before** writing the file: the hook forbids editing it afterwards) | writes to the outbox not blocked during the migration (k6 + `pg_locks`) |
+| P3.3 Index bloat + statistics | `movies_created_at_id_idx` ~52% full: `DESC` vs `ASC`, `REINDEX CONCURRENTLY` on a copy; `n_distinct(created_at)` + `SET STATISTICS 1000`; `shared_buffers` vs working set | `pgstatindex.avg_leaf_density`, size, buffers |
+| P3.4 Concurrency | (a) `SELECT … FOR UPDATE` vs ETag/`If-Match`; (b) write skew under Read Committed vs Serializable with bounded retry on `40001` (test-only tables) | integration tests (owner runs) |
+| P3.5 Pool + locks | row lock held in psql + k6: `pg_stat_activity`/`wait_event`, `pg_pool_connections{state="waiting"}`, `statement_timeout` → HTTP status | drill output (owner) |
+| P3.6 Replica lag | `pg_wal_replay_pause()` → PATCH → stale list read; decide which endpoints need `strong`; unblocks the P1 replica-lag alert | reproduced stale read (owner) |
 
-Every `tofu apply`, `kubectl`, docker command is run by the owner.
+Every psql / k6 / migration run is done by the owner (sandbox cannot reach local ports).
 
-Known risks: losing the MinIO bucket = losing state (Tofu forgets resources) → versioning + restore procedure in P11.1; state holds secrets in plain text in MinIO (`LAB:`).
+## Phase plan (moved verbatim from `docs/learning/phases.md`, 2026-12-09)
 
-## Phase plan (moved verbatim from `docs/learning/phases.md`, 2026-12-08)
+#### Phase 3 — PostgreSQL internals and performance
 
-### Phase 11 — AWS, Terraform, EKS and CI/CD
+**Why.** PostgreSQL is the source of truth and the most likely bottleneck. Understanding plans, MVCC and locks is what turns "the DB is slow" into a specific fix.
 
-**Why.** Learn how the same system maps to cloud primitives and how to manage infrastructure as reviewed, reproducible code.
+**Prerequisites.** P1, P2.
 
-**Prerequisites.** P9, P10.
+**Scope / exercises.**
 
-**Scope.**
+- `EXPLAIN (ANALYZE, BUFFERS)`: keyset vs `OFFSET` at deep pages; index-only scans; effect of `VACUUM`/visibility map.
+- Findings from the 1M seed (2026-11-19, `docs/progress/postgres.md`): `movies_created_at_id_idx` ~52% full (inserts at the left edge of a `DESC` index) → compare `ASC` index / `REINDEX` / `pgstatindex`; `n_distinct(created_at)` estimated 0.74 vs actual 0.98 → `SET STATISTICS`; check `shared_buffers` vs working set.
+- Outbox table health: partial index `WHERE processed_at IS NULL AND dead_lettered_at IS NULL`, dead-tuple growth under load, retention/cleanup job for processed rows (now also `message_outbox`), autovacuum tuning. Hypothesis (2026-11-23): the cache-invalidation claim orders by `id` over the `(available_at, id)` index → Sort on a large backlog; check with `EXPLAIN`.
+- ✅ (2026-11-19) Concurrency: lost update reproduced (integration test) and fixed with `If-Match`/ETag → 412; 8 concurrent writers → 1×200 + 7×412. Remaining: compare with `SELECT ... FOR UPDATE`.
+- Isolation levels: demonstrate a write-skew anomaly under Read Committed vs Serializable (with retry on `40001`, bounded).
+- Replica lag: pause replay (`pg_wal_replay_pause()`), PATCH, then GET → observe stale read; decide which endpoints need `strong` consistency (repository already has the parameter).
+- Pool exhaustion and `statement_timeout`: observe `pg_stat_activity`, `wait_event`, lock waits.
+- ◐ Online migration: add a column/index without blocking (`CREATE INDEX CONCURRENTLY`, expand/contract), compatible with the running app version. Expand/contract NOT NULL done (C4, 2026-11-19); `CREATE INDEX CONCURRENTLY` remains.
+- **PgBouncer (only if P2 proves the need).** Trigger: several app instances push server connections toward `max_connections`, or `pg_pool_connections{state="waiting"}` stays > 0 (P1 metrics + `postgres_exporter`). Experiment: transaction pooling in front of the primary; measure connections, p99 and throughput before/after. Known breakages to handle first:
+  - `statement_timeout` is passed as startup `options` → rejected by PgBouncer; `ignore_startup_parameters = options` would silently drop it. Move it to `ALTER ROLE … SET statement_timeout`.
+  - Migrations (node-pg-migrate session advisory lock) must connect directly to PostgreSQL, bypassing PgBouncer.
+  - No session state across transactions (`SET`, `LISTEN/NOTIFY`, session advisory locks); prepared statements need PgBouncer ≥ 1.21 protocol support.
+  - Size `default_pool_size` against the sum of app pools; PgBouncer itself becomes a component to make highly available.
 
-- Terraform fundamentals: remote state (S3 + locking), modules, `plan` review, drift.
-- VPC (public/private subnets, NAT — cost aware), security groups, IAM least privilege, pod-level IAM (IRSA or EKS Pod Identity).
-- EKS cluster + node groups; deploy P9/P10 manifests.
-- Managed vs self-hosted comparison with a written decision: RDS PostgreSQL (+ read replica) vs StatefulSet; ElastiCache vs Redis in cluster; Amazon MQ vs RabbitMQ in cluster. Criteria: operations, failover, cost, observability.
-- Secrets: AWS Secrets Manager + External Secrets (or equivalent).
-- CI/CD: typecheck, tests, image build/scan/push (ECR), `terraform plan` on PR, manual approval for `apply`, deploy via OIDC (no long-lived keys).
-- Budget alarms; destroy procedure after each session.
+**Expected outcomes.** Written notes per experiment with plans and numbers; optimistic concurrency implemented with tests; outbox cleanup strategy.
 
-**Expected outcomes.** Reproducible cloud environment from code; documented cost per hour; a managed-vs-self-hosted decision record.
-
-**Verification.** `terraform validate`/`plan` in CI; smoke tests and k6 against the cloud endpoint; `terraform destroy` leaves nothing billable.
-
-> Safety: every `terraform apply`, `kubectl apply` and cloud action is run by the owner, never automatically by an assistant.
+**Verification.** Integration tests for 409 on version mismatch; before/after `EXPLAIN ANALYZE`; load test showing the effect.

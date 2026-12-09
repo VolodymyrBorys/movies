@@ -23,12 +23,13 @@ async function insertOutboxEvent(fields: {
   attempts?: number;
   lockedBy?: string | null;
   lockedUntilSql?: string;
+  availableAtSql?: string;
 }): Promise<void> {
   await PG.writeQuery(
     `
       INSERT INTO cache_invalidation_outbox
-        (aggregate_type, aggregate_id, event_type, attempts, locked_by, locked_until)
-      VALUES ('movie', 'test', $1, $2, $3, ${fields.lockedUntilSql ?? "NULL"})
+        (aggregate_type, aggregate_id, event_type, attempts, locked_by, locked_until, available_at)
+      VALUES ('movie', 'test', $1, $2, $3, ${fields.lockedUntilSql ?? "NULL"}, ${fields.availableAtSql ?? "now()"})
     `,
     [
       fields.eventType ?? "movies.list.invalidate",
@@ -76,6 +77,19 @@ describe("cache invalidation outbox worker", () => {
     const [event] = await outboxRows();
     expect(event?.attempts).toBe(1);
     expect(event?.processed_at).toBeInstanceOf(Date);
+  });
+
+  it("claims the longest-due events first, not the lowest ids (P3.1b)", async () => {
+    // batchSize = 25. The newest row (highest id) has been due the longest; with the former
+    // ORDER BY id it was left for the next batch.
+    for (let i = 0; i < 25; i += 1) await insertOutboxEvent({});
+    await insertOutboxEvent({ availableAtSql: "now() - interval '1 hour'" });
+
+    expect(await runCacheInvalidationBatch()).toBe(25);
+
+    const rows = await outboxRows(); // ORDER BY id
+    expect(rows.at(-1)?.processed_at).toBeInstanceOf(Date);
+    expect(rows.filter((row) => row.processed_at === null)).toHaveLength(1);
   });
 
   it("schedules a retry with backoff when processing fails", async () => {

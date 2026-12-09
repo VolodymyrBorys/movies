@@ -47,7 +47,10 @@ async function claimBatch(): Promise<OutboxEvent[]> {
               locked_until IS NULL
               OR locked_until < now()
             )
-          ORDER BY id
+          -- Index order of cache_invalidation_outbox_pending_idx: LIMIT stops the scan early.
+          -- ORDER BY id made the planner walk the pkey over every done row (P3.1b:
+          -- 18.8 ms / 4211 buffers vs 0.035 ms / 53 on 200k done + 100k pending).
+          ORDER BY available_at, id
           FOR UPDATE SKIP LOCKED
           LIMIT $1
         )

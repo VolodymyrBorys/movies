@@ -23,11 +23,13 @@ import {
   handleDocumentIngestDelivery,
 } from "./workers/document-ingest-handler.ts";
 import { startOutboxRelay, stopOutboxRelay } from "./workers/outbox-relay-runner.ts";
+import { startOutboxRetention, stopOutboxRetention } from "./workers/outbox-retention-runner.ts";
 import { handleReviewDelivery, REVIEW_CONSUMER_SETTINGS } from "./workers/review-handler.ts";
 
 // Worker process (P5): the only process that talks to RabbitMQ. The API writes to
 // message_outbox; this process relays it (P5.3), consumes review jobs (P5.4) and, with RAG
-// configured for Ollama embeddings, document ingestion requests (P7.4).
+// configured for Ollama embeddings, document ingestion requests (P7.4). It also deletes done
+// rows of both outbox tables after 7 days (P3.1c, every 10 min).
 //
 //   npm run worker      (= node --env-file-if-exists=.env src/worker.ts)
 //
@@ -164,6 +166,7 @@ async function start(): Promise<void> {
   if (isShuttingDown) return;
 
   startOutboxRelay(() => publishChannel.current());
+  startOutboxRetention();
   started = true;
   if (documentConsumer === null) {
     logger.warn(
@@ -228,6 +231,7 @@ async function shutdown(reason: string, exitCode = 0): Promise<void> {
         abortInFlight,
       }),
       stopOutboxRelay(),
+      stopOutboxRetention(),
     ]);
     await publishChannel.close();
     if (connection !== null) await connection.close();
