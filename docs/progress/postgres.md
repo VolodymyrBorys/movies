@@ -251,3 +251,44 @@ Migration `1796821249070_movies_created_at_id_asc_idx.ts` (expand, `noTransactio
 **Contract (owner run 2026-12-09):** `1796821249071_drop_movies_created_at_id_desc_idx.ts` (`DROP INDEX CONCURRENTLY`) under the same pgbench load (60 s): **12 001 inserts, 0 failed, 200.0 tps**, every 5-s interval 193–207 tps, latency 2.5–3.5 ms, schedule lag max 42.6 ms. Lock monitor (`\watch 1`, 137 snapshots 15:09:26–15:11:42): **`lock_waiters` = 0 in every snapshot**; the migration's lock was never caught (the drop finished between two 1-s samples), pgbench's `RowExclusiveLock` seen 3 times. Probe rows (17 803 + 12 001 = 29 804 expected) deleted by `scripts/p3-cic-cleanup.sql` — the DELETE count was not captured. Final state: `movies_pkey` 38 MB + `movies_created_at_id_asc_idx` 40 MB (was 69 MB DESC); keyset plan `Index Scan Backward using movies_created_at_id_asc_idx`.
 
 **Result of P3.2/P3.3a–b:** −29 MB of index (−27% of all `movies` index bytes) that stays dense under time-ordered inserts, swapped online in two migrations with no blocked write. `scripts/seed-movies.sql` report query updated to the new index name. Frozen copy `eval/corpus/postgres.md` (RAG eval) still names the old index — by design, not edited.
+
+### P3.3c — statistics and memory (owner run 2026-12-09)
+
+`scripts/p3-stats-memory.sql` (part A in a transaction + ROLLBACK; `pg_buffercache` created in `nebula`, owner approval), output `docs/perf/runs/p3-3e-stats-memory.txt`.
+
+**A. `n_distinct(created_at)`** (actual 981 007 / 1 000 007 = 0.981):
+
+| | n_distinct | `GROUP BY created_at` estimate | `WHERE created_at = …` estimate | keyset plan |
+| --- | --- | --- | --- | --- |
+| target 100, three ANALYZE runs | −0.729 / −0.738 / −0.714 | 713 697 groups | 1 row | unchanged |
+| target 1000 (300k sample) | −0.939 | 939 128 groups | 1 row | unchanged |
+
+- Sampling noise is visible run to run (±1.2 pp); a 10× sample moves the estimate from ~73% to ~94% of distinct — still below 98%: the sample-based estimator underestimates near-unique columns with a few ties (hypothesis about the estimator, not checked in source).
+- **No plan changed:** `GROUP BY` is a `GroupAggregate` over the already sorted index in both cases (no hash table whose size would depend on the estimate); equality stays 1 row; the keyset query does not use `n_distinct`. Decision: **no `SET STATISTICS`** — Finding 2 is real but harmless for this app. ROLLBACK restored the default target (verified).
+
+**B. `shared_buffers` (128 MB) vs data (424 MB in the DB: heap 338, indexes 40 + 38):**
+
+- `pg_buffercache`: all 16 384 buffers in use; `movies` heap 110 MB (32.6% of it), `movies_created_at_id_asc_idx` 14 MB (35.3%), `movies_pkey` not among the top 10 (< 13 buffers) at that moment; 1003 dirty heap buffers.
+- Lifetime hit ratio (`stats_reset` NULL = never reset): `movies` heap **68.3%** (1.72M blocks read from outside shared_buffers), `movies_pkey` 99.7%, new ASC index 67.7%. A "read" here is not necessarily disk: macOS page cache serves it (`effective_cache_size` = 4 GB is the planner's assumption of that cache).
+- B3 (same range twice): both runs all hits (18 021 / 18 023) — the "cold" run was already warm; the cold/warm comparison did not happen (prediction wrong: the range had been cached by earlier statements).
+- **Unexpected:** that index-only scan over 320k rows did **154 890 heap fetches** — about half of the pages in the newest part of the table are not all-visible in the visibility map, so the index-only scan visits the heap anyway. Autovacuum has not been triggered for `movies` (thresholds: 50 + 0.2 × 1M dead, 1000 + 0.2 × 1M inserted). Not explained yet → P3.3d (VACUUM and the visibility map).
+
+### P3.3d — VACUUM and the visibility map (owner run 2026-12-09)
+
+`scripts/p3-vacuum-vm.sql` (one `VACUUM (VERBOSE) movies` on `nebula`), output `docs/perf/runs/p3-3f-vacuum-vm.txt`.
+
+| | before VACUUM | after |
+| --- | --- | --- |
+| pages not all-visible (`pgstattuple_approx.scanned_percent`) | **47.69%** | 0% |
+| `n_dead_tup` | 39 435 | 0 |
+| same index-only scan (320k rows) | Heap Fetches **154 890**, 18 023 buffers, 57 ms | Heap Fetches **0**, **3 256 buffers (−82%)**, 23 ms |
+| planner cost of that scan | 26 842 | 11 569 (it reads `relallvisible`) |
+
+- **Why the map had decayed:** last vacuum of `movies` was the manual one after the seed (2026-11-19); **autovacuum never ran** (`autovacuum_count` 0). Since then 39 435 dead tuples on 20 303 pages (46.9% of the heap — the probe rows of P3.2 are only the tail; the rest are earlier writes spread over the table) cleared the all-visible bits. Thresholds at 1M rows: 200 051 dead tuples or 201 001 inserts — 20% of the table must change before autovacuum looks at it.
+- **VACUUM cost:** 0.92 s, scanned **100%** of the 43 274 pages although 52% were all-visible (hypothesis: VACUUM skips only runs of ≥ 32 consecutive all-visible pages, and the dirty pages were scattered); removed 39 435 dead item identifiers, 145 index pages deleted in the ASC index; **192 MB of WAL** (25 320 full-page images — first change of each page after a checkpoint) — the replicas receive all of it.
+- Prediction "~20% not all-visible" was wrong (47.7%); "heap fetches → 0, buffers → index only" held.
+- **Effect on this app is small:** the list and GET queries select every column → a plain index scan visits the heap anyway; only index-only scans (counts, id-only reads) profit from the visibility map. Decision: **no per-table autovacuum tuning now**. Production lever if index-only scans or bloat matter: per-table `autovacuum_vacuum_scale_factor` / `autovacuum_vacuum_insert_scale_factor` (e.g. 0.02) so large tables are vacuumed after 2% change instead of 20%.
+
+**`shared_buffers`:** machine RAM 16 GB (owner, `hw.memsize`) → 128 MB is 0.8% (common starting point ~25% of RAM for a dedicated server). The whole DB is 424 MB; the rest is served from the macOS page cache (double buffering). Hypothesis: raising `shared_buffers` to 1 GB would remove `blks_read` for this DB but change latency little, because those reads already come from RAM. Not measured (needs a PostgreSQL restart + k6 run; owner decision).
+
+**P3.3 done** (except the optional `shared_buffers` experiment): DESC → ASC keyset index (−29 MB, online), `n_distinct` analysed (no change needed), buffer cache contents and hit ratios, visibility map + VACUUM.

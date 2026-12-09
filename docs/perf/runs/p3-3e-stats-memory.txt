@@ -1,0 +1,184 @@
+Пейджер не використовується.
+######## A. n_distinct(created_at): sampling, target, what it changes ########
+ actual_distinct |  rows   | actual_ratio 
+-----------------+---------+--------------
+          981007 | 1000007 |       0.9810
+(1 рядок)
+
+BEGIN
+== A1. default target 100 (30 000-row sample): three ANALYZE runs — sampling noise ==
+ANALYZE
+  run  | n_distinct  
+-------+-------------
+ run 1 | -0.72894025
+(1 рядок)
+
+ANALYZE
+  run  | n_distinct 
+-------+------------
+ run 2 | -0.7380183
+(1 рядок)
+
+ANALYZE
+  run  | n_distinct 
+-------+------------
+ run 3 | -0.7138462
+(1 рядок)
+
+== A2. Estimates that depend on n_distinct — target 100 ==
+                                                  QUERY PLAN                                                   
+---------------------------------------------------------------------------------------------------------------
+ GroupAggregate  (cost=0.42..96181.82 rows=713697 width=16)
+   Group Key: created_at
+   ->  Index Only Scan using movies_created_at_id_asc_idx on movies  (cost=0.42..84045.89 rows=999791 width=8)
+(3 рядки)
+
+                                                                   QUERY PLAN                                                                    
+-------------------------------------------------------------------------------------------------------------------------------------------------
+ Index Scan using movies_created_at_id_asc_idx on movies  (cost=0.94..8.96 rows=1 width=337)
+   Index Cond: (created_at = (InitPlan 2).col1)
+   InitPlan 2
+     ->  Result  (cost=0.51..0.52 rows=1 width=8)
+           InitPlan 1
+             ->  Limit  (cost=0.42..0.51 rows=1 width=8)
+                   ->  Index Only Scan Backward using movies_created_at_id_asc_idx on movies movies_1  (cost=0.42..84045.89 rows=999791 width=8)
+(7 рядків)
+
+== A3. target 1000 (300 000-row sample) ==
+ALTER TABLE
+ANALYZE
+     run     | n_distinct 
+-------------+------------
+ target 1000 | -0.9391214
+(1 рядок)
+
+                                                   QUERY PLAN                                                   
+----------------------------------------------------------------------------------------------------------------
+ GroupAggregate  (cost=0.42..98839.98 rows=939128 width=16)
+   Group Key: created_at
+   ->  Index Only Scan using movies_created_at_id_asc_idx on movies  (cost=0.42..84448.67 rows=1000007 width=8)
+(3 рядки)
+
+                                                                    QUERY PLAN                                                                    
+--------------------------------------------------------------------------------------------------------------------------------------------------
+ Index Scan using movies_created_at_id_asc_idx on movies  (cost=0.94..8.96 rows=1 width=337)
+   Index Cond: (created_at = (InitPlan 2).col1)
+   InitPlan 2
+     ->  Result  (cost=0.51..0.52 rows=1 width=8)
+           InitPlan 1
+             ->  Limit  (cost=0.42..0.51 rows=1 width=8)
+                   ->  Index Only Scan Backward using movies_created_at_id_asc_idx on movies movies_1  (cost=0.42..84448.67 rows=1000007 width=8)
+(7 рядків)
+
+== A4. The keyset query does not use n_distinct: plan with target 1000 ==
+                                                      QUERY PLAN                                                       
+-----------------------------------------------------------------------------------------------------------------------
+ Limit  (cost=0.42..3.33 rows=21 width=337)
+   ->  Index Scan Backward using movies_created_at_id_asc_idx on movies  (cost=0.42..138279.16 rows=1000007 width=337)
+(2 рядки)
+
+ROLLBACK
+ created_at_target_after_rollback 
+----------------------------------
+                                 
+(1 рядок)
+
+######## B. shared_buffers vs working set ########
+== B1. Settings and sizes ==
+           name           | setting | unit 
+--------------------------+---------+------
+ effective_cache_size     | 524288  | 8kB
+ effective_io_concurrency | 0       | 
+ random_page_cost         | 4       | 
+ shared_buffers           | 16384   | 8kB
+ work_mem                 | 4096    | kB
+(5 рядків)
+
+ all_relations_in_db 
+---------------------
+ 424 MB
+(1 рядок)
+
+           relname            |    size    
+------------------------------+------------
+ movies                       | 338 MB
+ movies_created_at_id_asc_idx | 40 MB
+ movies_pkey                  | 38 MB
+ review_jobs                  | 8192 bytes
+ documents                    | 8192 bytes
+(5 рядків)
+
+== B2. Hit ratio since the last stats reset (blks_read = not in shared_buffers: OS cache or disk) ==
+ stats_reset 
+-------------
+ 
+(1 рядок)
+
+          relname          | heap_blks_read | heap_blks_hit | heap_hit_pct | idx_blks_read | idx_blks_hit | idx_hit_pct 
+---------------------------+----------------+---------------+--------------+---------------+--------------+-------------
+ movies                    |        1721320 |       3710264 |        68.31 |         37583 |      6900994 |       99.46
+ message_outbox            |             71 |       1980981 |       100.00 |            79 |      1030482 |       99.99
+ cache_invalidation_outbox |              6 |           133 |        95.68 |            76 |       776026 |       99.99
+ review_jobs               |              4 |           100 |        96.15 |            33 |        29928 |       99.89
+ pgmigrations              |             10 |            19 |        65.52 |            16 |           13 |       44.83
+ documents                 |              0 |          1057 |       100.00 |             2 |          303 |       99.34
+ payments                  |              0 |             0 |              |             0 |            0 |            
+ comments                  |              0 |             0 |              |             0 |            0 |            
+(8 рядків)
+
+         indexrelname         | idx_blks_read | idx_blks_hit | hit_pct 
+------------------------------+---------------+--------------+---------
+ movies_pkey                  |         20355 |      6864922 |   99.70
+ movies_created_at_id_asc_idx |         17228 |        36072 |   67.68
+(2 рядки)
+
+== B3. Cold vs warm: one deep-ish range read twice (2nd run should be all hits) ==
+                                                                                   QUERY PLAN                                                                                   
+--------------------------------------------------------------------------------------------------------------------------------------------------------------------------------
+ Aggregate  (cost=26841.67..26841.68 rows=1 width=8) (actual time=31.857..31.857 rows=1 loops=1)
+   Buffers: shared hit=18021 read=2
+   ->  Limit  (cost=24929.72..26591.67 rows=20000 width=24) (actual time=29.106..31.382 rows=20000 loops=1)
+         Buffers: shared hit=18021 read=2
+         ->  Index Only Scan Backward using movies_created_at_id_asc_idx on movies  (cost=0.42..83098.64 rows=1000007 width=24) (actual time=0.154..24.787 rows=320000 loops=1)
+               Heap Fetches: 154890
+               Buffers: shared hit=18021 read=2
+ Planning:
+   Buffers: shared hit=11
+ Planning Time: 0.150 ms
+ Execution Time: 31.867 ms
+(11 рядків)
+
+                                                                                   QUERY PLAN                                                                                   
+--------------------------------------------------------------------------------------------------------------------------------------------------------------------------------
+ Aggregate  (cost=26841.67..26841.68 rows=1 width=8) (actual time=30.294..30.294 rows=1 loops=1)
+   Buffers: shared hit=18023
+   ->  Limit  (cost=24929.72..26591.67 rows=20000 width=24) (actual time=27.875..29.838 rows=20000 loops=1)
+         Buffers: shared hit=18023
+         ->  Index Only Scan Backward using movies_created_at_id_asc_idx on movies  (cost=0.42..83098.64 rows=1000007 width=24) (actual time=0.094..23.391 rows=320000 loops=1)
+               Heap Fetches: 154890
+               Buffers: shared hit=18023
+ Planning Time: 0.026 ms
+ Execution Time: 30.300 ms
+(9 рядків)
+
+== B4. What is in shared_buffers now (pg_buffercache) ==
+CREATE EXTENSION
+ used_buffers | total_buffers 
+--------------+---------------
+        16384 |         16384
+(1 рядок)
+
+             relname             | buffers | cached | pct_of_relation | dirty | avg_usage 
+---------------------------------+---------+--------+-----------------+-------+-----------
+ movies                          |   14087 | 110 MB |            32.6 |  1003 |      2.33
+ movies_created_at_id_asc_idx    |    1798 | 14 MB  |            35.3 |     0 |      2.26
+ pg_attribute                    |      48 | 384 kB |            69.6 |     2 |      3.25
+ pg_proc                         |      42 | 336 kB |            40.8 |     8 |      2.12
+ pg_class                        |      18 | 144 kB |           128.6 |     2 |      3.28
+ pg_proc_proname_args_nsp_index  |      15 | 120 kB |            44.1 |     1 |      1.47
+ pg_operator                     |      14 | 112 kB |           100.0 |     0 |      4.07
+ pg_rewrite                      |      13 | 104 kB |            86.7 |     2 |      1.38
+ pg_statistic                    |      13 | 104 kB |            48.1 |     2 |      2.54
+ pg_attribute_relid_attnum_index |      13 | 104 kB |           100.0 |     1 |      4.23
+(10 рядків)
+
