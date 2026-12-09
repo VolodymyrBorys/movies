@@ -39,6 +39,7 @@ beforeEach(() => {
   vi.mocked(REDIS.get).mockResolvedValue(null);
   vi.mocked(REDIS.set).mockResolvedValue(undefined);
   vi.mocked(PG.readQuery).mockResolvedValue({ rows: [] } as never);
+  vi.mocked(PG.writeQuery).mockResolvedValue({ rows: [] } as never);
 });
 
 describe("MovieService.getMovies cache metrics", () => {
@@ -50,17 +51,22 @@ describe("MovieService.getMovies cache metrics", () => {
     expect(await cacheResult("hit")).toBe(1);
     expect(await cacheResult("miss")).toBe(0);
     expect(PG.readQuery).not.toHaveBeenCalled();
+    expect(PG.writeQuery).not.toHaveBeenCalled();
   });
 
-  it("counts a miss and reads PostgreSQL", async () => {
+  // P3.6 regression: a miss fills the cache, so it must not read a lagging replica
+  // (drill: stale page cached for a full TTL after the replica caught up).
+  it("counts a miss and fills the cache from the primary, not the replica", async () => {
     await service.getMovies({ limit: 5, sort: "desc" });
 
     expect(await cacheResult("miss")).toBe(1);
     expect(await cacheResult("hit")).toBe(0);
-    expect(PG.readQuery).toHaveBeenCalledTimes(1);
+    expect(PG.writeQuery).toHaveBeenCalledTimes(1);
+    expect(PG.readQuery).not.toHaveBeenCalled();
+    expect(REDIS.set).toHaveBeenCalledTimes(1);
   });
 
-  it("counts an error when Redis fails and still serves from PostgreSQL", async () => {
+  it("counts an error when Redis fails and serves from the replica (nothing is cached)", async () => {
     vi.mocked(REDIS.getMoviesListVersion).mockRejectedValue(new Error("redis down"));
 
     const page = await service.getMovies({ limit: 5, sort: "desc" });
@@ -68,6 +74,9 @@ describe("MovieService.getMovies cache metrics", () => {
     expect(page).toEqual({ data: [], hasMore: false, nextCursor: null });
     expect(await cacheResult("error")).toBe(1);
     expect(await cacheResult("miss")).toBe(0);
+    expect(PG.readQuery).toHaveBeenCalledTimes(1);
+    expect(PG.writeQuery).not.toHaveBeenCalled();
+    expect(REDIS.set).not.toHaveBeenCalled();
   });
 
   it("does not count lookups rejected by validation", async () => {

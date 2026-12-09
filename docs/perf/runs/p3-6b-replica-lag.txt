@@ -1,0 +1,136 @@
+db=nebula primary=:5432 replica=:5433 pause=5s
+movie A=b8e7b4b1-7018-4e53-a59f-d2f504cf9a24 status=published version=6; movies-api:read sessions on R1: 1
+out=/var/folders/nt/cxmvsqk50ngf3wpdnpclzgj00000gn/T//p3-6b.BVk5n0
+[t=284 ms] R1 replay state: paused
+
+=== b: read-your-writes across primary and replica
+[t=331 ms] PATCH A → 200, version 7
+[t=371 ms] GET /v1/movies/A (primary) → 200, version 7, ETag "7"
+[t=396 ms] GET /v1/movies?limit=62 (R1, cache miss) → 200, A version 6
+[t=421 ms] PATCH A with If-Match: "6" (version from the list) → 412 "code":"PRECONDITION_FAILED"
+[t=442 ms] /readyz → 200 {"status":"ready","shuttingDown":false,"checks":{"postgres_write":"up","postgres_read":"up","redis":"up"}}
+[t=451 ms] lag snapshot:
+  primary (R1 = slot nebula_replica1):
+    slot_name    |   state   | replay_lsn | replay_behind_bytes | flush_behind_bytes |   replay_lag    | slot_wal_retained 
+-----------------+-----------+------------+---------------------+--------------------+-----------------+-------------------
+ nebula_replica1 | streaming | 3/A1000000 |               22480 |                  0 | 00:00:00.001285 | 0 bytes
+ nebula_replica2 | streaming | 3/A10057D0 |                   0 |                  0 | 00:00:00.005504 | 0 bytes
+(2 рядки)
+
+  R1:
+ pause_state | received_not_replayed_bytes | since_last_replayed_xact | a_version_on_r1 
+-------------+-----------------------------+--------------------------+-----------------
+ paused      |                       22480 | 01:04:10.468             |               6
+(1 рядок)
+
+
+=== c: list cache filled from the paused replica
+[t=530 ms] PATCH A → 200, version 8
+[t=553 ms] poll 1: list → 200, A version 6 (STALE)
+[t=1617 ms] poll 2: list → 200, A version 6 (STALE)
+[t=2678 ms] poll 3: list → 200, A version 6 (STALE)
+[t=3762 ms] poll 4: list → 200, A version 6 (STALE)
+[t=4837 ms] poll 5: list → 200, A version 6 (STALE)
+[t=5921 ms] poll 6: list → 200, A version 6 (STALE)
+[t=5961 ms] lag snapshot before resume:
+  primary (R1 = slot nebula_replica1):
+    slot_name    |   state   | replay_lsn | replay_behind_bytes | flush_behind_bytes |   replay_lag    | slot_wal_retained 
+-----------------+-----------+------------+---------------------+--------------------+-----------------+-------------------
+ nebula_replica1 | streaming | 3/A1000000 |               23736 |                  0 | 00:00:00.484326 | 0 bytes
+ nebula_replica2 | streaming | 3/A1005CB8 |                   0 |                  0 | 00:00:00.000305 | 0 bytes
+(2 рядки)
+
+  R1:
+ pause_state | received_not_replayed_bytes | since_last_replayed_xact | a_version_on_r1 
+-------------+-----------------------------+--------------------------+-----------------
+ paused      |                       23736 | 01:04:15.979             |               6
+(1 рядок)
+
+[t=6035 ms] R1 replay resumed
+[t=6085 ms] R1 catch-up: A version on R1 = 8 (want 8) after 50 ms
+[t=7146 ms] poll 7: list → 200, A version 6 (STALE)
+[t=8210 ms] poll 8: list → 200, A version 6 (STALE)
+[t=9280 ms] poll 9: list → 200, A version 6 (STALE)
+[t=10341 ms] poll 10: list → 200, A version 6 (STALE)
+[t=11405 ms] poll 11: list → 200, A version 6 (STALE)
+[t=12469 ms] poll 12: list → 200, A version 6 (STALE)
+[t=13533 ms] poll 13: list → 200, A version 6 (STALE)
+[t=14600 ms] poll 14: list → 200, A version 6 (STALE)
+[t=15660 ms] poll 15: list → 200, A version 6 (STALE)
+[t=16729 ms] poll 16: list → 200, A version 6 (STALE)
+[t=17792 ms] poll 17: list → 200, A version 6 (STALE)
+[t=18860 ms] poll 18: list → 200, A version 6 (STALE)
+[t=19924 ms] poll 19: list → 200, A version 6 (STALE)
+[t=20978 ms] poll 20: list → 200, A version 6 (STALE)
+[t=22025 ms] poll 21: list → 200, A version 6 (STALE)
+[t=23085 ms] poll 22: list → 200, A version 6 (STALE)
+[t=24153 ms] poll 23: list → 200, A version 6 (STALE)
+[t=25215 ms] poll 24: list → 200, A version 6 (STALE)
+[t=26285 ms] poll 25: list → 200, A version 6 (STALE)
+[t=27353 ms] poll 26: list → 200, A version 6 (STALE)
+[t=28398 ms] poll 27: list → 200, A version 6 (STALE)
+[t=29449 ms] poll 28: list → 200, A version 6 (STALE)
+[t=30515 ms] poll 29: list → 200, A version 6 (STALE)
+[t=31579 ms] poll 30: list → 200, A version 6 (STALE)
+[t=32618 ms] poll 31: list → 200, A version 6 (STALE)
+[t=33681 ms] poll 32: list → 200, A version 6 (STALE)
+[t=34757 ms] poll 33: list → 200, A version 6 (STALE)
+[t=35829 ms] poll 34: list → 200, A version 6 (STALE)
+[t=36891 ms] poll 35: list → 200, A version 6 (STALE)
+[t=37958 ms] poll 36: list → 200, A version 6 (STALE)
+[t=39020 ms] poll 37: list → 200, A version 6 (STALE)
+[t=40086 ms] poll 38: list → 200, A version 6 (STALE)
+[t=41146 ms] poll 39: list → 200, A version 6 (STALE)
+[t=42222 ms] poll 40: list → 200, A version 6 (STALE)
+[t=43269 ms] poll 41: list → 200, A version 6 (STALE)
+[t=44338 ms] poll 42: list → 200, A version 6 (STALE)
+[t=45399 ms] poll 43: list → 200, A version 6 (STALE)
+[t=46446 ms] poll 44: list → 200, A version 6 (STALE)
+[t=47504 ms] poll 45: list → 200, A version 6 (STALE)
+[t=48566 ms] poll 46: list → 200, A version 6 (STALE)
+[t=49639 ms] poll 47: list → 200, A version 6 (STALE)
+[t=50684 ms] poll 48: list → 200, A version 6 (STALE)
+[t=51741 ms] poll 49: list → 200, A version 6 (STALE)
+[t=52809 ms] poll 50: list → 200, A version 6 (STALE)
+[t=53886 ms] poll 51: list → 200, A version 6 (STALE)
+[t=54946 ms] poll 52: list → 200, A version 6 (STALE)
+[t=56006 ms] poll 53: list → 200, A version 6 (STALE)
+[t=57066 ms] poll 54: list → 200, A version 6 (STALE)
+[t=58139 ms] poll 55: list → 200, A version 6 (STALE)
+[t=59201 ms] poll 56: list → 200, A version 6 (STALE)
+[t=60271 ms] poll 57: list → 200, A version 6 (STALE)
+[t=61337 ms] poll 58: list → 200, A version 6 (STALE)
+[t=62404 ms] poll 59: list → 200, A version 6 (STALE)
+[t=63456 ms] poll 60: list → 200, A version 6 (STALE)
+[t=64516 ms] poll 61: list → 200, A version 6 (STALE)
+[t=65562 ms] poll 62: list → 200, A version 6 (STALE)
+[t=66622 ms] poll 63: list → 200, A version 6 (STALE)
+[t=67682 ms] poll 64: list → 200, A version 6 (STALE)
+[t=68725 ms] poll 65: list → 200, A version 6 (STALE)
+[t=69786 ms] poll 66: list → 200, A version 6 (STALE)
+[t=70836 ms] poll 67: list → 200, A version 6 (STALE)
+[t=71901 ms] poll 68: list → 200, A version 6 (STALE)
+[t=72967 ms] poll 69: list → 200, A version 6 (STALE)
+[t=74014 ms] poll 70: list → 200, A version 6 (STALE)
+[t=75072 ms] poll 71: list → 200, A version 6 (STALE)
+[t=76128 ms] poll 72: list → 200, A version 6 (STALE)
+[t=77208 ms] poll 73: list → 200, A version 8 (fresh)
+
+=== summary
+versions: before=6 after b PATCH=7 list showed=6 after c PATCH=8 primary now=8
+list fresh 71190 ms after replay resumed (76696 ms after the PATCH)
+R1 after the drill:
+  primary (R1 = slot nebula_replica1):
+    slot_name    |   state   | replay_lsn | replay_behind_bytes | flush_behind_bytes |   replay_lag    | slot_wal_retained 
+-----------------+-----------+------------+---------------------+--------------------+-----------------+-------------------
+ nebula_replica1 | streaming | 3/A2000068 |                   0 |                  0 | 00:00:00.002493 | 0 bytes
+ nebula_replica2 | streaming | 3/A2000068 |                   0 |                  0 | 00:00:00.001567 | 0 bytes
+(2 рядки)
+
+  R1:
+ pause_state | received_not_replayed_bytes | since_last_replayed_xact | a_version_on_r1 
+-------------+-----------------------------+--------------------------+-----------------
+ not paused  |                           0 | 00:01:11.287             |               8
+(1 рядок)
+
+bodies/headers: /var/folders/nt/cxmvsqk50ngf3wpdnpclzgj00000gn/T//p3-6b.BVk5n0

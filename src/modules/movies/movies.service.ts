@@ -52,9 +52,6 @@ export class MovieService {
     let cacheAvailable = true;
     let cacheKey: string | null = null;
 
-    // if we need strong consistency await moviesRepository.getMovies(limit, cursor, sort, 'strong');
-    // it need to call this method before cache layer because redis has stale data from replica
-
     try {
       const listVersion = await REDIS.getMoviesListVersion();
       cacheKey = `movies:v1:list:v${listVersion}:limit:${limit}:sort:${sort}:cursor:${cursor === null ? "first" : encodeMovieCursor(cursor)}`;
@@ -72,7 +69,15 @@ export class MovieService {
       logger.error({ err: error }, "Movies cache read failed; using PostgreSQL");
     }
 
-    const page = await moviesRepository.getMovies(limit, cursor, sort);
+    // P3.6 (drill: docs/progress/postgres.md → P3.6b/c): a page that will be CACHED is read
+    // from the primary. Filled from a lagging replica, it was stored under the freshly bumped
+    // list version and served stale for a whole TTL after the replica caught up (50 ms of
+    // lag → 71 s of stale lists). Nothing is cached when Redis fails, so that read stays on
+    // the replica: staleness is then bounded by the lag, and the offload matters most then.
+    // Cost: cache misses (~0.02% of list reads in P2.1) load the primary, incl. the miss
+    // burst after each version bump (P2.5, not measured).
+    const consistency = cacheAvailable && cacheKey !== null ? "strong" : "eventual";
+    const page = await moviesRepository.getMovies(limit, cursor, sort, consistency);
 
     if (cacheAvailable && cacheKey !== null) {
       try {

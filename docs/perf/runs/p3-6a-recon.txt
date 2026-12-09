@@ -1,0 +1,233 @@
+################ port 5432
+Пейджер не використовується.
+Null відображається як "(null)".
+=== server
+                                                           version                                                            | port |   db   | is_standby |          now           
+------------------------------------------------------------------------------------------------------------------------------+------+--------+------------+------------------------
+ PostgreSQL 17.12 (Homebrew) on aarch64-apple-darwin27.2.0, compiled by Apple clang version 21.0.0 (clang-2100.4.1.1), 64-bit | 5432 | nebula | f          | 2026-12-09 18:08:19+02
+(1 рядок)
+
+=== who am I (privileges needed for the drill)
+ current_user | superuser | pg_monitor | can_pause_replay | can_resume_replay 
+--------------+-----------+------------+------------------+-------------------
+ volodymyr    | t         | t          | t                | t
+(1 рядок)
+
+=== replication settings
+             name             | setting |  unit  |       source       
+------------------------------+---------+--------+--------------------
+ hot_standby                  | on      | (null) | configuration file
+ hot_standby_feedback         | off     | (null) | default
+ max_replication_slots        | 10      | (null) | configuration file
+ max_slot_wal_keep_size       | -1      | MB     | default
+ max_standby_streaming_delay  | 30000   | ms     | default
+ max_wal_senders              | 10      | (null) | configuration file
+ primary_slot_name            |         | (null) | default
+ recovery_min_apply_delay     | 0       | ms     | default
+ synchronous_commit           | on      | (null) | default
+ synchronous_standby_names    |         | (null) | default
+ track_commit_timestamp       | off     | (null) | default
+ wal_keep_size                | 128     | MB     | configuration file
+ wal_level                    | replica | (null) | configuration file
+ wal_receiver_status_interval | 10      | s      | default
+(14 рядків)
+
+=== databases on this server (physical replication copies all of them)
+      datname       
+--------------------
+ movies_p51_scratch
+ movies_test
+ nebula
+ postgres
+(4 рядки)
+
+=== app data visible here (same on all servers => the replica serves nebula)
+ movies_table_exists 
+---------------------
+ t
+(1 рядок)
+
+ movies_rows |   newest_created_at    | max_version 
+-------------+------------------------+-------------
+     1000007 | 2026-12-01 10:49:44+02 |           6
+(1 рядок)
+
+=== logical replication (a logical subscriber is NOT in recovery and is writable)
+ pubname | puballtables 
+---------+--------------
+(0 рядків)
+
+ subname | subenabled 
+---------+------------
+(0 рядків)
+
+=== PRIMARY: current WAL position
+ current_lsn 
+-------------
+ 3/A0000000
+(1 рядок)
+
+=== PRIMARY: connected standbys (pg_stat_replication)
+  pid  | application_name | client_addr |   state   | sync_state | sync_priority |  sent_lsn  | write_lsn  | flush_lsn  | replay_lsn | replay_lag_bytes |    write_lag    |    flush_lag    |   replay_lag    |         reply_time         
+-------+------------------+-------------+-----------+------------+---------------+------------+------------+------------+------------+------------------+-----------------+-----------------+-----------------+----------------------------
+  8360 | walreceiver      | ::1         | streaming | async      |             0 | 3/A0000000 | 3/A0000000 | 3/A0000000 | 3/A0000000 |                0 | 00:00:00.005608 | 00:00:00.005608 | 00:00:00.000915 | 2026-12-09 18:08:19.958+02
+ 87622 | walreceiver      | ::1         | streaming | async      |             0 | 3/A0000000 | 3/A0000000 | 3/A0000000 | 3/A0000000 |                0 | 00:00:00.005159 | 00:00:00.005159 | 00:00:00.001226 | 2026-12-09 18:08:19.958+02
+(2 рядки)
+
+=== PRIMARY: replication slots (an inactive or paused consumer makes the primary keep WAL)
+    slot_name    | slot_type | database | active | wal_status | restart_lsn | wal_retained | safe_wal_size 
+-----------------+-----------+----------+--------+------------+-------------+--------------+---------------
+ nebula_replica1 | physical  | (null)   | t      | reserved   | 3/A0000000  | 0 bytes      | (null)
+ nebula_replica2 | physical  | (null)   | t      | reserved   | 3/A0000000  | 0 bytes      | (null)
+(2 рядки)
+
+################ port 5433
+Пейджер не використовується.
+Null відображається як "(null)".
+=== server
+                                                           version                                                            | port |   db   | is_standby |          now           
+------------------------------------------------------------------------------------------------------------------------------+------+--------+------------+------------------------
+ PostgreSQL 17.12 (Homebrew) on aarch64-apple-darwin27.2.0, compiled by Apple clang version 21.0.0 (clang-2100.4.1.1), 64-bit | 5433 | nebula | t          | 2026-12-09 18:08:20+02
+(1 рядок)
+
+=== who am I (privileges needed for the drill)
+ current_user | superuser | pg_monitor | can_pause_replay | can_resume_replay 
+--------------+-----------+------------+------------------+-------------------
+ volodymyr    | t         | t          | t                | t
+(1 рядок)
+
+=== replication settings
+             name             |     setting     |  unit  |       source       
+------------------------------+-----------------+--------+--------------------
+ hot_standby                  | on              | (null) | configuration file
+ hot_standby_feedback         | off             | (null) | default
+ max_replication_slots        | 10              | (null) | configuration file
+ max_slot_wal_keep_size       | -1              | MB     | default
+ max_standby_streaming_delay  | 30000           | ms     | default
+ max_wal_senders              | 10              | (null) | configuration file
+ primary_slot_name            | nebula_replica1 | (null) | configuration file
+ recovery_min_apply_delay     | 0               | ms     | default
+ synchronous_commit           | on              | (null) | default
+ synchronous_standby_names    |                 | (null) | default
+ track_commit_timestamp       | off             | (null) | default
+ wal_keep_size                | 128             | MB     | configuration file
+ wal_level                    | replica         | (null) | configuration file
+ wal_receiver_status_interval | 10              | s      | default
+(14 рядків)
+
+=== databases on this server (physical replication copies all of them)
+      datname       
+--------------------
+ movies_p51_scratch
+ movies_test
+ nebula
+ postgres
+(4 рядки)
+
+=== app data visible here (same on all servers => the replica serves nebula)
+ movies_table_exists 
+---------------------
+ t
+(1 рядок)
+
+ movies_rows |   newest_created_at    | max_version 
+-------------+------------------------+-------------
+     1000007 | 2026-12-01 10:49:44+02 |           6
+(1 рядок)
+
+=== logical replication (a logical subscriber is NOT in recovery and is writable)
+ pubname | puballtables 
+---------+--------------
+(0 рядків)
+
+ subname | subenabled 
+---------+------------
+(0 рядків)
+
+=== STANDBY: receive / replay position and lag
+ receive_lsn | replay_lsn | received_not_replayed_bytes |   last_replayed_xact_at    | since_last_replayed_xact | replay_pause_state 
+-------------+------------+-----------------------------+----------------------------+--------------------------+--------------------
+ 3/A0000000  | 3/A0000000 |                           0 | 2026-12-09 17:43:23.313+02 | 00:24:57.761             | not paused
+(1 рядок)
+
+=== STANDBY: WAL receiver (conninfo omitted)
+  status   | sender_host | sender_port |    slot_name    | written_lsn | flushed_lsn | latest_end_lsn |   last_msg_receipt_time    |      latest_end_time       
+-----------+-------------+-------------+-----------------+-------------+-------------+----------------+----------------------------+----------------------------
+ streaming | localhost   |        5432 | nebula_replica1 | 3/A0000000  | 3/A0000000  | 3/A0000000     | 2026-12-09 18:08:19.958+02 | 2026-12-09 18:08:19.953+02
+(1 рядок)
+
+################ port 5434
+Пейджер не використовується.
+Null відображається як "(null)".
+=== server
+                                                           version                                                            | port |   db   | is_standby |          now           
+------------------------------------------------------------------------------------------------------------------------------+------+--------+------------+------------------------
+ PostgreSQL 17.12 (Homebrew) on aarch64-apple-darwin27.2.0, compiled by Apple clang version 21.0.0 (clang-2100.4.1.1), 64-bit | 5434 | nebula | t          | 2026-12-09 18:08:21+02
+(1 рядок)
+
+=== who am I (privileges needed for the drill)
+ current_user | superuser | pg_monitor | can_pause_replay | can_resume_replay 
+--------------+-----------+------------+------------------+-------------------
+ volodymyr    | t         | t          | t                | t
+(1 рядок)
+
+=== replication settings
+             name             |     setting     |  unit  |       source       
+------------------------------+-----------------+--------+--------------------
+ hot_standby                  | on              | (null) | configuration file
+ hot_standby_feedback         | off             | (null) | default
+ max_replication_slots        | 10              | (null) | configuration file
+ max_slot_wal_keep_size       | -1              | MB     | default
+ max_standby_streaming_delay  | 30000           | ms     | default
+ max_wal_senders              | 10              | (null) | configuration file
+ primary_slot_name            | nebula_replica2 | (null) | configuration file
+ recovery_min_apply_delay     | 0               | ms     | default
+ synchronous_commit           | on              | (null) | default
+ synchronous_standby_names    |                 | (null) | default
+ track_commit_timestamp       | off             | (null) | default
+ wal_keep_size                | 128             | MB     | configuration file
+ wal_level                    | replica         | (null) | configuration file
+ wal_receiver_status_interval | 10              | s      | default
+(14 рядків)
+
+=== databases on this server (physical replication copies all of them)
+      datname       
+--------------------
+ movies_p51_scratch
+ movies_test
+ nebula
+ postgres
+(4 рядки)
+
+=== app data visible here (same on all servers => the replica serves nebula)
+ movies_table_exists 
+---------------------
+ t
+(1 рядок)
+
+ movies_rows |   newest_created_at    | max_version 
+-------------+------------------------+-------------
+     1000007 | 2026-12-01 10:49:44+02 |           6
+(1 рядок)
+
+=== logical replication (a logical subscriber is NOT in recovery and is writable)
+ pubname | puballtables 
+---------+--------------
+(0 рядків)
+
+ subname | subenabled 
+---------+------------
+(0 рядків)
+
+=== STANDBY: receive / replay position and lag
+ receive_lsn | replay_lsn | received_not_replayed_bytes |   last_replayed_xact_at    | since_last_replayed_xact | replay_pause_state 
+-------------+------------+-----------------------------+----------------------------+--------------------------+--------------------
+ 3/A0000000  | 3/A0000000 |                           0 | 2026-12-09 17:43:23.313+02 | 00:24:58.495             | not paused
+(1 рядок)
+
+=== STANDBY: WAL receiver (conninfo omitted)
+  status   | sender_host | sender_port |    slot_name    | written_lsn | flushed_lsn | latest_end_lsn |   last_msg_receipt_time    |      latest_end_time       
+-----------+-------------+-------------+-----------------+-------------+-------------+----------------+----------------------------+----------------------------
+ streaming | localhost   |        5432 | nebula_replica2 | 3/A0000000  | 3/A0000000  | 3/A0000000     | 2026-12-09 18:08:19.958+02 | 2026-12-09 18:08:19.953+02
+(1 рядок)
+

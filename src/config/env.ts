@@ -185,8 +185,13 @@ export function loadConfig(source: NodeJS.ProcessEnv): AppConfig {
 
   const env = result.data;
 
+  // Same "set" rule as the superRefine above (!== undefined): an empty password is a valid
+  // value (local trust auth). A truthiness check here silently dropped the replica when
+  // PG_REPLICA_PASSWORD was empty — reads went to the primary with no error (P3.6b preflight).
   const replica: PgConnectionConfig | null =
-    env.PG_REPLICA_HOST && env.PG_REPLICA_USER && env.PG_REPLICA_PASSWORD
+    env.PG_REPLICA_HOST !== undefined &&
+    env.PG_REPLICA_USER !== undefined &&
+    env.PG_REPLICA_PASSWORD !== undefined
       ? Object.freeze({
           host: env.PG_REPLICA_HOST,
           port: env.PG_REPLICA_PORT,

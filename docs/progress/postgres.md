@@ -371,3 +371,65 @@ Predictions vs result: "503 in ~0.5-s waves, no pool timeout, B → 200" held; "
 **Run 3 after items 3 + 4 (owner, 2026-12-09, `docs/perf/runs/p3-5-lock-drill-run3.txt`):** PATCH 40 × 503 `RESOURCE_LOCKED` in 0.60–2.77 s (as run 2); `GET /v1/movies/B` 200 in 1.68 s; **`/readyz` 200 in 3 ms during the lock** (`postgres_write: up`; was 503 in runs 1–2); recovery 200/200, `version` 3 → 4. Samples now separate the pools: `movies-api:write` = the 10 lock waiters (1 × `transactionid` + 9 × `tuple`), `movies-api:read` and `movies-api:health-write|read` idle, write pool `waiting` 31 → 13 → 0. All predictions held.
 
 Correction to finding 5: 8 idle sessions still named `movies-api:primary` appear in every sample of run 3 with ages that keep resetting (periodic use) — the API was restarted on the new code, so they most likely belong to the **worker process still running the old code** (same `PgService`, old hardcoded name). The "9 idle read-pool sessions" of run 1 were therefore probably the worker as well (hypothesis; check after a worker restart: expect `movies-worker:write|read`).
+
+## P3.6 Replica lag
+
+### P3.6a — replication recon (owner run 2026-12-09, `scripts/p3-replica-recon.sql`, output `docs/perf/runs/p3-6a-recon.txt`)
+
+| | primary :5432 | R1 :5433 | R2 :5434 |
+| --- | --- | --- | --- |
+| role | primary | standby, `hot_standby` on | standby, `hot_standby` on |
+| replication | — | physical streaming, **async** (`synchronous_standby_names` empty), slot `nebula_replica1` | same, slot `nebula_replica2` |
+| position | `3/A0000000` | receive = replay = `3/A0000000` (0 bytes behind) | same |
+| `movies` | 1 000 007 rows, max `version` 6 | identical | identical |
+| version | PostgreSQL 17.12 (Homebrew) | same | same |
+
+All three servers hold all databases (`nebula`, `movies_test`, …) — physical replication copies the cluster. User `volodymyr` is superuser + `pg_monitor` on all → can run `pg_wal_replay_pause()/resume()`.
+
+Findings:
+
+1. **Time-based lag lies on an idle primary:** both standbys show `now() - pg_last_xact_replay_timestamp()` = **24 min 58 s** with **0 bytes** behind — no transaction committed on the primary since 17:43. Any alert on that expression (postgres_exporter's standby-side lag is this formula) fires on a quiet system. The alert must use bytes (`pg_wal_lsn_diff`) or the primary-side `replay_lag`, or combine time with "bytes > 0".
+2. **`max_slot_wal_keep_size = -1` (unlimited) with two active physical slots:** a standby that disconnects keeps its slot's `restart_lsn`, and the primary retains WAL until the disk fills — the slot protects the replica at the cost of the primary. Production sets a cap (the slot is then invalidated, the replica needs a re-clone) and alerts on `wal_retained`. Not changed here (owner's local server config).
+3. **Pausing replay should not make the primary retain WAL** (hypothesis): a physical slot's `restart_lsn` follows the standby's *flush* position, and the WAL receiver keeps receiving/flushing while replay is paused — the unreplayed WAL piles up in the standby's `pg_wal` instead. To be measured in P3.6b (slot `wal_retained` during the pause).
+4. `hot_standby_feedback` off + `max_standby_streaming_delay` 30 s: a replica query that conflicts with replayed cleanup can be cancelled after 30 s; app reads are capped by `statement_timeout` 2 s, so not expected to matter.
+
+### P3.6b preflight — the replica was never used (2026-12-09)
+
+First drill attempt stopped in its preflight: no `movies-api:read` session on R1 although `.env` has all four `PG_REPLICA_*`. Cause (reproduced with `loadConfig`): validation counts a variable as set when it is `!== undefined`, but the replica object was built with `HOST && USER && PASSWORD` — the owner's `PG_REPLICA_PASSWORD` is empty (local trust auth), `""` is falsy → `replica = null` → reads silently went to the primary. Fixed in `src/config/env.ts` (same `!== undefined` rule), regression tests in `env.test.ts` (empty password → replica, partial → fail fast). This also explains `movies-api:read` on the primary in P3.5 run 3. Lesson: a "fallback to primary" with no log line hides misconfiguration — the drill preflight (session must exist on the replica) caught it.
+
+### P3.6b/c — stale reads from a paused replica (owner run 2026-12-09, `scripts/p3-replica-lag-drill.sh`, output `docs/perf/runs/p3-6b-replica-lag.txt`)
+
+API with the read pool on R1 (:5433), replay on R1 paused ~5.8 s, movie A = newest movie (version 6).
+
+**b — read-your-writes across primary and replica (no cache):**
+
+| step | result | prediction |
+| --- | --- | --- |
+| `PATCH A` | 200, version 7 | — |
+| `GET /v1/movies/A` (primary) | version 7, `ETag "7"` | new ✔ |
+| `GET /v1/movies?limit=62` (miss → R1) | **A version 6** | old ✔ |
+| `PATCH A` with `If-Match: "6"` (from the list) | **412 `PRECONDITION_FAILED`** | 412 ✔ |
+| `/readyz` | 200, `postgres_read: up` | 200 ✔ (probe checks reachability, not lag) |
+| primary, slot `nebula_replica1` | `replay_behind_bytes` 22 480 → 23 736, `flush_behind_bytes` **0**, `slot_wal_retained` **0 bytes** | ~0 ✔ — pausing replay does not make the primary keep WAL: the slot follows the standby's flush |
+| primary `replay_lag` | **1.3 ms → 0.48 s** while replay was stalled for 5.5 s | — |
+| R1 `since_last_replayed_xact` | **1 h 04 min** (idle primary before the drill) | — |
+
+**c — list cache filled from the paused replica** (list polled every ~1 s, as live traffic):
+
+- `PATCH A` → version 8 at t = 0.53 s; every poll during the pause → version 6 (stale).
+- Replay resumed at t = 6.04 s; **R1 showed version 8 after 50 ms** (first check).
+- **The list stayed stale for 71.2 s after the replica caught up** (fresh at t = 77.2 s, 76.7 s after the PATCH). Mechanism: the immediate invalidation and the outbox worker's (~1 s later) both bumped `movies:list:version` while R1 was paused; the next miss after each bump read R1 and cached version 6 under the new key with TTL 60–75 s; nothing bumps the key once the replica catches up, so the stale page lives until its TTL. Predicted "~55–75 s after resume" ✔ (this entry happened to get ~75 s).
+
+Findings:
+
+1. **Effective staleness of the cached list = replica lag + up to 75 s**, not the replica lag. Any lag longer than the worker's re-invalidation (~1 s) under read traffic is enough to poison the cache for a full TTL. 50 ms of real catch-up became 71 s of stale responses.
+2. **Clients that take `version` from the list get 412** for the whole stale window — the ETag protocol stays correct (no lost update), but the list cannot be used to obtain an ETag; `GET /v1/movies/:id` (primary) can.
+3. **Lag metrics:** primary-side `replay_lag` is computed only when the standby replays something — during a full stall it showed 0.48 s after 5.5 s; standby-side `now() - pg_last_xact_replay_timestamp()` showed 1 h on an idle primary. **Only byte lag was right in both cases** (`pg_wal_lsn_diff(pg_current_wal_lsn(), replay_lsn)` on the primary: 0 when idle, growing during the stall). Alert design (P3.6f): bytes > 0 sustained (stall), not a time threshold.
+4. Hypothesis 3 of P3.6a confirmed: `flush_behind_bytes` 0 and slot retention 0 during the pause — the WAL waits on the standby.
+5. Readiness does not see lag (by design: a lagging replica is still a working replica; routing around lag is the read path's job, not the pod's).
+
+### P3.6d/e — decision and fix (2026-12-09, owner chose B)
+
+Options compared (session answer): A keep eventual (stale up to lag + TTL), **B cache-filling miss reads the primary**, C LSN-gated replica read (store the commit LSN in Redis, read the replica only if `pg_last_wal_replay_lsn()` ≥ it), D shorter TTL. B chosen: the list is ≈ 99.98% cache hits (P2.1), so the replica offloads almost nothing for it; C solves a problem this endpoint does not have.
+
+Implementation (`src/modules/movies/movies.service.ts`): `getMovies` passes `consistency = "strong"` when the page will be cached, `"eventual"` (replica) when Redis failed (nothing cached → staleness bounded by the lag; offload matters most during a Redis outage). The agent tool `listMovieSummaries` stays on the replica (uncached; lag only). Tests: `movies.service.test.ts` (miss → `writeQuery`, not `readQuery`; Redis down → `readQuery`, no cache write), `src/routes/movies.test.ts` list tests now mock the primary for misses (route tests run by the owner). Remaining risk: the miss burst after each version bump now lands on the primary (P2.5, not measured). Drill re-run pending.
