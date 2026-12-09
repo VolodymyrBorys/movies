@@ -249,3 +249,174 @@ kubectl -n movies get externalsecret eso-demo                                   
 ## 9. What emulation does not cover
 
 IAM is not enforced by Moto (least privilege only described); no VPC/NAT/security-group networking; no EKS (kind: no node groups, IRSA/Pod Identity, VPC CNI); no RDS/ElastiCache/Amazon MQ; no OIDC → AWS. A green `plan` against MinIO/Moto is not proof it works on AWS.
+
+## 10. kind ↔ EKS mapping (P11.7, paper only)
+
+No AWS account (owner): nothing below was deployed. It records what each lab piece stands in for and what would change on EKS.
+
+| Concern | Lab (kind, Docker Desktop) | EKS equivalent | What changes |
+| --- | --- | --- | --- |
+| Control plane | kind control-plane container | EKS managed control plane | billed per hour (§12); upgrades = EKS version policy (standard 14 months, then extended support at a higher rate) |
+| Nodes | 2 kind workers, pinned `kindest/node` | managed node group (or Karpenter) in private subnets | nodes come and go → PDB + HPA (P9.5) matter for real; ARM (Graviton) needs a multi-arch image — CI builds amd64 only |
+| Pod networking | kindnet; NetworkPolicy enforced by kind's CNI | VPC CNI (pod IP from the subnet) + NetworkPolicy via the VPC CNI network policy agent, plus security groups (node / pod) | egress allow-list `192.168.65.254/32` (P10.1) becomes the CIDRs / SGs of RDS, ElastiCache, MQ endpoints |
+| Edge | Envoy Gateway, NodePort 30443 ← host `127.0.0.1:8443` | Envoy Gateway Service `type: LoadBalancer` → NLB (AWS Load Balancer Controller), public subnets | `envoyService.patch` NodePort pins go away; NLB is billed per hour + capacity units |
+| TLS | cert-manager, local CA | cert-manager + ACME (Let's Encrypt, DNS-01 via Route 53) or ACM on the NLB | DNS-01 needs IAM for Route 53 → pod identity |
+| Egress to the internet | Docker Desktop NAT | NAT gateway per AZ (or one, accepting the AZ risk) | billed per hour **and per GB** — image pulls and Ollama/Gemini traffic go through it |
+| Dependencies | ExternalName → `host.docker.internal` (PG, Redis, RabbitMQ, Qdrant) | RDS, ElastiCache, Amazon MQ (or in-cluster, §11); Qdrant in-cluster (StatefulSet, no AWS managed equivalent) | ExternalName → endpoint DNS of the managed service; TLS to RDS/ElastiCache/MQ (not used locally) |
+| Secrets | Secret `movies-secrets` by hand; ESO demo from Moto (P11.4) | Secrets Manager + ESO | ESO authenticates with **EKS Pod Identity / IRSA** instead of static keys in `moto-credentials`; IAM policy is enforced |
+| Pod → AWS identity | none (fake keys) | Pod Identity (or IRSA) per ServiceAccount | least-privilege policy from P11.4 becomes real |
+| Metrics | in-cluster Prometheus agent → host Prometheus remote-write | same agent → Amazon Managed Prometheus or self-hosted | remote-write needs SigV4 auth for AMP |
+| Images | built locally, `kind load` / local | ECR, pushed by CI | D2 = a (no push) would change: push needs OIDC → AWS role |
+| IaC state | MinIO + `use_lockfile` | S3 + `use_lockfile`, KMS-encrypted bucket | same backend type; state encryption → KMS key provider |
+| CD | plan → approval → apply in CI against a throwaway Moto (§8) | same chain against the real state, CI assumes a role via GitHub OIDC | the stale-plan check starts to work (shared state) |
+| LLM | Ollama on the host (`qwen3:8b`, `nomic-embed-text`) | GPU node group or a managed model API | largest cost unknown (§12); out of scope |
+
+## 11. Decision record: managed vs self-hosted (P11.7)
+
+_Status: **accepted as proposed (owner, 2026-12-09)**. Paper decision: nothing deployed, prices in §12 partly unverified._
+
+**Context.** Three stateful dependencies run on the host today. Criteria: operations (backups, upgrades, patching), failover, cost, observability, and how much the app depends on the component's durability.
+
+| | PostgreSQL | Redis | RabbitMQ |
+| --- | --- | --- | --- |
+| Role in the system | **source of truth**: movies, outbox tables, review jobs, documents | cache + rate limiter (fail-closed → 503 on billable endpoints when down) | delivery only: outbox relay publishes, workers consume; producer side durable in `message_outbox` |
+| Managed option | RDS PostgreSQL (+ read replica for `PG.readQuery`) | ElastiCache (Valkey/Redis OSS) | Amazon MQ for RabbitMQ |
+| Self-hosted option | StatefulSet with an operator (e.g. CloudNativePG) | StatefulSet / single Deployment | RabbitMQ Cluster Operator, 3 replicas |
+| Operations self-hosted | backups + PITR, failover, major upgrades, storage resize — all ours | small: data is disposable | quorum queues need 3 nodes; upgrades with feature flags; disk/memory alarms |
+| Failover managed | Multi-AZ standby (≈2× instance price) | replica + auto-failover (extra node) | cluster deployment = 3 brokers (3× price) |
+| Cost (§12, monthly) | ≈ $14 single-AZ micro; replica ≈ +$12 | ≈ $12 micro | ≈ $100 single `mq.m7g.medium`; cluster ≈ $300 |
+| Observability | CloudWatch / Performance Insights; `postgres_exporter` still works against RDS | CloudWatch; `redis_exporter` works | CloudWatch; Prometheus plugin access limited (not checked) |
+
+**Decision (accepted, owner 2026-12-09).**
+
+1. **PostgreSQL → RDS.** It holds every invariant (ETag `version`, outbox atomicity). Losing it loses data; backups/PITR/failover are the hardest things to operate well. The app already splits writes (`PG.writeQuery`) and lag-tolerant reads (`PG.readQuery`), so a read replica maps directly.
+2. **Redis → ElastiCache, smallest node.** Cheap, and because the rate limiter is fail-closed a Redis outage is a user-visible 503 on billable endpoints — worth a managed restart/failover for ≈ $12/month. Alternative accepted for a lab: in-cluster (data is disposable).
+3. **RabbitMQ → self-hosted in the cluster (Cluster Operator, 3 replicas), revisit with load.** It is the most expensive managed item (≈ a third of the managed bill in §12), and the system already tolerates broker loss on the producer side (outbox). **Caveat:** messages already in the broker are not re-published if the broker loses them — review jobs would stay stuck until a reconciliation exists (P5.4b, proposed, not built). Choosing self-hosted makes P5.4b a prerequisite, not an option. Need to check: Amazon MQ quorum-queue support per deployment mode (our queues are quorum).
+
+**Trade-offs.** Managed buys failover and patching with money and less control (versions, extensions, config parameters). Self-hosted RabbitMQ buys cost with on-call work the lab has not practised (P5 drills still open).
+
+**Failure modes.** RDS: maintenance windows and Multi-AZ failover take tens of seconds — the pool and `/readyz` must ride it out (not tested). ElastiCache failover: limiter returns 503 for the duration. In-cluster RabbitMQ: a lost PVC / quorum loss drops in-flight messages → reconciliation needed.
+
+## 12. Cost estimate (P11.7, calculation only — nothing is bought)
+
+Owner: no AWS account, nothing will be paid; this is an exercise in reading price pages. **Region us-east-1** (same as `infra/envs/aws-emulated`), On-Demand, 730 h/month, USD, prices as found on 2026-12-09. Status: **official** = AWS page; **3rd-party** = aggregator, consistent across ≥ 2 sources; **unverified** = from memory or one source — check in the AWS Pricing Calculator before using the number.
+
+### Unit prices
+
+| Item | Price | Status / source |
+| --- | --- | --- |
+| EKS cluster (standard support) | $0.10 / h | official — aws.amazon.com/eks/pricing |
+| EKS extended support | $0.60 / h | official — same page |
+| EC2 `t4g.medium` (2 vCPU, 4 GiB, ARM) | $0.0336 / h | 3rd-party (holori, economize, vantage agree) |
+| NAT gateway | $0.045 / h + $0.045 / GB processed | official for US East (Ohio) on aws.amazon.com/vpc/pricing; us-east-1 assumed equal — unverified |
+| NLB | $0.0225 / h + $0.006 / NLCU-h | official for US East (Ohio), ELB pricing page; us-east-1 assumed equal — unverified |
+| Public IPv4 address | $0.005 / h each | unverified (memory) |
+| EBS gp3 | $0.08 / GB-month | unverified (memory) |
+| RDS PostgreSQL `db.t4g.micro` single-AZ | $0.016 / h | unverified for us-east-1 (Frankfurt $0.019 per bytebase + sparecores) |
+| RDS storage gp3 | $0.115 / GB-month | unverified (memory) |
+| ElastiCache `cache.t4g.micro` | $0.016 / h | 3rd-party (US East; Valkey listed lower, ≈ $0.0128) |
+| Amazon MQ RabbitMQ `mq.m7g.medium` single-instance | $0.1367 / h + $0.10 / GB-month storage | 3rd-party (acemq, citing the AWS price list); one source says ≈ $0.117 |
+| Secrets Manager | $0.40 / secret-month | unverified (memory) |
+
+### Minimal environment, monthly
+
+Sizing (hypothesis): api ×2 (request 100m/128Mi, P9.5), worker ×1, Envoy, cert-manager, ESO, Prometheus agent, Qdrant → 2 × `t4g.medium`. One NAT gateway (single AZ — accepts the AZ risk), one NLB in 2 AZs.
+
+| Line | Managed data (§11 all managed) | Self-hosted data |
+| --- | ---: | ---: |
+| EKS control plane | 73.00 | 73.00 |
+| Nodes | 2 × t4g.medium = 49.06 | 3 × t4g.medium (PG/Redis/RabbitMQ in cluster) = 73.58 |
+| Node EBS (20 GB each) | 3.20 | 4.80 + data PVCs 30 GB = 2.40 |
+| NAT gateway (hourly only) | 32.85 | 32.85 |
+| NLB (hourly only) | 16.43 | 16.43 |
+| Public IPv4 (NAT 1 + NLB 2) | 10.95 | 10.95 |
+| RDS micro + 20 GB | 13.98 | — |
+| ElastiCache micro | 11.68 | — |
+| Amazon MQ medium (single) + 20 GB | 101.79 | — |
+| Secrets Manager (1 secret) | 0.40 | 0.40 |
+| **Total / month** | **≈ $313** | **≈ $214** |
+| **Per hour** | **≈ $0.43** | **≈ $0.29** |
+
+Not included: NAT/NLB per-GB and capacity units (traffic-dependent), data transfer out, CloudWatch logs/metrics, ECR storage, RDS backups beyond the free allowance, Multi-AZ (RDS ≈ ×2), Amazon MQ cluster (×3 broker price → total ≈ $513), extended EKS support (+$0.50/h if the version is not upgraded in time).
+
+**LLM is the unknown.** The agent (`qwen3:8b`) and embeddings run on Ollama on the host. On AWS that is a GPU node (a `g4dn.xlarge` class instance — price not checked; hundreds of dollars a month if always on) or a managed model API (per-token). It would likely exceed everything above; out of scope.
+
+**Reading.** Fixed hourly items dominate: EKS + NAT + NLB + IPv4 ≈ $0.18/h before any workload. Amazon MQ alone is ≈ a third of the managed bill. For learning sessions the model is "apply → work 4 h → destroy": ≈ $1.7 per session for the managed variant, if destroy really leaves nothing (destroy procedure: §13).
+
+## 13. Destroy procedure (P11.7)
+
+_Status: written 2026-12-09, **not run yet** — predictions below are to be confirmed by the owner's run. Every command is run by the owner._
+
+### Scope: what is destroyed and what is not
+
+| Layer | Destroyed? | Why |
+| --- | --- | --- |
+| `deploy/k8s/external-secrets-demo` (kubectl) | yes, first | CRs not in Tofu; they need ESO's CRDs, so they go before ESO |
+| `infra/envs/aws-emulated` (Moto: secret, version, policy, role, attachment) | yes | the "billable" layer in the cloud analogy |
+| `infra/envs/kind` → `module.external_secrets` (Helm release) | yes, with `-exclude=module.platform` | recreated by `apply` in ~1 min |
+| `infra/envs/kind` → `module.platform` (Envoy Gateway, cert-manager, 87 objects) | **no** | `prevent_destroy` on CRDs and Namespaces makes a plain `tofu destroy` **fail by design**; the platform is the app's only entry (P10.2). Cloud analog = deleting the EKS cluster — locally that is `kind delete cluster` (see "Full teardown") |
+| MinIO state bucket + `infra/bootstrap` | **no** | `prevent_destroy` on the bucket; the state objects are kept (they hold empty resource lists after destroy) |
+
+`-exclude` is OpenTofu-only (≥ 1.9; owner has 1.13.11). Like `-target`, it is an escape hatch: Tofu warns that the result may be incomplete — a plan made with it is reviewed for exactly what it says.
+
+### Runbook
+
+```bash
+# 0. Shell setup (repo root). MinIO + Moto up, kind cluster running.
+. infra/local/tofu-env.sh
+k() { kubectl --context kind-movies "$@"; }   # function, not $K: zsh does not word-split variables
+
+# 0a. Inventory BEFORE (keep the output for the comparison).
+curl -s http://127.0.0.1:5050/moto-api/data.json | grep -o 'movies[-/]eso[a-z-]*' | sort | uniq -c
+tofu -chdir=infra/envs/aws-emulated state list
+tofu -chdir=infra/envs/kind state list | grep -v module.platform
+helm --kube-context kind-movies list -A
+k get crd -o name | grep -c external-secrets.io
+k -n movies get secretstore,externalsecret,secret/eso-demo,secret/moto-credentials
+
+# 1. Demo CRs (ExternalSecret owns Secret eso-demo → garbage-collected with it).
+k delete -k deploy/k8s/external-secrets-demo
+
+# 2. Moto resources: reviewed destroy plan, then apply exactly that plan.
+tofu -chdir=infra/envs/aws-emulated plan -destroy -out=destroy.tfplan   # expect: 5 to destroy
+tofu -chdir=infra/envs/aws-emulated apply destroy.tfplan
+tofu -chdir=infra/envs/aws-emulated state list                          # expect: empty
+
+# 3. Guard check (plan only, changes nothing): full destroy of envs/kind must FAIL.
+tofu -chdir=infra/envs/kind plan -destroy                               # expect: error, prevent_destroy
+
+# 4. ESO only.
+tofu -chdir=infra/envs/kind plan -destroy -exclude=module.platform -out=destroy-eso.tfplan   # expect: 1 to destroy (helm_release)
+tofu -chdir=infra/envs/kind apply destroy-eso.tfplan
+
+# 5. Inventory AFTER.
+curl -s http://127.0.0.1:5050/moto-api/data.json | grep -o 'movies[-/]eso[a-z-]*' | sort | uniq -c   # expect: nothing
+helm --kube-context kind-movies list -A                                  # expect: no external-secrets
+k get ns external-secrets                                               # see "predictions"
+k get crd -o name | grep -c external-secrets.io                         # see "predictions"
+tofu -chdir=infra/envs/kind plan                                         # expect: 1 to add (ESO), platform no changes
+
+# 6. Plan files: unencrypted, may hold secret values (gitignored).
+rm infra/envs/aws-emulated/*.tfplan infra/envs/kind/*.tfplan
+```
+
+**Re-create** (proves the teardown is reversible): `tofu -chdir=infra/envs/aws-emulated apply` (5 added) → `tofu -chdir=infra/envs/kind apply` (ESO, 1 added) → `k apply -k deploy/k8s/external-secrets-demo` → Secret `eso-demo` = `hello-from-moto-v1`.
+
+### Predictions (to check, not facts)
+
+1. Step 2: `5 to destroy`; `recovery_window_in_days = 0` deletes the secret immediately (otherwise it would stay "scheduled for deletion" and its name could not be reused for 30 days).
+2. Step 3: plan fails with `Instance cannot be destroyed` for `module.platform.kubernetes_manifest.foundation[...]`.
+3. Step 5: **namespace `external-secrets` stays** — Helm does not delete a namespace it created with `create_namespace` → a leftover, `k delete ns external-secrets` by hand. ESO CRDs: unknown whether the chart keeps them on uninstall (`helm.sh/resource-policy: keep` not checked) → the count answers it; leftover CRDs block nothing but are not "nothing left".
+4. Step 5: the `moto-api/data.json` endpoint and its content format are assumed (Moto dashboard); if it does not exist, use the AWS CLI against `--endpoint-url http://127.0.0.1:5050` (`secretsmanager list-secrets --include-planned-deletion`, `iam list-roles`, `iam list-policies --scope Local`).
+5. MinIO after the run: both state objects still exist with zero resources, plus every old version (no lifecycle rule) — intended.
+
+### Full teardown (not part of the drill, irreversible locally)
+
+`kind delete cluster --name movies` → state `envs/kind` describes objects that no longer exist; a later `plan` would want to create 87 + 1 and the root `import` blocks would fail on missing objects. Clean way: delete the `envs/kind/terraform.tfstate` object (or `tofu state rm` everything), re-create the cluster per P10.0, `install.sh`, then `tofu apply` adopts via `import`. MinIO + Moto: `docker compose -f infra/local/compose.yml --env-file infra/local/.env down -v` removes the volume with **all** state history; `infra/bootstrap/terraform.tfstate` then points at a missing bucket → delete it too. Recommended only when the lab is finished.
+
+### What differs on real AWS (why destroy is the hard part there)
+
+- **Objects created by Kubernetes, not by Tofu** keep billing after `tofu destroy` of the cluster: NLBs made by the AWS Load Balancer Controller for `type: LoadBalancer` Services, EBS volumes of dynamically provisioned PVCs, their ENIs/security groups. They also **block VPC deletion** → destroy hangs. Order: delete those Services/PVCs (or the Gateway) first, wait until the LB/volumes are gone, then destroy EKS, then the VPC.
+- Deletion protections that must be set deliberately: RDS `deletion_protection` + `skip_final_snapshot` (a final snapshot keeps costing), Secrets Manager recovery window, S3 `force_destroy` for non-empty buckets, KMS key deletion window (7–30 days, billed meanwhile).
+- Outside any state: CloudWatch log groups created by services, EBS snapshots, ECR images, Elastic IPs left unassociated.
+- Proof of "nothing billable": tag every resource (`default_tags` in the provider) and list by tag (`aws resourcegroupstaggingapi get-resources --tag-filters Key=project,Values=movies`) + Cost Explorer the next day; Tofu's empty state proves only what Tofu knew about.
