@@ -191,3 +191,63 @@ All predictions confirmed:
 Side note: `n_live_tup` read 500 000 at the baseline for 250 000 rows (then 300 000 after the delete, 50 000 after autovacuum). Hypothesis: the manual VACUUM reported 250k live, then this backend's insert counters (+250k) were flushed by `pg_stat_force_next_flush()` on top of it. `n_live_tup` is an estimate; autovacuum reset it to the true value.
 
 **P3.1 done.** Retention implemented and proven: claim in index order (P3.1b), retention batch plan (P3.1c), dead tuples / autovacuum / space reuse (step 3). `CREATE INDEX CONCURRENTLY` (P3.2) moves to P3.3 — the retention index turned out not to be needed.
+
+## P3.3 Index bloat, statistics, memory
+
+### P3.3a — physical state of `nebula` (owner run 2026-12-09)
+
+`scripts/p3-index-bloat.sql` (`CREATE EXTENSION pgstattuple` 1.5 in `nebula`, rest read-only), output `docs/perf/runs/p3-3a-index-bloat.txt`.
+
+| | size | leaf pages | `avg_leaf_density` | `leaf_fragmentation` |
+| --- | --- | --- | --- | --- |
+| `movies_created_at_id_idx` (`created_at DESC, id DESC`) | 69 MB | 8849 | **50.68%** | **99.98%** |
+| `movies_pkey` (`id`, random uuids) | 37 MB | 4770 | 73.09% | 49.92% |
+| heap `movies` | 338 MB | — | tuples 97.9%, dead 0, free 1.7% | — |
+
+Reading:
+
+1. **Finding 1 confirmed: the DESC index is half empty.** The seed inserted `ORDER BY created_at` → every new key is the smallest in `DESC` order → always the leftmost leaf. nbtree packs a split ~90/10 only for the **rightmost** page (ascending inserts); any other page splits around the middle → every leaf left behind is ~50% full and never filled again (no inserts land there). Organic production inserts (new movie = newest `created_at`) have the same pattern.
+2. **`leaf_fragmentation` 99.98%:** almost every leaf's logical right sibling sits at a **lower** block number. A split keeps the left half in the old page and moves the right half to a new page at the end of the file; with inserts always at the left edge the logical order of leaves runs backwards through the file. A forward index scan (our `DESC` keyset reads) reads the file backwards — no OS read-ahead on a cold cache (hypothesis about the effect, not measured).
+3. **pkey 73% / 50% fragmentation** = the expected steady state of random inserts (~ln 2 ≈ 69–75%).
+4. **Finding 2 confirmed:** `n_distinct(created_at)` = −0.745 (74.5% distinct) vs actual 981 007 / 1 000 007 = 98.1%. `correlation` created_at 0.99998 (heap in time order), id −0.007 (random).
+5. **Finding 3:** `shared_buffers` 128 MB vs heap 338 MB + indexes 106 MB; `effective_cache_size` 4 GB (planner assumes OS cache), `work_mem` 4 MB.
+
+### P3.3b — key order vs insert order (owner run 2026-12-09)
+
+`scripts/p3-index-order.sql` on `movies_test` (one transaction + ROLLBACK; `pgstattuple` created there, owner approval), output `docs/perf/runs/p3-3b-index-order.txt`. Two tables, 1M rows inserted oldest first into an existing index: `(created_at DESC, id DESC)` vs `(created_at, id)`.
+
+| State | DESC index | ASC index |
+| --- | --- | --- |
+| after 1M organic inserts | 69.5 MB, 8850 leaves, **50.19%**, fragmentation 99.98% | **38.6 MB**, 4926 leaves, **89.94%**, fragmentation 0 |
+| DESC after `REINDEX` | 38.6 MB, 4927 leaves, 89.92%, 0 | — |
+| +100k newer rows | 45.6 MB, +885 leaves, **83.87%**, 15.23% | 42.5 MB, +493 leaves, **89.94%**, 0 |
+
+Queries (`ORDER BY created_at DESC, id DESC`; the ASC index is used as `Index Only Scan Backward`, heap fetches for every row because the visibility map is not set inside the transaction):
+
+| | DESC | ASC |
+| --- | --- | --- |
+| first page, `LIMIT 21` | 5 buffers | 5 buffers |
+| deep page (`(created_at, id) < mid`) | 5 | 6 |
+| 10k rows | 546 buffers | 507 buffers |
+
+Reading:
+
+1. **Every prediction held.** DESC + time-ordered inserts reproduces `nebula` exactly (50% / 99.98%); ASC stays ~90% because inserts land on the rightmost page (90/10 split).
+2. **`REINDEX` cures DESC only temporarily:** +10% newer rows → 83.87% and growing fragmentation; it converges back to ~50% as the table grows. ASC removes the cause.
+3. **Query effect at warm cache is small:** 10k rows = 39 extra buffers (≈ 88 vs 49 leaf pages); the heap dominates. Single keyset pages are identical. The win is **size**: −31 MB of index per 1M rows, i.e. a quarter of `shared_buffers` (128 MB) at our size.
+4. **Fragmentation is not a reason for ASC:** a backward scan of the ASC index also walks leaves from high to low block numbers — both variants read the file backwards for `DESC` order. (Correction of the P3.3a hypothesis about read-ahead: it would affect both equally.)
+5. Timings (3.0 vs 1.7 ms for 10k rows) are not comparable: the DESC run read 541 pages from the OS and wrote 190 dirty buffers (eviction after the 2 × 1M inserts with 128 MB `shared_buffers`).
+
+### P3.2 via P3.3 — `CREATE INDEX CONCURRENTLY` under insert load (owner run 2026-12-09)
+
+Migration `1796821249070_movies_created_at_id_asc_idx.ts` (expand, `noTransaction()`, TS exception approved by the owner) applied with `npm run migrate:up -- 1` on `nebula` while `pgbench` inserted into `movies` (`scripts/p3-cic-insert.pgbench`, 4 clients, `-R 200`, 90 s). Outputs `docs/perf/runs/p3-3c-cic-*.txt`; `amcheck` created in `nebula` (owner approval).
+
+- **pgbench: 17 803 inserts, 0 failed, 197.9 tps** (target 200); latency avg 2.99 ms, stddev 2.95 ms; schedule lag avg 1.4 ms, **max 28 ms** → inserts were never blocked for longer than 28 ms during the build. (Per-5-s progress went to stderr and was not captured.)
+- **New index valid and complete:** `indisvalid = t`; `bt_index_check(heapallindexed => true)` passed → every heap row, including the 17 803 inserted during the build (15:04:40–15:06:10), has its entry.
+- **Size:** ASC 39 MB, 89.94%, fragmentation 0 vs DESC 71 MB (grew from 69 MB with the probe rows: +157 leaves for 17.8k rows ≈ 50% density), 50.67%, 99.98% — as predicted by P3.3b.
+- **Planner switched without an app change:** keyset first page = `Index Scan Backward using movies_created_at_id_asc_idx`, 24 buffers, 0.019 ms.
+- **Not captured:** lock monitor — `\watch 0.5` was rejected by psql under the uk_UA locale (decimal comma); fixed to `\watch 1`, the lock view is collected during the contract step. Migration duration not recorded.
+
+**Contract (owner run 2026-12-09):** `1796821249071_drop_movies_created_at_id_desc_idx.ts` (`DROP INDEX CONCURRENTLY`) under the same pgbench load (60 s): **12 001 inserts, 0 failed, 200.0 tps**, every 5-s interval 193–207 tps, latency 2.5–3.5 ms, schedule lag max 42.6 ms. Lock monitor (`\watch 1`, 137 snapshots 15:09:26–15:11:42): **`lock_waiters` = 0 in every snapshot**; the migration's lock was never caught (the drop finished between two 1-s samples), pgbench's `RowExclusiveLock` seen 3 times. Probe rows (29 804) deleted by `scripts/p3-cic-cleanup.sql`. Final state: `movies_pkey` 38 MB + `movies_created_at_id_asc_idx` 40 MB (was 69 MB DESC); keyset plan `Index Scan Backward using movies_created_at_id_asc_idx`.
+
+**Result of P3.2/P3.3a–b:** −29 MB of index (−27% of all `movies` index bytes) that stays dense under time-ordered inserts, swapped online in two migrations with no blocked write. `scripts/seed-movies.sql` report query updated to the new index name. Frozen copy `eval/corpus/postgres.md` (RAG eval) still names the old index — by design, not edited.

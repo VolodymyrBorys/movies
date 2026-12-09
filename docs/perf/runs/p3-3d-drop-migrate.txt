@@ -1,0 +1,9 @@
+
+> movies@1.0.0 migrate:up
+> node --env-file-if-exists=.env scripts/migrate.ts up 1
+
+> Migrating files:
+> - 1796821249071_drop_movies_created_at_id_desc_idx
+### MIGRATION 1796821249071_drop_movies_created_at_id_desc_idx (UP) ###
+#> WARNING: This migration is not wrapped in a transaction! <
+[migrate] up: 1796821249071_drop_movies_created_at_id_desc_idx

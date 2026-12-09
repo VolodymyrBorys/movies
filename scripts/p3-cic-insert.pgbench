@@ -1,0 +1,5 @@
+-- P3.2 drill load (pgbench custom script): one INSERT into movies per transaction while
+-- CREATE INDEX CONCURRENTLY runs. Rows are tagged by title for the count check and cleanup
+-- (scripts/p3-cic-verify.sql). Bypasses the API on purpose: this drill is about table locks.
+INSERT INTO movies (title, release_year, duration_minutes, status, version)
+VALUES ('p3-cic-probe', 2026, 100, 'draft', 1);

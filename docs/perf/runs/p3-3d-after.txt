@@ -1,0 +1,12 @@
+          indexrelid          | pg_size_pretty 
+------------------------------+----------------
+ movies_pkey                  | 38 MB
+ movies_created_at_id_asc_idx | 40 MB
+(2 рядки)
+
+                                                      QUERY PLAN                                                       
+-----------------------------------------------------------------------------------------------------------------------
+ Limit  (cost=0.42..3.25 rows=21 width=337)
+   ->  Index Scan Backward using movies_created_at_id_asc_idx on movies  (cost=0.42..135565.87 rows=1007852 width=337)
+(2 рядки)
+

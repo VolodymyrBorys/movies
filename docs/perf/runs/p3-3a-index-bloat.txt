@@ -1,0 +1,65 @@
+Пейджер не використовується.
+CREATE EXTENSION
+ extversion 
+------------
+ 1.5
+(1 рядок)
+
+== 1. Sizes ==
+         relname          | relkind |  size  | pages | reltuples 
+--------------------------+---------+--------+-------+-----------
+ movies                   | r       | 338 MB | 43258 |    999584
+ movies_created_at_id_idx | i       | 69 MB  |  8894 |    999584
+ movies_pkey              | i       | 37 MB  |  4795 |    999584
+(3 рядки)
+
+== 2. Index definitions ==
+           idx            |                                          definition                                           
+--------------------------+-----------------------------------------------------------------------------------------------
+ movies_pkey              | CREATE UNIQUE INDEX movies_pkey ON public.movies USING btree (id)
+ movies_created_at_id_idx | CREATE INDEX movies_created_at_id_idx ON public.movies USING btree (created_at DESC, id DESC)
+(2 рядки)
+
+== 3. B-tree internals (pgstatindex): density of leaf pages, fragmentation ==
+           idx            | version | tree_level | index_size | root_block_no | internal_pages | leaf_pages | empty_pages | deleted_pages | avg_leaf_density | leaf_fragmentation 
+--------------------------+---------+------------+------------+---------------+----------------+------------+-------------+---------------+------------------+--------------------
+ movies_pkey              |       4 |          2 |   39280640 |           295 |             24 |       4770 |           0 |             0 |            73.09 |              49.92
+ movies_created_at_id_idx |       4 |          2 |   72859648 |           412 |             44 |       8849 |           0 |             0 |            50.68 |              99.98
+(2 рядки)
+
+== 4. Heap (pgstattuple_approx: visibility map + FSM, skips all-visible pages) ==
+ table_len |  scanned_percent  | approx_tuple_count | approx_tuple_len | approx_tuple_percent | dead_tuple_count | dead_tuple_len | dead_tuple_percent | approx_free_space | approx_free_percent 
+-----------+-------------------+--------------------+------------------+----------------------+------------------+----------------+--------------------+-------------------+---------------------
+ 354369536 | 21.97281427712793 |            1001267 |        346941116 |    97.90376450418131 |                0 |              0 |                  0 |           6062356 |  1.7107441199460216
+(1 рядок)
+
+== 5. Statistics the planner uses for created_at / id (Finding 2) ==
+  attname   | n_distinct |  correlation  |  null_frac  | avg_width | histogram_buckets 
+------------+------------+---------------+-------------+-----------+-------------------
+ id         |         -1 | -0.0071894415 |           0 |        16 |               101
+ created_at | -0.7446938 |    0.99998045 |           0 |         8 |               101
+ status     |          3 |     0.5429695 | 0.009566667 |         9 |                  
+(3 рядки)
+
+ actual_distinct_created_at |  rows   
+----------------------------+---------
+                     981007 | 1000007
+(1 рядок)
+
+ default_statistics_target 
+---------------------------
+ 100
+(1 рядок)
+
+== 6. Memory (Finding 3) ==
+         name         | setting | unit | as_bytes 
+----------------------+---------+------+----------
+ effective_cache_size | 524288  | 8kB  | 4096 MB
+ shared_buffers       | 16384   | 8kB  | 128 MB
+(2 рядки)
+
+ work_mem 
+----------
+ 4MB
+(1 рядок)
+

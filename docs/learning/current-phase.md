@@ -13,7 +13,12 @@ Done earlier (block C, 2026-11-19): CRUD, `If-Match`/ETag → 412 (lost update r
 
 - **P3.1 done (2026-12-09):** step 3 (`scripts/p3-retention-vacuum.sql`, committed in movies_test): 200k rows deleted in 350 ms (200 batches); 200k dead tuples cleaned by autovacuum 31 s later without tuning; heap stays 3627 blocks (freed pages at the start, live tail blocks truncation); 100k new rows land in blocks 0–1428 (space reused, no growth). P3.2 (`CREATE INDEX CONCURRENTLY`) moves into P3.3: the retention index was not needed.
 
-**Next task:** P3.3 — index bloat (`movies_created_at_id_idx` ~52%), `pgstattuple` in `nebula` (approved), `ASC` vs `DESC`, `REINDEX CONCURRENTLY` / `CREATE INDEX CONCURRENTLY`; `n_distinct`; `shared_buffers` 128 MB vs 335 MB heap.
+- **P3.3a/b done (2026-12-09):** `nebula` DESC keyset index 69 MB, 50.7% leaf density, 99.98% fragmentation; `pgstattuple` in `nebula` and `movies_test`. Probe (movies_test, 1M organic inserts): DESC 50% / ASC 90% (38.6 MB); REINDEX of DESC decays to 84% after +10% rows; queries differ little (10k rows: 546 vs 507 buffers) — the win is size. Details `postgres.md` → P3.3.
+- **P3.2 via P3.3 (2026-12-09, owner approved the TS exception):** migrations `1796821249070_movies_created_at_id_asc_idx.ts` (expand: `CREATE INDEX CONCURRENTLY … (created_at, id)`) and `1796821249071_drop_movies_created_at_id_desc_idx.ts` (contract), both `noTransaction()`. Drill: `scripts/p3-cic-insert.pgbench` (insert load), `p3-cic-watch.sql`, `p3-cic-verify.sql` (amcheck `heapallindexed`, pending approval), `p3-cic-cleanup.sql`. Not applied yet.
+
+- **P3.2 done (owner, 2026-12-09):** expand under 200 inserts/s: 17 803 inserts, 0 failed, max lag 28 ms; `bt_index_check(heapallindexed)` passed; new ASC index 39 MB / 89.9%, planner switched to `Index Scan Backward`. Contract (`DROP INDEX CONCURRENTLY`): 12 001 inserts, 0 failed, 0 lock waiters in 137 snapshots. `amcheck` created in `nebula` (owner approval). DESC index gone: 69 → 40 MB.
+
+**Next task:** P3.3 rest — `n_distinct(created_at)` + `SET STATISTICS`, `shared_buffers` 128 MB vs working set (`pg_buffercache` needs approval); then P3.4 concurrency.
 
 ## Owner decisions (2026-12-09)
 
