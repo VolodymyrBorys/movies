@@ -1,11 +1,61 @@
-# Current phase: none (P11 closed 2026-12-09; next phase not chosen)
+# Current phase: P3 — PostgreSQL internals and performance
 
-_Read at session start. Active phase only; when it is finished, move this section back into `docs/learning/phases.md` (in phase order) and put the next phase here. Previous phase P11 (AWS, Terraform, EKS and CI/CD — revised to "IaC + CD without a cloud"; closed with open items 2026-12-09): `docs/learning/phases.md` → Phase 11 (list "Open at closure"), `docs/progress/cloud.md`._
+_Read at session start. Active phase only; when it is finished, move this section back into `docs/learning/phases.md` (in phase order) and put the next phase here. Previous phase P11 (IaC + CD without a cloud; closed with open items 2026-12-09): `docs/learning/phases.md` → Phase 11 (list "Open at closure"), `docs/progress/cloud.md`. After P3: P4 Redis (owner, 2026-12-09)._
 
-## Status
+## Status (current since 2026-12-09; plan approved 2026-12-09)
 
-P11 was the last phase of the roadmap. **The next phase is the owner's decision** — nothing is in progress.
+Done earlier (block C, 2026-11-19): CRUD, `If-Match`/ETag → 412 (lost update reproduced and fixed), expand/contract NOT NULL; keyset plan on 1M rows (P0). Findings to investigate: `docs/progress/postgres.md` → Findings for P3.
 
-Unfinished phases (status table in `docs/learning-roadmap.md`): P1 (drills, replica-lag alert, watchdog), P2 (cached 3200+, P2.2–P2.8), P3 (all but block C), P4 Redis (not started); plus the "Open at closure" lists of P5–P11 in `phases.md`.
+- **P3.1a done (owner, 2026-12-09):** `scripts/p3-outbox-health.sql` on `nebula`: 17 / 99 rows, all done, nothing ever deleted; cache-invalidation claim plan already has `Sort Key: id` above the partial index scan (relay has none); `shared_buffers` 128 MB < 335 MB `movies` heap. Details `docs/progress/postgres.md` → P3.1a.
+- **P3.1b done (owner run, 2026-12-09):** 200k done + 100k pending in `movies_test`: `ORDER BY id` → planner walks the **pkey** over all 200k done rows (18.8 ms, 4211 buffers; no Sort — prediction wrong in mechanism), `ORDER BY available_at, id` → pending index, 25 rows (0.035 ms, 53 buffers). Fix applied in `cache-invalidation.ts` + regression integration test (not run yet). Details `postgres.md` → P3.1b.
 
-**Next task:** owner chooses the next phase or an open item; the plan is proposed and approved before any work.
+**Next task:** owner runs `npm run test:integration`; then P3.1c retention (design proposal first).
+
+## Owner decisions (2026-12-09)
+
+- Plan and order below approved.
+- Retention: processed/published outbox rows deleted after **7 days**; dead-lettered rows are **never** deleted automatically.
+- `CREATE EXTENSION pgstattuple` in the local DB `nebula`: approved (P3.3).
+- Two working local replicas exist (P3.6 runs; the app uses at most one via `PG_REPLICA_*`, currently unset).
+- PgBouncer deferred: the phase plan requires P2 evidence of the need, there is none.
+
+## Steps
+
+| Step | Scope | Proof |
+| --- | --- | --- |
+| P3.1 Outbox health + retention | (a) size, dead tuples, autovacuum of both outbox tables; (b) `EXPLAIN` of the claim on a synthetic backlog in `movies_test` — cache-invalidation claims `ORDER BY id` over the `(available_at, id)` partial index (relay already matches its index) → fix the order if a Sort is proven (code only); (c) retention: batched delete of done rows older than 7 days, periodic task in the worker process, metrics; dead-lettered kept | `EXPLAIN (ANALYZE, BUFFERS)` before/after, `pg_stat_user_tables` before/after, integration test |
+| P3.2 Online migration | retention index via `CREATE INDEX CONCURRENTLY` (needs a migration outside a transaction — check node-pg-migrate support for SQL files **before** writing the file: the hook forbids editing it afterwards) | writes to the outbox not blocked during the migration (k6 + `pg_locks`) |
+| P3.3 Index bloat + statistics | `movies_created_at_id_idx` ~52% full: `DESC` vs `ASC`, `REINDEX CONCURRENTLY` on a copy; `n_distinct(created_at)` + `SET STATISTICS 1000`; `shared_buffers` vs working set | `pgstatindex.avg_leaf_density`, size, buffers |
+| P3.4 Concurrency | (a) `SELECT … FOR UPDATE` vs ETag/`If-Match`; (b) write skew under Read Committed vs Serializable with bounded retry on `40001` (test-only tables) | integration tests (owner runs) |
+| P3.5 Pool + locks | row lock held in psql + k6: `pg_stat_activity`/`wait_event`, `pg_pool_connections{state="waiting"}`, `statement_timeout` → HTTP status | drill output (owner) |
+| P3.6 Replica lag | `pg_wal_replay_pause()` → PATCH → stale list read; decide which endpoints need `strong`; unblocks the P1 replica-lag alert | reproduced stale read (owner) |
+
+Every psql / k6 / migration run is done by the owner (sandbox cannot reach local ports).
+
+## Phase plan (moved verbatim from `docs/learning/phases.md`, 2026-12-09)
+
+#### Phase 3 — PostgreSQL internals and performance
+
+**Why.** PostgreSQL is the source of truth and the most likely bottleneck. Understanding plans, MVCC and locks is what turns "the DB is slow" into a specific fix.
+
+**Prerequisites.** P1, P2.
+
+**Scope / exercises.**
+
+- `EXPLAIN (ANALYZE, BUFFERS)`: keyset vs `OFFSET` at deep pages; index-only scans; effect of `VACUUM`/visibility map.
+- Findings from the 1M seed (2026-11-19, `docs/progress/postgres.md`): `movies_created_at_id_idx` ~52% full (inserts at the left edge of a `DESC` index) → compare `ASC` index / `REINDEX` / `pgstatindex`; `n_distinct(created_at)` estimated 0.74 vs actual 0.98 → `SET STATISTICS`; check `shared_buffers` vs working set.
+- Outbox table health: partial index `WHERE processed_at IS NULL AND dead_lettered_at IS NULL`, dead-tuple growth under load, retention/cleanup job for processed rows (now also `message_outbox`), autovacuum tuning. Hypothesis (2026-11-23): the cache-invalidation claim orders by `id` over the `(available_at, id)` index → Sort on a large backlog; check with `EXPLAIN`.
+- ✅ (2026-11-19) Concurrency: lost update reproduced (integration test) and fixed with `If-Match`/ETag → 412; 8 concurrent writers → 1×200 + 7×412. Remaining: compare with `SELECT ... FOR UPDATE`.
+- Isolation levels: demonstrate a write-skew anomaly under Read Committed vs Serializable (with retry on `40001`, bounded).
+- Replica lag: pause replay (`pg_wal_replay_pause()`), PATCH, then GET → observe stale read; decide which endpoints need `strong` consistency (repository already has the parameter).
+- Pool exhaustion and `statement_timeout`: observe `pg_stat_activity`, `wait_event`, lock waits.
+- ◐ Online migration: add a column/index without blocking (`CREATE INDEX CONCURRENTLY`, expand/contract), compatible with the running app version. Expand/contract NOT NULL done (C4, 2026-11-19); `CREATE INDEX CONCURRENTLY` remains.
+- **PgBouncer (only if P2 proves the need).** Trigger: several app instances push server connections toward `max_connections`, or `pg_pool_connections{state="waiting"}` stays > 0 (P1 metrics + `postgres_exporter`). Experiment: transaction pooling in front of the primary; measure connections, p99 and throughput before/after. Known breakages to handle first:
+  - `statement_timeout` is passed as startup `options` → rejected by PgBouncer; `ignore_startup_parameters = options` would silently drop it. Move it to `ALTER ROLE … SET statement_timeout`.
+  - Migrations (node-pg-migrate session advisory lock) must connect directly to PostgreSQL, bypassing PgBouncer.
+  - No session state across transactions (`SET`, `LISTEN/NOTIFY`, session advisory locks); prepared statements need PgBouncer ≥ 1.21 protocol support.
+  - Size `default_pool_size` against the sum of app pools; PgBouncer itself becomes a component to make highly available.
+
+**Expected outcomes.** Written notes per experiment with plans and numbers; optimistic concurrency implemented with tests; outbox cleanup strategy.
+
+**Verification.** Integration tests for 409 on version mismatch; before/after `EXPLAIN ANALYZE`; load test showing the effect.

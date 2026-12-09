@@ -1,0 +1,83 @@
+Пейджер не використовується.
+Таймер вимкнено.
+            run_at             |                                                           version                                                            
+-------------------------------+------------------------------------------------------------------------------------------------------------------------------
+ 2026-12-09 14:18:48.560854+02 | PostgreSQL 17.12 (Homebrew) on aarch64-apple-darwin27.2.0, compiled by Apple clang version 21.0.0 (clang-2100.4.1.1), 64-bit
+(1 рядок)
+
+== 1. Size: heap, indexes, TOAST ==
+          relname          |    heap    | indexes | total  | reltuples_estimate 
+---------------------------+------------+---------+--------+--------------------
+ cache_invalidation_outbox | 8192 bytes | 32 kB   | 48 kB  |                 -1
+ message_outbox            | 40 kB      | 48 kB   | 128 kB |                 99
+(2 рядки)
+
+== 2. Rows by state (exact counts) ==
+            tbl            | pending | done | dead_lettered |            oldest             |            newest             | done_older_7d 
+---------------------------+---------+------+---------------+-------------------------------+-------------------------------+---------------
+ cache_invalidation_outbox |       0 |   17 |             0 | 2026-11-17 16:09:57.934281+02 | 2026-12-08 10:20:23.500244+02 |            12
+ message_outbox            |       0 |   99 |             0 | 2026-11-25 17:11:41.743549+02 | 2026-12-03 15:13:02.540937+02 |             7
+(2 рядки)
+
+== 3. Activity, dead tuples, (auto)vacuum/analyze ==
+          relname          | n_live_tup | n_dead_tup | n_tup_ins | n_tup_upd | n_tup_hot_upd | n_tup_del | last_vacuum |        last_autovacuum        | autovacuum_count | last_analyze |       last_autoanalyze        | autoanalyze_count 
+---------------------------+------------+------------+-----------+-----------+---------------+-----------+-------------+-------------------------------+------------------+--------------+-------------------------------+-------------------
+ cache_invalidation_outbox |         12 |          8 |        12 |        24 |            12 |         0 |             |                               |                0 |              |                               |                 0
+ message_outbox            |         99 |         51 |        99 |       226 |            87 |         0 |             | 2026-12-03 15:12:14.906724+02 |                1 |              | 2026-12-03 15:13:14.927827+02 |                 4
+(2 рядки)
+
+== 4. Index sizes and usage ==
+            tbl            |                  idx                  | size  | idx_scan | idx_tup_read | idx_tup_fetch 
+---------------------------+---------------------------------------+-------+----------+--------------+---------------
+ cache_invalidation_outbox | cache_invalidation_outbox_pending_idx | 16 kB |   756688 |           39 |            27
+ cache_invalidation_outbox | cache_invalidation_outbox_pkey        | 16 kB |       12 |           12 |            12
+ message_outbox            | message_outbox_message_id_key         | 16 kB |        0 |            0 |             0
+ message_outbox            | message_outbox_pending_idx            | 16 kB |   414511 |          263 |           106
+ message_outbox            | message_outbox_pkey                   | 16 kB |   591828 |       591844 |        591816
+(5 рядків)
+
+== 5. Autovacuum settings (global + per-table overrides) ==
+                 name                  | setting | unit 
+---------------------------------------+---------+------
+ autovacuum                            | on      | 
+ autovacuum_analyze_scale_factor       | 0.1     | 
+ autovacuum_analyze_threshold          | 50      | 
+ autovacuum_naptime                    | 60      | s
+ autovacuum_vacuum_insert_scale_factor | 0.2     | 
+ autovacuum_vacuum_insert_threshold    | 1000    | 
+ autovacuum_vacuum_scale_factor        | 0.2     | 
+ autovacuum_vacuum_threshold           | 50      | 
+ maintenance_work_mem                  | 65536   | kB
+ shared_buffers                        | 16384   | 8kB
+ work_mem                              | 4096    | kB
+(11 рядків)
+
+          relname          | reloptions 
+---------------------------+------------
+ cache_invalidation_outbox | 
+ message_outbox            | 
+(2 рядки)
+
+== 6. Claim plans (EXPLAIN only, same predicates/order as the code) ==
+-- cache-invalidation worker: src/workers/cache-invalidation.ts claimBatch (ORDER BY id)
+                                                                 QUERY PLAN                                                                 
+--------------------------------------------------------------------------------------------------------------------------------------------
+ Limit  (cost=8.18..8.20 rows=1 width=14)
+   ->  LockRows  (cost=8.18..8.20 rows=1 width=14)
+         ->  Sort  (cost=8.18..8.19 rows=1 width=14)
+               Sort Key: id
+               ->  Index Scan using cache_invalidation_outbox_pending_idx on cache_invalidation_outbox  (cost=0.15..8.17 rows=1 width=14)
+                     Index Cond: (available_at <= now())
+                     Filter: ((processed_at IS NULL) AND (dead_lettered_at IS NULL) AND ((locked_until IS NULL) OR (locked_until < now())))
+(7 рядків)
+
+-- outbox relay: src/workers/outbox-relay.ts (ORDER BY available_at, id)
+                                                              QUERY PLAN                                                              
+--------------------------------------------------------------------------------------------------------------------------------------
+ Limit  (cost=0.13..6.32 rows=1 width=22)
+   ->  LockRows  (cost=0.13..6.32 rows=1 width=22)
+         ->  Index Scan using message_outbox_pending_idx on message_outbox  (cost=0.13..6.31 rows=1 width=22)
+               Index Cond: (available_at <= now())
+               Filter: ((published_at IS NULL) AND (dead_lettered_at IS NULL) AND ((locked_until IS NULL) OR (locked_until < now())))
+(5 рядків)
+

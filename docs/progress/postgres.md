@@ -105,3 +105,45 @@ What it shows:
    `created_at`. Experiment: `ALTER TABLE movies ALTER COLUMN created_at SET STATISTICS 1000`,
    `ANALYZE`, compare.
 3. `shared_buffers` vs working set: check the setting; relevant for P2 load numbers.
+   **Checked 2026-12-09 (P3.1a):** `shared_buffers` = 16384 × 8 kB = **128 MB** (default) vs the
+   335 MB `movies` heap → the heap does not fit; analysed in P3.3.
+
+## P3.1 Outbox health and retention
+
+### P3.1a — current state of `nebula` (owner run 2026-12-09, PostgreSQL 17.12 Homebrew)
+
+Script `scripts/p3-outbox-health.sql` (read-only), output `docs/perf/runs/p3-1a-outbox-health.txt`.
+
+| | `cache_invalidation_outbox` | `message_outbox` |
+| --- | --- | --- |
+| pending / done / dead-lettered | 0 / 17 / 0 | 0 / 99 / 0 |
+| done older than 7 days (retention would delete) | 12 | 7 |
+| total size | 48 kB | 128 kB |
+| `n_dead_tup` | 8 | 51 |
+| autovacuum runs | 0 (`reltuples = -1`: never vacuumed/analyzed) | 1 (2026-12-03) |
+| HOT updates / updates | 12 / 24 | 87 / 226 |
+| deletes | 0 | 0 |
+
+Reading:
+
+1. **Volume is negligible** — retention is justified by unbounded growth (no row is ever deleted), not by the current size. Its effect must be shown on synthetic data (P3.1b/c), not on `nebula`.
+2. **The Sort is already there** (prediction "no Sort on a tiny backlog" was wrong): cache-invalidation claim = `Index Scan using cache_invalidation_outbox_pending_idx` → `Sort Key: id` → `LockRows` → `Limit`. The Sort must consume **every** eligible pending row before `LIMIT 25` → cost grows with the backlog. The relay (`ORDER BY available_at, id`) has no Sort: `Limit` stops the index scan early. Size of the effect: P3.1b.
+3. **HOT ratio ≈ 50% (hypothesis about the mechanism):** the claim updates `locked_by`/`locked_until`/`attempts` (not indexed) → HOT; marking done changes `processed_at`, a column of the partial index **predicate** — predicate columns count as indexed → not HOT. 12 claims + 12 completions = 12 HOT of 24.
+4. **Autovacuum never triggers on tiny tables:** dead-tuple threshold 50 + 0.2 × rows, insert threshold 1000 + 0.2 × rows (PG 13+). Harmless at this size; relevant for retention (a batched `DELETE` creates dead tuples that autovacuum must clean — measure in P3.1c).
+5. **Anomaly:** `count(*)` = 17 but `n_tup_ins` = 12 for `cache_invalidation_outbox` → statistics counted since a reset (hypothesis: unclean server stop — since PG 15 cumulative stats survive only a clean shutdown). Not checked.
+6. Index usage: `cache_invalidation_outbox_pending_idx` 756 688 scans, `message_outbox_pending_idx` 414 511 — the pollers; `message_outbox_message_id_key` 0 scans (unique constraint only).
+
+### P3.1b — claim cost on a synthetic backlog (owner run 2026-12-09)
+
+`scripts/p3-claim-backlog.sql` on `movies_test` (guard: database name must end with `_test`): one transaction, 200k done + 100k pending rows (`available_at` random within the last hour), `ANALYZE`, `EXPLAIN (ANALYZE, BUFFERS)` of A = `ORDER BY id` (old code) vs B = `ORDER BY available_at, id`, `ROLLBACK`. Output `docs/perf/runs/p3-1b-claim-backlog.txt`. Sizes in the transaction: heap 42 MB, pending index 4232 kB, pkey 6600 kB.
+
+| | Plan | Rows removed by filter | Buffers | Execution |
+| --- | --- | --- | --- | --- |
+| A `ORDER BY id` | `Index Scan using cache_invalidation_outbox_pkey` + Filter → LockRows → Limit (no Sort) | **200 000** | 4211 hit | **18.8 ms** |
+| B `ORDER BY available_at, id` | `Index Scan using cache_invalidation_outbox_pending_idx`, `Index Cond: available_at <= now()` → Limit | 0 | 53 hit | **0.035 ms** |
+
+All buffers were `hit` (warm cache) → the ×80 in buffers / ×540 in time is CPU + page visits, not disk; cold it would be worse for A.
+
+**Prediction wrong in mechanism, right in direction.** With 100k pending rows the planner abandoned "partial index + Sort" (seen on the tiny `nebula` table) for a walk of the **pkey** in id order, filtering every row: it avoids the Sort and expects `LIMIT 25` to stop after ~75 rows, assuming pending rows are spread evenly over ids (estimated cost 4.71). They are not: done rows are always the **old, low ids**, pending rows the newest — so the walk crossed all 200 000 done rows first. Classic `LIMIT` + filter misestimate under correlation between the order column and the filter. In production the cost of A grows with the **whole history** of the table (every done row ever written, until retention + vacuum remove them), not with the backlog. B touches only due pending entries.
+
+**Fix applied (2026-12-09):** `src/workers/cache-invalidation.ts` claim → `ORDER BY available_at, id` (relay already used it). Semantics: the longest-due event first instead of the lowest id; for cache invalidation order does not matter (every event bumps the same version key, the handler is idempotent). Regression test `cache-invalidation.int.test.ts` → "claims the longest-due events first" (26 events, the highest id due 1 h earlier must be in the first batch of 25 — fails with `ORDER BY id`). **Integration test not run yet** (owner). Unit: `npx tsc -p .` OK; `npm test` 903 passed, 132 failed = route tests with `listen EPERM` (sandbox, known).
