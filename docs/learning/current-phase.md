@@ -22,14 +22,15 @@ Done earlier (block C, 2026-11-19): CRUD, `If-Match`/ETag → 412 (lost update r
 
 - **P3.4 done (2026-12-09, integration tests passed, owner):** `src/infrastructure/postgres-concurrency.int.test.ts` — read-modify-write without lock loses 7 of 8 increments while `version` moves +8; `FOR UPDATE` keeps all 8 at 8× latency; write skew under READ COMMITTED breaks a two-row invariant, SERIALIZABLE aborts one with 40001, bounded retry makes the loser decline. Details `postgres.md` → P3.4.
 
-- **P3.5 drill done (owner, 2026-12-09):** `scripts/p3-lock-drill.sh` — one `FOR UPDATE` held 20 s: 40/40 PATCH → 500 (`statement_timeout` waves 2/4/6 s + pool wait timeout 5 s), unlocked `GET /v1/movies/B` → 500 (write pool), `/readyz` → 503, write pool waiting peak 33; recovery immediate. All predictions matched. Details `postgres.md` → P3.5.
+- **P3.5 done (2026-12-09; drill ×3 + integration tests passed, owner):** one `FOR UPDATE` held 20 s took out the instance's write path (40/40 PATCH → 500 after 2–6 s, unlocked `GET /v1/movies/:id` → 500, `/readyz` → 503). Fixes (owner-approved items 1–4): `PG_LOCK_TIMEOUT_MS` 500; `fromDatabaseError` → 503 `RESOURCE_LOCKED` / 504 `DEPENDENCY_TIMEOUT` / 503 `DEPENDENCY_UNAVAILABLE`; `/readyz` on dedicated one-connection pools; `application_name` = `<SERVICE_NAME>:<pool>`. Run 3: PATCH 503 in 0.6–2.8 s, unlocked reads 200, `/readyz` 200. Open: worker restart to confirm `movies-worker:*` names. Details `postgres.md` → P3.5.
 
-- **P3.5 fix (2026-12-09, owner approved items 1 + 2):** `PG_LOCK_TIMEOUT_MS` 500 as pool startup option; `errorHandler` maps `55P03` → 503 `RESOURCE_LOCKED` + `Retry-After`, statement timeout → 504 `DEPENDENCY_TIMEOUT`, pool timeouts → 503 `DEPENDENCY_UNAVAILABLE` + `Retry-After`. Unit tests pass (assistant). Drill re-run (owner): 40 × 503 `RESOURCE_LOCKED` in 0.62–2.78 s (was 500 in 2.1–6.2 s), 0 pool timeouts, unlocked `GET /v1/movies/B` 200 in 1.65 s (was 500), `/readyz` still 503. Integration tests: not reported yet.
-- **P3.5 items 3 + 4 (2026-12-09, owner approved):** `/readyz` pings PostgreSQL on dedicated one-connection pools (pool saturation → `PgPoolWaiting` alert, not unready); `application_name` = `<SERVICE_NAME>:<pool>`. Unit tests pass (assistant).
+- **P3.6a done (owner, 2026-12-09):** `scripts/p3-replica-recon.sql` — primary :5432, standbys :5433 (slot `nebula_replica1`) / :5434 (`nebula_replica2`), physical streaming, async, 0 bytes behind; time-based lag shows 25 min on an idle primary (alert must use bytes); `max_slot_wal_keep_size` unlimited. Details `postgres.md` → P3.6a.
 
-- **P3.5 done (2026-12-09):** drill run 3 (owner): `/readyz` 200 during the lock, PATCH 503 `RESOURCE_LOCKED`, unlocked reads 200; pools separated in `pg_stat_activity`. Open: integration-test result not reported; worker restart to confirm `movies-worker:*` names. Details `postgres.md` → P3.5.
+- **P3.6b/c done (owner, 2026-12-09):** config bug found by the preflight (empty `PG_REPLICA_PASSWORD` silently disabled the replica; fixed in `env.ts` + tests). Drill on R1: list from R1 stale while by-id is fresh, If-Match with the list's version → 412, `/readyz` 200, slot retains 0 bytes; cached list stale **71 s after R1 caught up in 50 ms** (lag + TTL). Only byte lag reflects a stall. Details `postgres.md` → P3.6b/c.
 
-**Next task:** P3.6 replica lag (`pg_wal_replay_pause()` on one local replica, `PG_REPLICA_*` set for the drill).
+- **P3.6d/e (2026-12-09, owner chose B):** a list page that will be cached is read from the primary; replica only when Redis is down (nothing cached) and for the agent's `listMovieSummaries`. Unit tests pass (assistant); route tests + drill re-run pending (owner).
+
+**Next task:** owner: route tests (`npx vitest run src/routes/movies.test.ts`) + drill re-run (`docs/perf/runs/p3-6e-replica-lag-after.txt`); then P3.6f lag alert (bytes).
 
 ## Owner decisions (2026-12-09)
 
@@ -40,6 +41,8 @@ Done earlier (block C, 2026-11-19): CRUD, `If-Match`/ETag → 412 (lost update r
 - PgBouncer deferred: the phase plan requires P2 evidence of the need, there is none.
 - TS migrations with `pgm.noTransaction()` allowed only for statements that cannot run in a transaction (P3.2). Extensions created with approval: `pgstattuple` (`nebula`, `movies_test`), `amcheck`, `pg_buffercache` (`nebula`).
 - Keyset index switched to ASC `(created_at, id)`; no `SET STATISTICS`; no per-table autovacuum tuning; `shared_buffers` experiment optional (owner).
+- P3.5: `lock_timeout` 500 ms on every app pool; DB conditions stay 5xx (error budget) but typed; readiness = PostgreSQL reachable, pool saturation = `PgPoolWaiting` alert.
+- P3.6: list pages that will be cached are read from the primary (option B; A/C/D rejected, reasons in `postgres.md` → P3.6d/e); replica only when Redis is down and for the agent's `listMovieSummaries`. Lag alert must use bytes, not time.
 
 ## Steps
 
