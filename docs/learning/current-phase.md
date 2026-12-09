@@ -22,7 +22,7 @@ Done earlier (block C, 2026-11-19): CRUD, `If-Match`/ETag → 412 (lost update r
 
 - **P3.4 done (2026-12-09, integration tests passed, owner):** `src/infrastructure/postgres-concurrency.int.test.ts` — read-modify-write without lock loses 7 of 8 increments while `version` moves +8; `FOR UPDATE` keeps all 8 at 8× latency; write skew under READ COMMITTED breaks a two-row invariant, SERIALIZABLE aborts one with 40001, bounded retry makes the loser decline. Details `postgres.md` → P3.4.
 
-**Next task:** P3.5 pool exhaustion + locks drill (proposal first), then P3.6 replica lag.
+**Next task:** P3.5 pool exhaustion + locks drill — proposal made (session 27, not yet approved): `scripts/p3-lock-drill.sh` holds `FOR UPDATE` on one movie in a background psql, fires 20 parallel PATCH (pool max 10, `statement_timeout` 2 s, pool wait 5 s) + GET of another movie + `/readyz`, snapshots `pg_stat_activity` / `pg_blocking_pids()` / `pg_pool_connections`; hypothesis: one row lock exhausts the pool → whole API and `/readyz` fail, timeouts surface as 500. Fixes proposed only after the drill (write `lock_timeout`, 503/504 mapping, `idle_in_transaction_session_timeout`). Then P3.6 replica lag.
 
 ## Owner decisions (2026-12-09)
 
@@ -31,6 +31,8 @@ Done earlier (block C, 2026-11-19): CRUD, `If-Match`/ETag → 412 (lost update r
 - `CREATE EXTENSION pgstattuple` in the local DB `nebula`: approved (P3.3).
 - Two working local replicas exist (P3.6 runs; the app uses at most one via `PG_REPLICA_*`, currently unset).
 - PgBouncer deferred: the phase plan requires P2 evidence of the need, there is none.
+- TS migrations with `pgm.noTransaction()` allowed only for statements that cannot run in a transaction (P3.2). Extensions created with approval: `pgstattuple` (`nebula`, `movies_test`), `amcheck`, `pg_buffercache` (`nebula`).
+- Keyset index switched to ASC `(created_at, id)`; no `SET STATISTICS`; no per-table autovacuum tuning; `shared_buffers` experiment optional (owner).
 
 ## Steps
 

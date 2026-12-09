@@ -3,35 +3,38 @@
 Last session only; rewritten on each save. Previous checkpoints: `docs/sessions/archive/` (history, not read at session start).
 "owner" = verified by the repository owner outside the assistant sandbox. Plan: `docs/learning-roadmap.md`, active phase: `docs/learning/current-phase.md`; per-topic details: `docs/progress/`.
 
-## 2026-12-08 (session 26) · P11.6 drills: artifact encryption and stale re-run done; reject drill open
+## 2026-12-09 (session 27) · P11 closed; P3 current — P3.1–P3.4 done (outbox retention, ASC keyset index online, VACUUM/VM, concurrency tests)
 
-Branch `p11-session-25-save` (from `master` = `5a6f943`), **not pushed**. Commits: `bc21718` (session 25 save); this save uncommitted. No code or workflow changes.
+Branches, none pushed: `p11-session-25-save` — `40b7bf5` (P11.7 docs + P11 closure). `p3-postgres` (from it) — `b1d864d`, `10e174b`, `fd2ea17`, `33844d8`, `27df625`, `30eebe6`, `ed69a72` + this save.
 
 ### Completed
-- Session 25 save committed (`bc21718`).
-- Owner, run 48093549409: log lines `Plan: 5 to add` → `Apply complete! Resources: 5 added` → re-plan `No changes` (closes the P11.5 "plan summary" and P11.6 "5 added" items).
-- Owner: downloaded artifact `tfplan-aws-emulated` is encrypted (JSON envelope `encrypted_data`/`encryption_version`/`meta`, not a zip, no `hello-from-moto`).
-- Owner: stale-plan drill — re-run of only `apply` (attempt 2, 16:40) applied the 15:26 plan again, `5 added`, re-plan empty. As predicted.
-- Docs: `docs/progress/cloud.md` §7–§8 evidence, `current-phase.md`, `implementation-status.md`.
+- P11: reject drill attempted, failed (wrong run picked, `cancelled`) → deferred. P11.7 docs (`cloud.md` §10–§13: kind ↔ EKS, managed vs self-hosted **accepted**, cost estimate, destroy runbook not run). P11 closed with open items (`phases.md` → Phase 11).
+- P3 became current (plan approved). P3.1: outbox diagnostics; cache-invalidation claim `ORDER BY available_at, id` (fix); retention in the worker (`src/workers/outbox-retention*.ts`, metrics `outbox_retention_*`); dead tuples/autovacuum/space reuse measured.
+- P3.2/P3.3: keyset index DESC → ASC via two TS migrations (`CREATE`/`DROP INDEX CONCURRENTLY`) applied on `nebula` under pgbench load; `n_distinct`, buffer cache, visibility map + VACUUM measured.
+- P3.4: `src/infrastructure/postgres-concurrency.int.test.ts` (lost update vs `FOR UPDATE`, write skew vs SERIALIZABLE + retry).
+- `CLAUDE.md`: current phase P3, outbox retention bullet, TS-migration exception + ASC keyset index.
 
-### Decisions
-- None new. Finding recorded (why: `cloud.md` §8): in this setup Tofu's stale-plan check cannot fire (every apply starts from an empty state); an old reviewed plan is bounded only by the 1-day artifact retention + manual approval.
+### Decisions (why: `docs/progress/postgres.md`, `cloud.md` §11)
+- §11 managed vs self-hosted accepted: RDS, ElastiCache, RabbitMQ in-cluster (P5.4b prerequisite).
+- Retention 7 days; dead-lettered never deleted; batches `ORDER BY id`, no index on the done column (watch `outbox_retention_duration_seconds`).
+- TS migrations with `noTransaction()` allowed only for statements that cannot run in a transaction; up step starts with `DROP INDEX CONCURRENTLY IF EXISTS`.
+- Keyset index `(created_at, id)` ASC; no `SET STATISTICS`; no autovacuum tuning for `movies`; PgBouncer deferred.
+- Extensions created by the owner's approval: `pgstattuple` (`nebula`, `movies_test`), `amcheck`, `pg_buffercache` (`nebula`).
 
 ### Verification
-- Owner (`gh`): `gh run download` + `head -c 4 | xxd` (`{"me`), `grep -c hello-from-moto` = 0, `unzip -l` fails, `jq 'keys'`; `gh run view 48093549409 --log | grep` (plan/apply/re-plan lines, both attempts); `gh run rerun --job 147573899782` + approval in UI → `attempt: 2`, `conclusion: success`.
-- Assistant: no commands beyond `git`, `grep`, reading files; local `node` check that ICU reports `Europe/Kiev` even with `TZ=Europe/Kyiv` (unrelated UI question).
-- **Not verified:** reject drill; P11.5 deliberate red run; trivy findings in CI + gate; whether a newer pending `apply` supersedes an older one; stale-plan failure with a shared state (local drill only); who approved (timing only).
+- Assistant: `npx tsc -p .` OK after each change; `npm test` 907 passed, 132 failed = route tests `listen EPERM` (sandbox, known).
+- Owner: `npm run test:integration` passed three times (claim order, retention, concurrency file); psql scripts `scripts/p3-*.sql` (outputs `docs/perf/runs/p3-*.txt`); `migrate:up -- 1` ×2 on `nebula` under pgbench (0 failed, amcheck `heapallindexed` passed, 0 lock waiters in 137 snapshots); `VACUUM (VERBOSE) movies`.
+- **Not verified:** retention in a running worker (only tests); lock view during `CREATE INDEX CONCURRENTLY` (`\watch 0.5` rejected under uk_UA locale); migration durations; probe-row DELETE count; `shared_buffers` 1 GB experiment; P11.7 destroy runbook.
 
 ### Known issues
-- trivy job is report-only: green says nothing about vulnerabilities.
-- `git status` prints `.env.example: Operation not permitted` (sandbox can't read it); owner to confirm the file is intact: `git status --short .env.example`.
-- Owner side: `gh config set pager cat` was set this session; revert with `gh config set pager ""` if wanted. `/feedback` about "Europe/Kiev" in the Claude Code UI was cancelled twice (not sent).
-- Carried over: `LAB:` MinIO state holds secrets in plain text, no lifecycle for noncurrent versions, Helm chart pinned by version only, fake keys in `moto-credentials`, IAM not enforced; `kubectl` co-owns `envoy-gateway` `.spec.replicas`; owner: delete `infra/envs/aws-emulated/*.tfplan` and `infra/envs/kind/*.tfplan` (gitignored, may contain secrets); not verified from P11.4: `force-sync` vs backoff, fresh-cluster bootstrap; P10 open items (`phases.md` → Phase 10); collector config `c806dce` not validated; P5–P9 open items.
-- Sandbox: no docker, no `~/.kube`, no local ports, no Tofu registry, no `gh` auth; `.env*` unreadable.
-- Unanswered: Angular UI at the end of the project — for the app, the infra, or both.
+- `docs/perf/runs/p3-3d-drop-watch.txt` kept growing after its commit (monitor left running until 15:14); committed with this save.
+- Local `master` is behind `origin/master` (`git log master..HEAD` lists P9–P11 merges); branches `p11-session-25-save`, `p3-postgres` not pushed, no PR.
+- `.env.example: Operation not permitted` in `git status` (sandbox); owner to confirm the file is intact.
+- Carried over: P11 open items (reject + red-run drills, trivy gate, destroy runbook, unverified prices — `phases.md` → Phase 11); `*.tfplan` files to delete (owner); collector config `c806dce` not validated; P5–P10 open items.
+- Sandbox: no docker, no `~/.kube`, no local ports, no `gh` auth; `.env*` unreadable.
 
 ### Next steps
-1. Owner, P11.6 reject drill: `gh workflow run infra.yml --ref master` → `plan` green → Review deployments → **Reject** → `gh run view <id> --json conclusion,jobs`. Expected: `apply` runs no step, run conclusion `failure`. (Artifact of that run expires after 1 day; not needed for the drill.)
-2. Owner, P11.5 red run: branch `p11-5-red-drill`, unformatted line in `infra/envs/aws-emulated/main.tf`, draft PR → `tofu fmt + validate` red; close PR with `--delete-branch`. Then send the trivy table (`gh run view <ci run> --log | grep -A60 'Total:'`).
-3. Assistant: record drill results (`cloud.md` §7–§8); propose the trivy gate (`CRITICAL --ignore-unfixed` + `.trivyignore` with reasons).
-4. P11.7 — docs: kind ↔ EKS mapping, managed vs self-hosted decision record (RDS / ElastiCache / Amazon MQ), cost estimate from public price pages, destroy procedure (`tofu destroy` leaves nothing in Moto/MinIO); then close P11.
+1. P3.5 — pool exhaustion + lock drill: proposal is in this checkpoint's last answer → write `scripts/p3-lock-drill.sh` (psql holds `FOR UPDATE` on one movie, 20 parallel PATCH + GET other id + `/readyz`, snapshots of `pg_stat_activity`/`pg_blocking_pids()`/`pg_pool_connections`); hypothesis: one row lock exhausts the pool (10) → whole API + `/readyz` fail; timeouts surface as 500 (not checked in `errors.ts` fully). Then propose fixes (write `lock_timeout`, 503/504 mapping, `idle_in_transaction_session_timeout`).
+2. P3.6 — replica lag (`pg_wal_replay_pause()` on one of the two local replicas, `PG_REPLICA_*` set for the drill).
+3. Close P3, then P4 Redis (owner order).
+4. Owner: push `p3-postgres` and open a PR when ready.
