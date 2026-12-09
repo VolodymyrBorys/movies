@@ -315,3 +315,59 @@ Migration `1796821249070_movies_created_at_id_asc_idx.ts` (expand, `noTransactio
 | SERIALIZABLE + bounded retry (≤ 3, jittered backoff, whole transaction) | `off` + `declined`, attempts [1, 2] | 1 |
 
 Takeaways: row locks and version columns do not protect invariants that span rows; options are SERIALIZABLE + retry of the whole transaction (only safe if the transaction has no side effects outside the DB), an explicit lock on what the invariant reads (`SELECT … FOR UPDATE` on all rows checked, or an advisory/parent-row lock), or a constraint that encodes the invariant. The app has no such cross-row invariant today (`review_jobs` uses a partial unique index for its "one active job per movie version" rule — the constraint option).
+
+## P3.5 Pool exhaustion + row lock (owner run 2026-12-09, `scripts/p3-lock-drill.sh`, output `docs/perf/runs/p3-5-lock-drill.txt`)
+
+Setup: API on the host (`nebula`, no replica: the read pool is a second `Pool` to the primary), pool max 10 per pool, `statement_timeout` 2 s, `connectionTimeoutMillis` 5 s, readiness check timeout 800 ms. A psql session holds `FOR UPDATE` on movie A for 20 s; at t=1 s 40 parallel `PATCH /v1/movies/A`; at t=1.7 s `GET /v1/movies/B` (unlocked), `GET /v1/movies?limit=5`, `/readyz`.
+
+| request | result | time | mechanism (prediction written before the run) |
+| --- | --- | --- | --- |
+| PATCH, 3 waves of 10 | **500 `INTERNAL_ERROR`** | 2.14 / 4.19 / 6.21 s | a client per PATCH, `UPDATE` waits on the row lock, `statement_timeout` cancels at 2 s, the next wave gets the freed clients |
+| PATCH, 10 others | **500 `INTERNAL_ERROR`** | 5.01–5.04 s | never got a client: pool wait bounded by `connectionTimeoutMillis` |
+| `GET /v1/movies/B` (row not locked) | **500** | 5.01 s | reads the write pool (read-after-write path) → queued behind the PATCHes → pool wait timeout |
+| `GET /v1/movies?limit=5` | 200 | 0.03 s | cache hit (read pool untouched) |
+| `/readyz` | **503**, `postgres_write: down`, `postgres_read: up` | 0.81 s | write ping could not get a client within 800 ms |
+| after the holder committed: PATCH / `/readyz` | 200 / 200 | 13 ms / 9 ms | recovery immediate; `version` 1 → 2 (only the recovery PATCH wrote) |
+
+Server side (1-s samples): 10 app sessions `active`, **1 × `Lock:transactionid` + 9 × `Lock:tuple`** (the first waiter holds the tuple lock and waits for the holder's xid, the rest queue on the tuple); holder `Timeout:PgSleep`. Client side: `pg_pool_connections{pool="write"}` total 10 / idle 0 / **waiting 30 → 33 → 23 → 13 → 0**. Every count and time matched the prediction.
+
+Findings:
+
+1. **One row lock takes out the whole write path of the instance, not just that row.** 10 waiters × 2 s = 5 failed PATCHes/s is the instance's whole write-pool throughput while the lock is held; unrelated reads that go through the write pool (`GET /v1/movies/:id`) and the in-process cache-invalidation worker (`PG.writeQuery`/`PG.transaction`) queue behind them. Waiting peaked at 33 = 30 PATCH + `get-other` + readiness ping + one more — most likely the cache-invalidation worker (hypothesis, not checked).
+2. **Lock wait and pool wait surface as HTTP 500 `INTERNAL_ERROR`** — indistinguishable from a bug for clients, alerts and the error budget. Which of the two errors hit which request is inferred from timing (2/4/6 s vs 5.0 s); API log lines (57014 / pool timeout) were not captured.
+3. **`/readyz` → 503 on every instance that serves the hot row.** With k8s readiness that pulls pods out of rotation for a problem a restart or another pod cannot fix (all pods share the lock) — the cascade the liveness design avoids.
+4. **The waits are long by design**: a waiter holds a pooled client for the full `statement_timeout`; nothing fails fast on a lock.
+5. `pg_stat_activity` cannot tell the two pools apart: both use `application_name = movies-api:primary` when no replica is set (9 idle "primary" sessions in the samples belong to the read pool).
+
+Script fixes after the first run: blocked sessions counted as (blocked, blocker) pairs (`blocked=46`) → `count(DISTINCT pid)`; the PATCH summary printed `2,00-6,00 s` (awk under uk_UA) → `LC_ALL=C`.
+
+### P3.5 fix — fail fast on locks, typed database errors (2026-12-09, owner approved items 1 + 2)
+
+- **`lock_timeout`** as a pool startup option next to `statement_timeout` (`src/infrastructure/postgres.ts`), `PG_LOCK_TIMEOUT_MS` default **500** (`src/config/env.ts`). Applies to every process on `PgService` (API, worker, CLI, MCP). Worker paths checked: outbox relay / cache invalidation / retention claim with `SKIP LOCKED` (never wait); review and document claims (`FOR UPDATE`, short transactions) already treat a claim error as `infrastructure_retry` without counting an attempt. Migrations use their own connection (`lock_timeout=5s`, `scripts/migrate.ts`).
+- **Error mapping** in `errorHandler` (`fromDatabaseError`, `src/utils/errors.ts`): `55P03` → **503 `RESOURCE_LOCKED`** + `Retry-After: 1` (transaction rolled back, safe to retry); `57014` with "statement timeout" → **504 `DEPENDENCY_TIMEOUT`** (no `Retry-After`; `57014` from `pg_cancel_backend()` stays 500); pool timeouts (no SQLSTATE, matched by message: "timeout exceeded when trying to connect", "Connection terminated due to connection timeout") → **503 `DEPENDENCY_UNAVAILABLE`** + `Retry-After: 1`. Still 5xx by decision: a held lock / saturated pool is a server-side condition and must stay in the error budget, but is no longer indistinguishable from a bug. Envoy retries reads only (P10.6), so a 503 on PATCH is never retried at the edge.
+- Tests: `src/utils/errors.test.ts` (mapping; pool messages produced by the installed pg-pool with a fake Client — an upgrade that rewords them fails the test; `errorHandler` status/body/`Retry-After`), `env.test.ts` (default/override/validation), integration: `postgres-concurrency.int.test.ts` → waiter gets `55P03` in 0.45–1.5 s; `movies.int.test.ts` → PATCH on a locked row = 503 `RESOURCE_LOCKED` + `Retry-After`, row and outbox untouched. P3.4a `FOR UPDATE` test sets `SET LOCAL lock_timeout = '5s'`: its ~700 ms queue is the behaviour under test.
+- Not done (owner decision pending): readiness independent of pool saturation (item 3), `application_name` per pool (item 4), `idle_in_transaction_session_timeout`.
+
+**Re-run after the fix (owner, 2026-12-09, `docs/perf/runs/p3-5-lock-drill-after.txt`; same setup, 40 PATCH, holder 20 s):**
+
+| | before (500 everywhere) | after |
+| --- | --- | --- |
+| PATCH on the locked row | 40 × 500 `INTERNAL_ERROR`, 2.1–6.2 s | **40 × 503 `RESOURCE_LOCKED`**, 0.62–2.78 s, 5 waves ≈ 0.5 s apart |
+| pool wait timeouts | 10 | **0** |
+| `GET /v1/movies/B` (unlocked) | 500 after 5.0 s | **200 after 1.65 s** (queued behind the PATCH waves) |
+| `/readyz` | 503 (0.81 s) | 503 (0.80 s) — unchanged, item 3 not done |
+| write pool `waiting` | 30 → 33 → 23 → 13 → 0, empty at ~6.7 s | 30 → 15 → 0, empty at ~3.4 s |
+| all drill requests done | t = 7.4 s | t = 4.0 s |
+| recovery | 200 / 200 | 200 / 200 (`version` 2 → 3, recovery PATCH only) |
+
+Predictions vs result: "503 in ~0.5-s waves, no pool timeout, B → 200" held; "all PATCH done by ~2.5 s" missed slightly (2.78 s: 5 waves, not 4 — `get-other`, the readiness ping and one more waiter took slots; each wave ≈ 0.52 s = lock_timeout + BEGIN/ROLLBACK); B 1.65 s vs "≤ ~1.5 s". Failed-request throughput of one pool rises from 10 per 2 s to 10 per ~0.5 s, so the queue empties ~4× faster and unrelated work gets through. The lock still makes every write to that row fail for as long as it is held — `lock_timeout` bounds the damage, it does not remove the cause (the long transaction).
+
+### P3.5 items 3 + 4 — readiness vs pool saturation, pool names (2026-12-09, owner approved)
+
+- **Readiness** (`PG.ping`, `src/infrastructure/postgres.ts`): one dedicated `Pool` with `max: 1` per target (primary, read target), created on the first probe (only the API probes), closed in `closeConnection()`. `/readyz` now answers "is PostgreSQL reachable", not "is the app pool free": a hot row lock shared by all pods no longer takes every pod out of rotation (with Envoy that would have failed even cache-served reads). Saturation is reported by `pg_pool_connections{state="waiting"}` and the existing alert `PgPoolWaiting` (`> 0 for 2m`, runbook updated in `observability.md`). Trade-off: an instance with a saturated pool stays in rotation — per-instance load shedding via readiness is gone (it was also the cascade); +2 server connections per API instance. LAB: behind PgBouncer the probe would test the bouncer.
+- **`application_name`** = `<SERVICE_NAME>:<pool>`: `movies-api:write|read|health-write|health-read`, worker `movies-worker:write|read`, … (was `movies-api:primary` for every pool and every process, `:replica` only with a replica). Bounded values (service enum × 4) — it becomes a postgres_exporter label.
+- Tests: `postgres.test.ts` — app pool names + both timeouts in startup options; `ping()` uses its own `max: 1` pool, reused by the next probe, never the app pool.
+
+**Run 3 after items 3 + 4 (owner, 2026-12-09, `docs/perf/runs/p3-5-lock-drill-run3.txt`):** PATCH 40 × 503 `RESOURCE_LOCKED` in 0.60–2.77 s (as run 2); `GET /v1/movies/B` 200 in 1.68 s; **`/readyz` 200 in 3 ms during the lock** (`postgres_write: up`; was 503 in runs 1–2); recovery 200/200, `version` 3 → 4. Samples now separate the pools: `movies-api:write` = the 10 lock waiters (1 × `transactionid` + 9 × `tuple`), `movies-api:read` and `movies-api:health-write|read` idle, write pool `waiting` 31 → 13 → 0. All predictions held.
+
+Correction to finding 5: 8 idle sessions still named `movies-api:primary` appear in every sample of run 3 with ages that keep resetting (periodic use) — the API was restarted on the new code, so they most likely belong to the **worker process still running the old code** (same `PgService`, old hardcoded name). The "9 idle read-pool sessions" of run 1 were therefore probably the worker as well (hypothesis; check after a worker restart: expect `movies-worker:write|read`).

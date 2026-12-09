@@ -135,7 +135,7 @@ Live check (owner, 2026-11-17, app restarted with the fix):
   (`pgAdmin 4 - CONN:1348384`), so each new pgAdmin connection creates new series (churn),
   and these labels also list every database in the cluster, not only the app's.
   Locally negligible (34 series). Production fix belongs at the source: a policy that
-  `application_name` is a fixed service name (the app already uses `movies-api:primary`).
+  `application_name` is a fixed service name (the app uses fixed `<SERVICE_NAME>:<pool>` values: `movies-api:write|read|health-write|health-read`, `movies-worker:…`; was `movies-api:primary` for every pool and process until P3.5).
   Relabelling it away in Prometheus would collide series (duplicate samples), so it is not
   done here. Whether a postgres_exporter flag can drop the label is unchecked.
 
@@ -261,8 +261,8 @@ Redis lookups fail; responses are served from PostgreSQL (degraded, not down).
 ### PgPoolWaiting
 
 Requests wait for a pool connection (`pg_pool_connections{state="waiting"} > 0`).
-1. Which pool (`write`/`read`)? Total = `PG_POOL_MAX`?
-2. Long-running queries holding connections: `SELECT pid, state, now()-query_start, query FROM pg_stat_activity WHERE application_name LIKE 'movies-api%'`.
+1. Which pool (`write`/`read`)? Total = `PG_POOL_MAX`? Since P3.5 `/readyz` no longer fails on pool saturation (dedicated probe connections) — this alert is the signal.
+2. Long-running queries holding connections: `SELECT pid, application_name, state, wait_event_type, wait_event, now()-query_start, query FROM pg_stat_activity WHERE application_name LIKE 'movies-%'` (`application_name` = `<service>:<pool>`); lock waits: `pg_blocking_pids(pid)` (P3.5 drill: one row lock held in another session starves the write pool; `lock_timeout` 500 ms bounds each wait).
 3. Load spike vs leak (connections not released). Pool size changes need P2 numbers; see the PgBouncer note in roadmap P3.
 
 ### OutboxBacklogTooOld

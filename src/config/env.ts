@@ -87,6 +87,9 @@ const EnvSchema = z
     // Tuning defaults match the previous hardcoded values.
     PG_POOL_MAX: positiveInt.default(10),
     PG_STATEMENT_TIMEOUT_MS: positiveInt.default(2_000),
+    // P3.5: a statement waiting on a lock fails fast (55P03) instead of holding a pooled
+    // client until statement_timeout. 500 ms ≫ the normal wait behind a short transaction.
+    PG_LOCK_TIMEOUT_MS: positiveInt.default(500),
     PG_CONNECT_TIMEOUT_MS: positiveInt.default(5_000),
     PG_SSL: z.enum(["disable", "verify-full"]).default("disable"),
   })
@@ -154,6 +157,7 @@ export interface PostgresConfig {
   readonly replica: PgConnectionConfig | null;
   readonly poolMax: number;
   readonly statementTimeoutMs: number;
+  readonly lockTimeoutMs: number;
   readonly connectTimeoutMs: number;
   readonly ssl: PgSslMode;
 }
@@ -216,6 +220,7 @@ export function loadConfig(source: NodeJS.ProcessEnv): AppConfig {
       replica,
       poolMax: env.PG_POOL_MAX,
       statementTimeoutMs: env.PG_STATEMENT_TIMEOUT_MS,
+      lockTimeoutMs: env.PG_LOCK_TIMEOUT_MS,
       connectTimeoutMs: env.PG_CONNECT_TIMEOUT_MS,
       ssl: env.PG_SSL,
     }),

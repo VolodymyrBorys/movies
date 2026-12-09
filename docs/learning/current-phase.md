@@ -22,7 +22,14 @@ Done earlier (block C, 2026-11-19): CRUD, `If-Match`/ETag → 412 (lost update r
 
 - **P3.4 done (2026-12-09, integration tests passed, owner):** `src/infrastructure/postgres-concurrency.int.test.ts` — read-modify-write without lock loses 7 of 8 increments while `version` moves +8; `FOR UPDATE` keeps all 8 at 8× latency; write skew under READ COMMITTED breaks a two-row invariant, SERIALIZABLE aborts one with 40001, bounded retry makes the loser decline. Details `postgres.md` → P3.4.
 
-**Next task:** P3.5 pool exhaustion + locks drill — proposal made (session 27, not yet approved): `scripts/p3-lock-drill.sh` holds `FOR UPDATE` on one movie in a background psql, fires 20 parallel PATCH (pool max 10, `statement_timeout` 2 s, pool wait 5 s) + GET of another movie + `/readyz`, snapshots `pg_stat_activity` / `pg_blocking_pids()` / `pg_pool_connections`; hypothesis: one row lock exhausts the pool → whole API and `/readyz` fail, timeouts surface as 500. Fixes proposed only after the drill (write `lock_timeout`, 503/504 mapping, `idle_in_transaction_session_timeout`). Then P3.6 replica lag.
+- **P3.5 drill done (owner, 2026-12-09):** `scripts/p3-lock-drill.sh` — one `FOR UPDATE` held 20 s: 40/40 PATCH → 500 (`statement_timeout` waves 2/4/6 s + pool wait timeout 5 s), unlocked `GET /v1/movies/B` → 500 (write pool), `/readyz` → 503, write pool waiting peak 33; recovery immediate. All predictions matched. Details `postgres.md` → P3.5.
+
+- **P3.5 fix (2026-12-09, owner approved items 1 + 2):** `PG_LOCK_TIMEOUT_MS` 500 as pool startup option; `errorHandler` maps `55P03` → 503 `RESOURCE_LOCKED` + `Retry-After`, statement timeout → 504 `DEPENDENCY_TIMEOUT`, pool timeouts → 503 `DEPENDENCY_UNAVAILABLE` + `Retry-After`. Unit tests pass (assistant). Drill re-run (owner): 40 × 503 `RESOURCE_LOCKED` in 0.62–2.78 s (was 500 in 2.1–6.2 s), 0 pool timeouts, unlocked `GET /v1/movies/B` 200 in 1.65 s (was 500), `/readyz` still 503. Integration tests: not reported yet.
+- **P3.5 items 3 + 4 (2026-12-09, owner approved):** `/readyz` pings PostgreSQL on dedicated one-connection pools (pool saturation → `PgPoolWaiting` alert, not unready); `application_name` = `<SERVICE_NAME>:<pool>`. Unit tests pass (assistant).
+
+- **P3.5 done (2026-12-09):** drill run 3 (owner): `/readyz` 200 during the lock, PATCH 503 `RESOURCE_LOCKED`, unlocked reads 200; pools separated in `pg_stat_activity`. Open: integration-test result not reported; worker restart to confirm `movies-worker:*` names. Details `postgres.md` → P3.5.
+
+**Next task:** P3.6 replica lag (`pg_wal_replay_pause()` on one local replica, `PG_REPLICA_*` set for the drill).
 
 ## Owner decisions (2026-12-09)
 

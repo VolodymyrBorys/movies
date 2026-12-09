@@ -5,8 +5,13 @@ import { describe, expect, it, vi } from "vitest";
 // emit "error" with no listener → uncaught exception → process exit.
 // pg.Pool is replaced by an EventEmitter so the test needs no database.
 
+type FakePoolInstance = EventEmitter & {
+  options: Record<string, unknown>;
+  queries: string[];
+};
+
 const { pools, logError } = vi.hoisted(() => ({
-  pools: [] as EventEmitter[],
+  pools: [] as FakePoolInstance[],
   logError: vi.fn(),
 }));
 
@@ -15,9 +20,15 @@ vi.mock("pg", async () => {
   const { EventEmitter } = await import("node:events");
   class FakePool extends EventEmitter {
     ended = false;
-    query = async () => ({ rows: [] });
-    constructor() {
+    queries: string[] = [];
+    query = async (sql: string) => {
+      this.queries.push(sql);
+      return { rows: [] };
+    };
+    readonly options: Record<string, unknown>;
+    constructor(options: Record<string, unknown>) {
       super();
+      this.options = options;
       pools.push(this);
     }
   }
@@ -70,4 +81,36 @@ describe("PgService idle client errors", () => {
     );
     expect(JSON.stringify(logError.mock.calls)).not.toContain("s3cret-password");
   });
+});
+
+describe("PgService pool identity and readiness ping (P3.5)", () => {
+  it("app pools are named <SERVICE_NAME>:write / :read and carry both timeouts", () => {
+    expect(pools[0]?.options).toMatchObject({
+      application_name: "movies-api:write",
+      options: "--statement_timeout=2000 --lock_timeout=500",
+    });
+    // No replica configured: the read pool targets the primary but keeps its own name.
+    expect(pools[1]?.options).toMatchObject({ application_name: "movies-api:read" });
+  });
+
+  it.each([
+    ["write", 0, "movies-api:health-write"],
+    ["read", 1, "movies-api:health-read"],
+  ] as const)(
+    "ping(%s) uses a dedicated one-connection pool, never the app pool",
+    async (target, appPoolIndex, applicationName) => {
+      const appPool = pools[appPoolIndex];
+      const created = pools.length;
+
+      await PG.ping(target);
+      await PG.ping(target);
+
+      // Created once, reused by the second probe.
+      expect(pools).toHaveLength(created + 1);
+      const healthPool = pools[created];
+      expect(healthPool?.options).toMatchObject({ max: 1, application_name: applicationName });
+      expect(healthPool?.queries).toEqual(["SELECT 1", "SELECT 1"]);
+      expect(appPool?.queries).not.toContain("SELECT 1");
+    },
+  );
 });

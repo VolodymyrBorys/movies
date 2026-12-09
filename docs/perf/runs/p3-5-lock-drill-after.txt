@@ -1,0 +1,176 @@
+db=nebula base=http://127.0.0.1:3000 N=40 hold=20s movie A=95752813-67b2-6972-feec-723031615ae7 (status=published version=2) B=8ade4757-fe31-5949-7bfb-caa06d4b075e
+out=/var/folders/nt/cxmvsqk50ngf3wpdnpclzgj00000gn/T//p3-5-lock.2XqSoj
+all drill requests done at t=4029 ms
+holder finished at t=20044 ms:                   id                   --------------------------------------  95752813-67b2-6972-feec-723031615ae7 (1 рядок)   pg_sleep  ----------   (1 рядок)  
+
+=== samples (app pools in pg_stat_activity, blocking, write pool gauge)
+--- sample 1 t=11 ms
+        app         | state  |       wait        | n  |  longest   
+--------------------+--------+-------------------+----+------------
+ movies-api:primary | idle   | Client:ClientRead | 10 | 00:00:01.1
+ p3-lock-holder     | active | Timeout:PgSleep   |  1 | 00:00:00
+(2 рядки)
+
+blocked=0 blockers=-
+pg_pool_connections{pool="write",state="total",service="movies-api"} 1 pg_pool_connections{pool="write",state="idle",service="movies-api"} 1 pg_pool_connections{pool="write",state="waiting",service="movies-api"} 0 
+--- sample 2 t=1132 ms
+        app         | state  |        wait        | n |  longest   
+--------------------+--------+--------------------+---+------------
+ movies-api:primary | active | Lock:transactionid | 1 | 00:00:00.1
+ movies-api:primary | active | Lock:tuple         | 9 | 00:00:00.1
+ movies-api:primary | idle   | Client:ClientRead  | 9 | 00:00:02.3
+ p3-lock-holder     | active | Timeout:PgSleep    | 1 | 00:00:01.2
+(4 рядки)
+
+blocked=10 blockers=53683,53820,54052,54059,54070,54076,54089,54092,54141,54143
+pg_pool_connections{pool="write",state="total",service="movies-api"} 10 pg_pool_connections{pool="write",state="idle",service="movies-api"} 0 pg_pool_connections{pool="write",state="waiting",service="movies-api"} 30 
+--- sample 3 t=2287 ms
+        app         | state  |        wait        | n  |  longest   
+--------------------+--------+--------------------+----+------------
+ movies-api:primary | active | Lock:transactionid |  1 | 00:00:00.5
+ movies-api:primary | active | Lock:tuple         |  9 | 00:00:00.5
+ movies-api:primary | idle   | Client:ClientRead  | 10 | 00:00:03.4
+ p3-lock-holder     | active | Timeout:PgSleep    |  1 | 00:00:02.3
+(4 рядки)
+
+blocked=10 blockers=53683,53820,54052,54059,54070,54076,54089,54092,54143,54144
+pg_pool_connections{pool="write",state="total",service="movies-api"} 10 pg_pool_connections{pool="write",state="idle",service="movies-api"} 0 pg_pool_connections{pool="write",state="waiting",service="movies-api"} 15 
+--- sample 4 t=3377 ms
+        app         | state  |        wait        | n  |  longest   
+--------------------+--------+--------------------+----+------------
+ movies-api:primary | active | Lock:transactionid |  1 | 00:00:01.1
+ movies-api:primary | active | Lock:tuple         |  3 | 00:00:00.1
+ movies-api:primary | idle   | Client:ClientRead  | 16 | 00:00:04.4
+ p3-lock-holder     | active | Timeout:PgSleep    |  1 | 00:00:03.4
+(4 рядки)
+
+blocked=3 blockers=53683,53820,54052
+pg_pool_connections{pool="write",state="total",service="movies-api"} 10 pg_pool_connections{pool="write",state="idle",service="movies-api"} 7 pg_pool_connections{pool="write",state="waiting",service="movies-api"} 0 
+--- sample 5 t=4470 ms
+        app         | state  |       wait        | n  |  longest   
+--------------------+--------+-------------------+----+------------
+ movies-api:primary | idle   | Client:ClientRead | 20 | 00:00:04.7
+ p3-lock-holder     | active | Timeout:PgSleep   |  1 | 00:00:04.5
+(2 рядки)
+
+blocked=0 blockers=-
+pg_pool_connections{pool="write",state="total",service="movies-api"} 10 pg_pool_connections{pool="write",state="idle",service="movies-api"} 10 pg_pool_connections{pool="write",state="waiting",service="movies-api"} 0 
+--- sample 6 t=5577 ms
+        app         | state  |       wait        | n  |  longest   
+--------------------+--------+-------------------+----+------------
+ movies-api:primary | idle   | Client:ClientRead | 20 | 00:00:03.9
+ p3-lock-holder     | active | Timeout:PgSleep   |  1 | 00:00:05.6
+(2 рядки)
+
+blocked=0 blockers=-
+pg_pool_connections{pool="write",state="total",service="movies-api"} 10 pg_pool_connections{pool="write",state="idle",service="movies-api"} 10 pg_pool_connections{pool="write",state="waiting",service="movies-api"} 0 
+--- sample 7 t=6670 ms
+        app         | state  |       wait        | n  |  longest   
+--------------------+--------+-------------------+----+------------
+ movies-api:primary | idle   | Client:ClientRead | 20 | 00:00:05
+ p3-lock-holder     | active | Timeout:PgSleep   |  1 | 00:00:06.7
+(2 рядки)
+
+blocked=0 blockers=-
+pg_pool_connections{pool="write",state="total",service="movies-api"} 10 pg_pool_connections{pool="write",state="idle",service="movies-api"} 10 pg_pool_connections{pool="write",state="waiting",service="movies-api"} 0 
+--- sample 8 t=7775 ms
+        app         | state  |       wait        | n  |  longest   
+--------------------+--------+-------------------+----+------------
+ movies-api:primary | idle   | Client:ClientRead | 20 | 00:00:06.1
+ p3-lock-holder     | active | Timeout:PgSleep   |  1 | 00:00:07.8
+(2 рядки)
+
+blocked=0 blockers=-
+pg_pool_connections{pool="write",state="total",service="movies-api"} 10 pg_pool_connections{pool="write",state="idle",service="movies-api"} 10 pg_pool_connections{pool="write",state="waiting",service="movies-api"} 0 
+--- sample 9 t=8878 ms
+        app         | state  |       wait        | n  |  longest   
+--------------------+--------+-------------------+----+------------
+ movies-api:primary | idle   | Client:ClientRead | 20 | 00:00:07.2
+ p3-lock-holder     | active | Timeout:PgSleep   |  1 | 00:00:08.9
+(2 рядки)
+
+blocked=0 blockers=-
+pg_pool_connections{pool="write",state="total",service="movies-api"} 10 pg_pool_connections{pool="write",state="idle",service="movies-api"} 10 pg_pool_connections{pool="write",state="waiting",service="movies-api"} 0 
+--- sample 10 t=9990 ms
+        app         | state  |       wait        | n  |  longest   
+--------------------+--------+-------------------+----+------------
+ movies-api:primary | idle   | Client:ClientRead | 20 | 00:00:08.3
+ p3-lock-holder     | active | Timeout:PgSleep   |  1 | 00:00:10
+(2 рядки)
+
+blocked=0 blockers=-
+pg_pool_connections{pool="write",state="total",service="movies-api"} 10 pg_pool_connections{pool="write",state="idle",service="movies-api"} 10 pg_pool_connections{pool="write",state="waiting",service="movies-api"} 0 
+--- sample 11 t=11107 ms
+        app         | state  |       wait        | n  |  longest   
+--------------------+--------+-------------------+----+------------
+ movies-api:primary | idle   | Client:ClientRead | 20 | 00:00:09.4
+ p3-lock-holder     | active | Timeout:PgSleep   |  1 | 00:00:11.1
+(2 рядки)
+
+blocked=0 blockers=-
+pg_pool_connections{pool="write",state="total",service="movies-api"} 10 pg_pool_connections{pool="write",state="idle",service="movies-api"} 10 pg_pool_connections{pool="write",state="waiting",service="movies-api"} 0 
+--- sample 12 t=12197 ms
+        app         | state  |       wait        | n  |  longest   
+--------------------+--------+-------------------+----+------------
+ movies-api:primary | idle   | Client:ClientRead | 18 | 00:00:08.8
+ p3-lock-holder     | active | Timeout:PgSleep   |  1 | 00:00:12.2
+(2 рядки)
+
+blocked=0 blockers=-
+pg_pool_connections{pool="write",state="total",service="movies-api"} 10 pg_pool_connections{pool="write",state="idle",service="movies-api"} 10 pg_pool_connections{pool="write",state="waiting",service="movies-api"} 0 
+
+=== requests: name http_code start_ms total_s error.code
+get-list 200 1721 0.018022 -
+get-other 200 1716 1.648489 -
+patch-01 503 1039 0.700820 RESOURCE_LOCKED
+patch-02 503 1039 0.667074 RESOURCE_LOCKED
+patch-03 503 1042 0.615711 RESOURCE_LOCKED
+patch-04 503 1047 0.654144 RESOURCE_LOCKED
+patch-05 503 1051 1.176029 RESOURCE_LOCKED
+patch-06 503 1057 0.669725 RESOURCE_LOCKED
+patch-07 503 1060 1.109469 RESOURCE_LOCKED
+patch-08 503 1062 0.657346 RESOURCE_LOCKED
+patch-09 503 1069 1.687397 RESOURCE_LOCKED
+patch-10 503 1072 1.119583 RESOURCE_LOCKED
+patch-11 503 1080 1.120150 RESOURCE_LOCKED
+patch-12 503 1073 0.650513 RESOURCE_LOCKED
+patch-13 503 1084 1.136494 RESOURCE_LOCKED
+patch-14 503 1070 0.620711 RESOURCE_LOCKED
+patch-15 503 1075 0.653800 RESOURCE_LOCKED
+patch-16 503 1094 1.136555 RESOURCE_LOCKED
+patch-17 503 1122 1.140731 RESOURCE_LOCKED
+patch-18 503 1140 2.218792 RESOURCE_LOCKED
+patch-19 503 1122 1.652709 RESOURCE_LOCKED
+patch-20 503 1109 1.128351 RESOURCE_LOCKED
+patch-21 503 1146 2.176328 RESOURCE_LOCKED
+patch-22 503 1124 1.133145 RESOURCE_LOCKED
+patch-23 503 1117 2.139962 RESOURCE_LOCKED
+patch-24 503 1117 1.613709 RESOURCE_LOCKED
+patch-25 503 1126 1.662147 RESOURCE_LOCKED
+patch-26 503 1157 2.168771 RESOURCE_LOCKED
+patch-27 503 1147 2.123686 RESOURCE_LOCKED
+patch-28 503 1159 1.668941 RESOURCE_LOCKED
+patch-29 503 1130 1.601200 RESOURCE_LOCKED
+patch-30 503 1156 2.150140 RESOURCE_LOCKED
+patch-31 503 1181 1.667368 RESOURCE_LOCKED
+patch-32 503 1171 1.667106 RESOURCE_LOCKED
+patch-33 503 1167 2.150535 RESOURCE_LOCKED
+patch-34 503 1176 1.662191 RESOURCE_LOCKED
+patch-35 503 1191 2.189045 RESOURCE_LOCKED
+patch-36 503 1210 2.180174 RESOURCE_LOCKED
+patch-37 503 1209 2.174282 RESOURCE_LOCKED
+patch-38 503 1214 2.704338 RESOURCE_LOCKED
+patch-39 503 1209 2.778434 RESOURCE_LOCKED
+patch-40 503 1214 2.655978 RESOURCE_LOCKED
+readyz 503 1720 0.804607 -
+recovery-patch 200 20064 0.006180 -
+recovery-readyz 200 20103 0.012712 -
+
+=== PATCH summary: count per http_code/error.code, min-max total_s
+503 RESOURCE_LOCKED  n=40  0.62-2.78 s
+
+readyz body during the drill: {"status":"not_ready","shuttingDown":false,"checks":{"postgres_write":"down","postgres_read":"up","redis":"up"}}
+movie A version: before=2 after=3
+bodies: /var/folders/nt/cxmvsqk50ngf3wpdnpclzgj00000gn/T//p3-5-lock.2XqSoj
+Also copy from the API terminal the error lines of this window (expect 57014
+'canceling statement due to statement timeout' and 'timeout exceeded when trying to connect').

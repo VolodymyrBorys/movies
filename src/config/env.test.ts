@@ -42,6 +42,16 @@ describe("loadConfig", () => {
     });
   });
 
+  it("PostgreSQL timeouts: defaults and explicit values (P3.5 lock_timeout)", () => {
+    expect(loadConfig({ ...required }).postgres).toMatchObject({
+      statementTimeoutMs: 2_000,
+      lockTimeoutMs: 500,
+      connectTimeoutMs: 5_000,
+    });
+    expect(loadConfig({ ...required, PG_LOCK_TIMEOUT_MS: "250" }).postgres.lockTimeoutMs).toBe(250);
+    expect(() => loadConfig({ ...required, PG_LOCK_TIMEOUT_MS: "0" })).toThrow(/PG_LOCK_TIMEOUT_MS/);
+  });
+
   it("service name defaults to movies-api; worker metrics port to 3002", () => {
     const config = loadConfig({ ...required });
 

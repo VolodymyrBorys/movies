@@ -173,6 +173,42 @@ describe("PATCH /v1/movies/:id (real PostgreSQL)", () => {
     expect(await outboxRows()).toHaveLength(0);
   });
 
+  // P3.5 regression: before lock_timeout + error mapping this waited for statement_timeout
+  // (2 s) and returned 500 INTERNAL_ERROR (drill: docs/progress/postgres.md → P3.5).
+  it("a PATCH on a row locked by another transaction fails fast with 503 RESOURCE_LOCKED", async () => {
+    const id = await insertMovie({ createdAt: "2026-01-01T00:00:00.000000Z", status: "draft", version: 1 });
+    let locked!: () => void;
+    const lockTaken = new Promise<void>((resolve) => {
+      locked = resolve;
+    });
+    const holder = PG.transaction(async (client) => {
+      await client.query("SELECT id FROM movies WHERE id = $1 FOR UPDATE", [id]);
+      locked();
+      await new Promise((resolve) => setTimeout(resolve, 1_500));
+    });
+    await lockTaken;
+
+    const started = performance.now();
+    const res = await request(app).patch(`/v1/movies/${id}`).send({ status: "published" });
+    const elapsedMs = performance.now() - started;
+    await holder;
+
+    expect(res.status).toBe(503);
+    expect(res.headers["retry-after"]).toBe("1");
+    expect(res.body).toEqual({
+      error: { code: "RESOURCE_LOCKED", message: "Resource is locked by another operation; retry later" },
+    });
+    expect(elapsedMs).toBeLessThan(1_500);
+
+    // Rolled back: nothing written, no outbox event.
+    const { rows } = await PG.writeQuery<{ status: string; version: number }>(
+      "SELECT status, version FROM movies WHERE id = $1",
+      [id],
+    );
+    expect(rows[0]).toEqual({ status: "draft", version: 1 });
+    expect(await outboxRows()).toHaveLength(0);
+  });
+
   it("returns 404 and writes no outbox event for an unknown id", async () => {
     const res = await request(app)
       .patch("/v1/movies/11111111-1111-4111-8111-111111111111")

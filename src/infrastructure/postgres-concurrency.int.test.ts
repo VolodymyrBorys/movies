@@ -64,6 +64,10 @@ describe("read-modify-write: lost update vs SELECT … FOR UPDATE (P3.4a)", () =
   /** Reads duration, computes +1 in JS, writes it back — the pattern that loses updates. */
   function addOneMinute(id: string, lock: "none" | "for_update") {
     return PG.transaction(async (client: PoolClient) => {
+      // The queue on the row lock IS the behaviour under test: the last waiter blocks
+      // ~(writers - 1) × holdMs ≈ 700 ms, over the app's lock_timeout (500 ms since P3.5,
+      // which would abort it with 55P03 — covered in the P3.5 tests below).
+      if (lock === "for_update") await client.query("SET LOCAL lock_timeout = '5s'");
       const { rows } = await client.query<{ duration_minutes: number }>(
         `SELECT duration_minutes FROM movies WHERE id = $1 ${lock === "for_update" ? "FOR UPDATE" : ""}`,
         [id],
@@ -213,5 +217,36 @@ describe("write skew: READ COMMITTED vs SERIALIZABLE (P3.4b)", () => {
     expect([...results].sort()).toEqual(["declined", "off"]);
     expect([alice.count, bob.count].sort()).toEqual([1, 2]);
     expect(await onCallCount()).toBe(1);
+  });
+});
+
+describe("lock_timeout on the app pool (P3.5)", () => {
+  it("a statement waiting on a row lock fails with 55P03 after ~lock_timeout, not statement_timeout", async () => {
+    const id = await insertMovie({ createdAt: "2026-01-01T00:00:00.000000Z", version: 1 });
+    let locked!: () => void;
+    const lockTaken = new Promise<void>((resolve) => {
+      locked = resolve;
+    });
+
+    // Holds the row lock for 1.5 s (idle in transaction: no statement runs meanwhile).
+    const holder = PG.transaction(async (client) => {
+      await client.query("SELECT id FROM movies WHERE id = $1 FOR UPDATE", [id]);
+      locked();
+      await sleep(1_500);
+    });
+    await lockTaken;
+
+    const started = performance.now();
+    const error = await PG.writeQuery("UPDATE movies SET version = version + 1 WHERE id = $1", [id]).then(
+      () => null,
+      (e: unknown) => e,
+    );
+    const elapsedMs = performance.now() - started;
+    await holder;
+
+    expect(sqlState(error)).toBe("55P03");
+    // Default PG_LOCK_TIMEOUT_MS = 500; statement_timeout (2 s) would have ended it later.
+    expect(elapsedMs).toBeGreaterThanOrEqual(450);
+    expect(elapsedMs).toBeLessThan(1_500);
   });
 });

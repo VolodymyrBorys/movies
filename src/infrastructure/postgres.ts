@@ -22,12 +22,12 @@ export interface PoolStats {
   waiting: number;
 }
 
-type PgRole = "primary" | "replica";
+type PoolName = "write" | "read" | "health-write" | "health-read";
 
 function toPoolConfig(
   conn: PgConnectionConfig,
   pg: PostgresConfig,
-  role: PgRole,
+  name: PoolName,
 ): PoolConfig {
   return {
     host: conn.host,
@@ -37,9 +37,14 @@ function toPoolConfig(
     database: pg.database,
     max: pg.poolMax,
     connectionTimeoutMillis: pg.connectTimeoutMs,
-    options: `--statement_timeout=${pg.statementTimeoutMs}`,
-    // Visible in pg_stat_activity: which pool a connection belongs to.
-    application_name: `movies-api:${role}`,
+    // lock_timeout (P3.5 drill): without it a waiter on a row lock holds its pooled client
+    // for the whole statement_timeout and one hot row starves the pool.
+    options: `--statement_timeout=${pg.statementTimeoutMs} --lock_timeout=${pg.lockTimeoutMs}`,
+    // Visible in pg_stat_activity: which process and pool a connection belongs to (P3.5:
+    // was `movies-api:primary|replica`, so the read pool without a replica and the worker
+    // looked like the API's write pool). Fixed values only: postgres_exporter turns it into
+    // a label.
+    application_name: `${config.serviceName}:${name}`,
     // Spread instead of `ssl: undefined` because of exactOptionalPropertyTypes.
     ...(pg.ssl === "verify-full" ? { ssl: { rejectUnauthorized: true } } : {}),
   };
@@ -50,13 +55,19 @@ const pg = config.postgres;
 export const pgOptionsMaster: PoolConfig = toPoolConfig(
   pg.primary,
   pg,
-  "primary",
+  "write",
 );
 
 // No replica configured => reads go to primary (no replication lag possible).
-export const pgOptionsReplica: PoolConfig = pg.replica
-  ? toPoolConfig(pg.replica, pg, "replica")
-  : toPoolConfig(pg.primary, pg, "primary");
+const readTarget = pg.replica ?? pg.primary;
+
+export const pgOptionsReplica: PoolConfig = toPoolConfig(readTarget, pg, "read");
+
+// Readiness probes (P3.5): one connection per target, outside the app pools.
+const healthPoolOptions: Record<"write" | "read", PoolConfig> = {
+  write: { ...toPoolConfig(pg.primary, pg, "health-write"), max: 1 },
+  read: { ...toPoolConfig(readTarget, pg, "health-read"), max: 1 },
+};
 
 export type MovieSort = "asc" | "desc";
 
@@ -70,7 +81,7 @@ export type MovieSort = "asc" | "desc";
  * Logs code + message only: pg-pool sets `err.client`, and pino's err serializer would
  * copy that Client — including its password — into the log.
  */
-function handleIdleClientErrors(pool: Pool, name: "write" | "read"): void {
+function handleIdleClientErrors(pool: Pool, name: PoolName): void {
   pool.on("error", (error: Error) => {
     const code =
       "code" in error && typeof error.code === "string" ? error.code : undefined;
@@ -85,6 +96,7 @@ function handleIdleClientErrors(pool: Pool, name: "write" | "read"): void {
 export class PgService {
   private writePool!: Pool;
   private readPool!: Pool;
+  private readonly healthPools: Partial<Record<"write" | "read", Pool>> = {};
 
   async start(): Promise<void> {
     this.writePool = new Pool(pgOptionsMaster);
@@ -105,6 +117,9 @@ export class PgService {
       await this.readPool.end();
       logger.info({ pool: "read" }, "PostgreSQL pool closed");
     }
+    for (const pool of Object.values(this.healthPools)) {
+      if (!pool.ended) await pool.end();
+    }
   }
 
   /** Snapshot of client-side pool state; null before start(). */
@@ -120,9 +135,24 @@ export class PgService {
     return { write: stats(this.writePool), read: stats(this.readPool) };
   }
 
-  /** Readiness check. Goes through the pool, so pool exhaustion also shows up as "down". */
-  async ping(pool: "write" | "read"): Promise<void> {
-    await (pool === "write" ? this.writePool : this.readPool).query("SELECT 1");
+  /**
+   * Readiness check: "is PostgreSQL reachable", on a dedicated one-connection pool per target
+   * — not through the app pools. P3.5 drill: one row lock saturated the write pool and the
+   * old ping (through that pool) turned /readyz 503; every pod shares the lock, so all would
+   * leave rotation at once and the edge would fail even cache-served reads. Saturation is
+   * reported by pg_pool_connections + the PgPoolWaiting alert instead.
+   * Created on first use, so only processes that probe (the API) open these connections.
+   * LAB: simplified — +2 server connections per API instance; behind PgBouncer the probe
+   * would test the bouncer, not PostgreSQL.
+   */
+  async ping(target: "write" | "read"): Promise<void> {
+    let pool = this.healthPools[target];
+    if (pool === undefined) {
+      pool = new Pool(healthPoolOptions[target]);
+      handleIdleClientErrors(pool, target === "write" ? "health-write" : "health-read");
+      this.healthPools[target] = pool;
+    }
+    await pool.query("SELECT 1");
   }
 
   async writeQuery<R extends QueryResultRow = QueryResultRow>(
