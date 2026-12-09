@@ -7,9 +7,11 @@ _Read at session start. Active phase only; when it is finished, move this sectio
 Done earlier (block C, 2026-11-19): CRUD, `If-Match`/ETag → 412 (lost update reproduced and fixed), expand/contract NOT NULL; keyset plan on 1M rows (P0). Findings to investigate: `docs/progress/postgres.md` → Findings for P3.
 
 - **P3.1a done (owner, 2026-12-09):** `scripts/p3-outbox-health.sql` on `nebula`: 17 / 99 rows, all done, nothing ever deleted; cache-invalidation claim plan already has `Sort Key: id` above the partial index scan (relay has none); `shared_buffers` 128 MB < 335 MB `movies` heap. Details `docs/progress/postgres.md` → P3.1a.
-- **P3.1b done (owner run, 2026-12-09):** 200k done + 100k pending in `movies_test`: `ORDER BY id` → planner walks the **pkey** over all 200k done rows (18.8 ms, 4211 buffers; no Sort — prediction wrong in mechanism), `ORDER BY available_at, id` → pending index, 25 rows (0.035 ms, 53 buffers). Fix applied in `cache-invalidation.ts` + regression integration test (not run yet). Details `postgres.md` → P3.1b.
+- **P3.1b done (owner run, 2026-12-09):** 200k done + 100k pending in `movies_test`: `ORDER BY id` → planner walks the **pkey** over all 200k done rows (18.8 ms, 4211 buffers; no Sort — prediction wrong in mechanism), `ORDER BY available_at, id` → pending index, 25 rows (0.035 ms, 53 buffers). Fix applied in `cache-invalidation.ts` + regression integration test (passed, owner). Details `postgres.md` → P3.1b.
 
-**Next task:** owner runs `npm run test:integration`; then P3.1c retention (design proposal first).
+- **P3.1c (2026-12-09):** retention plan measured (`scripts/p3-retention-plan.sql`: backlog batch ~2 ms with or without index; "nothing to delete" batch 21 ms per 100k rows without index vs 0.03 ms with) → owner: no new index; implemented `src/workers/outbox-retention.ts` + runner in the worker (7 days, batch 1000, every 10 min, metrics `outbox_retention_*`); unit + integration tests pass (integration: owner). Details `postgres.md` → P3.1c.
+
+**Next task:** P3.1c proof step 3 (dead tuples / autovacuum after a large retention run) or move on to P3.3.
 
 ## Owner decisions (2026-12-09)
 

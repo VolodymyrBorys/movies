@@ -1,0 +1,220 @@
+Пейджер не використовується.
+DO
+######## Scenario A: backlog of rows older than 7 days ########
+BEGIN
+INSERT 0 50
+INSERT 0 200000
+INSERT 0 100000
+INSERT 0 1000
+ANALYZE
+ to_delete | recent_done | dead_lettered | pending | heap  
+-----------+-------------+---------------+---------+-------
+    200000 |      100000 |            50 |    1000 | 43 MB
+(1 рядок)
+
+== A.V1 ORDER BY id ==
+SAVEPOINT
+                                                                                                              QUERY PLAN                                                                                                               
+---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------
+ Delete on cache_invalidation_outbox  (cost=101.19..6696.35 rows=0 width=0) (actual time=1.870..1.871 rows=0 loops=1)
+   Buffers: shared hit=6025
+   ->  Nested Loop  (cost=101.19..6696.35 rows=1000 width=38) (actual time=0.730..1.486 rows=1000 loops=1)
+         Buffers: shared hit=5025
+         ->  HashAggregate  (cost=100.77..110.77 rows=1000 width=40) (actual time=0.725..0.780 rows=1000 loops=1)
+               Group Key: "ANY_subquery".id
+               Batches: 1  Memory Usage: 193kB
+               Buffers: shared hit=1025
+               ->  Subquery Scan on "ANY_subquery"  (cost=0.42..98.27 rows=1000 width=40) (actual time=0.068..0.612 rows=1000 loops=1)
+                     Buffers: shared hit=1025
+                     ->  Limit  (cost=0.42..88.27 rows=1000 width=14) (actual time=0.037..0.505 rows=1000 loops=1)
+                           Buffers: shared hit=1025
+                           ->  LockRows  (cost=0.42..17561.01 rows=199896 width=14) (actual time=0.037..0.466 rows=1000 loops=1)
+                                 Buffers: shared hit=1025
+                                 ->  Index Scan using cache_invalidation_outbox_pkey on cache_invalidation_outbox cache_invalidation_outbox_1  (cost=0.42..15562.05 rows=199896 width=14) (actual time=0.014..0.274 rows=1000 loops=1)
+                                       Filter: (processed_at < (now() - '7 days'::interval))
+                                       Rows Removed by Filter: 50
+                                       Buffers: shared hit=25
+         ->  Index Scan using cache_invalidation_outbox_pkey on cache_invalidation_outbox  (cost=0.42..6.60 rows=1 width=14) (actual time=0.001..0.001 rows=1 loops=1000)
+               Index Cond: (id = "ANY_subquery".id)
+               Buffers: shared hit=4000
+ Planning:
+   Buffers: shared hit=32
+ Planning Time: 0.202 ms
+ Execution Time: 2.040 ms
+(25 рядків)
+
+ROLLBACK
+== A.V2 no ORDER BY ==
+                                                                                           QUERY PLAN                                                                                           
+------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------
+ Delete on cache_invalidation_outbox  (cost=76.66..6671.81 rows=0 width=0) (actual time=1.616..1.617 rows=0 loops=1)
+   Buffers: shared hit=6021
+   ->  Nested Loop  (cost=76.66..6671.81 rows=1000 width=38) (actual time=0.625..1.414 rows=1000 loops=1)
+         Buffers: shared hit=5021
+         ->  HashAggregate  (cost=76.23..86.23 rows=1000 width=40) (actual time=0.622..0.685 rows=1000 loops=1)
+               Group Key: "ANY_subquery".id
+               Batches: 1  Memory Usage: 193kB
+               Buffers: shared hit=1021
+               ->  Subquery Scan on "ANY_subquery"  (cost=0.00..73.73 rows=1000 width=40) (actual time=0.021..0.521 rows=1000 loops=1)
+                     Buffers: shared hit=1021
+                     ->  Limit  (cost=0.00..63.73 rows=1000 width=14) (actual time=0.019..0.443 rows=1000 loops=1)
+                           Buffers: shared hit=1021
+                           ->  LockRows  (cost=0.00..12740.34 rows=199896 width=14) (actual time=0.019..0.404 rows=1000 loops=1)
+                                 Buffers: shared hit=1021
+                                 ->  Seq Scan on cache_invalidation_outbox cache_invalidation_outbox_1  (cost=0.00..10741.38 rows=199896 width=14) (actual time=0.011..0.211 rows=1000 loops=1)
+                                       Filter: (processed_at < (now() - '7 days'::interval))
+                                       Rows Removed by Filter: 50
+                                       Buffers: shared hit=21
+         ->  Index Scan using cache_invalidation_outbox_pkey on cache_invalidation_outbox  (cost=0.42..6.60 rows=1 width=14) (actual time=0.001..0.001 rows=1 loops=1000)
+               Index Cond: (id = "ANY_subquery".id)
+               Buffers: shared hit=4000
+ Planning:
+   Buffers: shared hit=8
+ Planning Time: 0.052 ms
+ Execution Time: 1.630 ms
+(25 рядків)
+
+ROLLBACK
+== A.V3 ORDER BY processed_at + partial index ==
+CREATE INDEX
+ANALYZE
+ probe_idx_size 
+----------------
+ 6600 kB
+(1 рядок)
+
+SAVEPOINT
+                                                                                                          QUERY PLAN                                                                                                          
+------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------
+ Delete on cache_invalidation_outbox  (cost=70.05..6665.21 rows=0 width=0) (actual time=1.478..1.479 rows=0 loops=1)
+   Buffers: shared hit=6020 read=5
+   ->  Nested Loop  (cost=70.05..6665.21 rows=1000 width=38) (actual time=0.580..1.291 rows=1000 loops=1)
+         Buffers: shared hit=5020 read=5
+         ->  HashAggregate  (cost=69.63..79.63 rows=1000 width=40) (actual time=0.575..0.628 rows=1000 loops=1)
+               Group Key: "ANY_subquery".id
+               Batches: 1  Memory Usage: 193kB
+               Buffers: shared hit=1020 read=5
+               ->  Subquery Scan on "ANY_subquery"  (cost=0.43..67.13 rows=1000 width=40) (actual time=0.043..0.473 rows=1000 loops=1)
+                     Buffers: shared hit=1020 read=5
+                     ->  Limit  (cost=0.43..57.13 rows=1000 width=22) (actual time=0.041..0.400 rows=1000 loops=1)
+                           Buffers: shared hit=1020 read=5
+                           ->  LockRows  (cost=0.43..11334.46 rows=199892 width=22) (actual time=0.040..0.350 rows=1000 loops=1)
+                                 Buffers: shared hit=1020 read=5
+                                 ->  Index Scan using p3_retention_probe_idx on cache_invalidation_outbox cache_invalidation_outbox_1  (cost=0.43..9335.54 rows=199892 width=22) (actual time=0.036..0.191 rows=1000 loops=1)
+                                       Index Cond: (processed_at < (now() - '7 days'::interval))
+                                       Buffers: shared hit=20 read=5
+         ->  Index Scan using cache_invalidation_outbox_pkey on cache_invalidation_outbox  (cost=0.42..6.60 rows=1 width=14) (actual time=0.001..0.001 rows=1 loops=1000)
+               Index Cond: (id = "ANY_subquery".id)
+               Buffers: shared hit=4000
+ Planning:
+   Buffers: shared hit=23 read=1
+ Planning Time: 0.166 ms
+ Execution Time: 1.509 ms
+(24 рядки)
+
+ROLLBACK
+ROLLBACK
+######## Scenario B: steady state, nothing older than 7 days ########
+BEGIN
+INSERT 0 50
+INSERT 0 100000
+INSERT 0 1000
+ANALYZE
+== B.V1 ORDER BY id ==
+SAVEPOINT
+                                                                                           QUERY PLAN                                                                                           
+------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------
+ Delete on cache_invalidation_outbox  (cost=9079.21..9163.24 rows=0 width=0) (actual time=21.114..21.115 rows=0 loops=1)
+   Buffers: shared hit=7310
+   ->  Nested Loop  (cost=9079.21..9163.24 rows=10 width=38) (actual time=21.113..21.114 rows=0 loops=1)
+         Buffers: shared hit=7310
+         ->  HashAggregate  (cost=9078.79..9078.89 rows=10 width=40) (actual time=21.113..21.114 rows=0 loops=1)
+               Group Key: "ANY_subquery".id
+               Batches: 1  Memory Usage: 24kB
+               Buffers: shared hit=7310
+               ->  Subquery Scan on "ANY_subquery"  (cost=9078.54..9078.77 rows=10 width=40) (actual time=21.109..21.110 rows=0 loops=1)
+                     Buffers: shared hit=7310
+                     ->  Limit  (cost=9078.54..9078.67 rows=10 width=14) (actual time=21.109..21.109 rows=0 loops=1)
+                           Buffers: shared hit=7310
+                           ->  LockRows  (cost=9078.54..9078.67 rows=10 width=14) (actual time=21.108..21.108 rows=0 loops=1)
+                                 Buffers: shared hit=7310
+                                 ->  Sort  (cost=9078.54..9078.57 rows=10 width=14) (actual time=21.108..21.108 rows=0 loops=1)
+                                       Sort Key: cache_invalidation_outbox_1.id
+                                       Sort Method: quicksort  Memory: 25kB
+                                       Buffers: shared hit=7310
+                                       ->  Seq Scan on cache_invalidation_outbox cache_invalidation_outbox_1  (cost=0.00..9078.38 rows=10 width=14) (actual time=21.105..21.105 rows=0 loops=1)
+                                             Filter: (processed_at < (now() - '7 days'::interval))
+                                             Rows Removed by Filter: 101050
+                                             Buffers: shared hit=7310
+         ->  Index Scan using cache_invalidation_outbox_pkey on cache_invalidation_outbox  (cost=0.42..8.44 rows=1 width=14) (never executed)
+               Index Cond: (id = "ANY_subquery".id)
+ Planning:
+   Buffers: shared hit=147
+ Planning Time: 0.552 ms
+ Execution Time: 21.143 ms
+(28 рядків)
+
+ROLLBACK
+== B.V2 no ORDER BY ==
+                                                                                        QUERY PLAN                                                                                        
+------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------
+ Delete on cache_invalidation_outbox  (cost=9079.02..9163.05 rows=0 width=0) (actual time=20.418..20.419 rows=0 loops=1)
+   Buffers: shared hit=7310
+   ->  Nested Loop  (cost=9079.02..9163.05 rows=10 width=38) (actual time=20.418..20.418 rows=0 loops=1)
+         Buffers: shared hit=7310
+         ->  HashAggregate  (cost=9078.60..9078.70 rows=10 width=40) (actual time=20.417..20.418 rows=0 loops=1)
+               Group Key: "ANY_subquery".id
+               Batches: 1  Memory Usage: 24kB
+               Buffers: shared hit=7310
+               ->  Subquery Scan on "ANY_subquery"  (cost=0.00..9078.58 rows=10 width=40) (actual time=20.416..20.417 rows=0 loops=1)
+                     Buffers: shared hit=7310
+                     ->  Limit  (cost=0.00..9078.48 rows=10 width=14) (actual time=20.416..20.416 rows=0 loops=1)
+                           Buffers: shared hit=7310
+                           ->  LockRows  (cost=0.00..9078.48 rows=10 width=14) (actual time=20.416..20.416 rows=0 loops=1)
+                                 Buffers: shared hit=7310
+                                 ->  Seq Scan on cache_invalidation_outbox cache_invalidation_outbox_1  (cost=0.00..9078.38 rows=10 width=14) (actual time=20.415..20.416 rows=0 loops=1)
+                                       Filter: (processed_at < (now() - '7 days'::interval))
+                                       Rows Removed by Filter: 101050
+                                       Buffers: shared hit=7310
+         ->  Index Scan using cache_invalidation_outbox_pkey on cache_invalidation_outbox  (cost=0.42..8.44 rows=1 width=14) (never executed)
+               Index Cond: (id = "ANY_subquery".id)
+ Planning:
+   Buffers: shared hit=138
+ Planning Time: 0.410 ms
+ Execution Time: 20.435 ms
+(24 рядки)
+
+ROLLBACK
+== B.V3 ORDER BY processed_at + partial index ==
+CREATE INDEX
+ANALYZE
+SAVEPOINT
+                                                                                                     QUERY PLAN                                                                                                     
+--------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------
+ Delete on cache_invalidation_outbox  (cost=9.11..93.15 rows=0 width=0) (actual time=0.012..0.012 rows=0 loops=1)
+   Buffers: shared read=2
+   ->  Nested Loop  (cost=9.11..93.15 rows=10 width=38) (actual time=0.011..0.012 rows=0 loops=1)
+         Buffers: shared read=2
+         ->  HashAggregate  (cost=8.70..8.80 rows=10 width=40) (actual time=0.011..0.012 rows=0 loops=1)
+               Group Key: "ANY_subquery".id
+               Batches: 1  Memory Usage: 24kB
+               Buffers: shared read=2
+               ->  Subquery Scan on "ANY_subquery"  (cost=0.30..8.67 rows=10 width=40) (actual time=0.010..0.011 rows=0 loops=1)
+                     Buffers: shared read=2
+                     ->  Limit  (cost=0.30..8.57 rows=10 width=22) (actual time=0.008..0.008 rows=0 loops=1)
+                           Buffers: shared read=2
+                           ->  LockRows  (cost=0.30..8.57 rows=10 width=22) (actual time=0.008..0.008 rows=0 loops=1)
+                                 Buffers: shared read=2
+                                 ->  Index Scan using p3_retention_probe_idx on cache_invalidation_outbox cache_invalidation_outbox_1  (cost=0.30..8.47 rows=10 width=22) (actual time=0.008..0.008 rows=0 loops=1)
+                                       Index Cond: (processed_at < (now() - '7 days'::interval))
+                                       Buffers: shared read=2
+         ->  Index Scan using cache_invalidation_outbox_pkey on cache_invalidation_outbox  (cost=0.42..8.44 rows=1 width=14) (never executed)
+               Index Cond: (id = "ANY_subquery".id)
+ Planning:
+   Buffers: shared hit=168 read=1
+ Planning Time: 0.605 ms
+ Execution Time: 0.034 ms
+(23 рядки)
+
+ROLLBACK
+ROLLBACK

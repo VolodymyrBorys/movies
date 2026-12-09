@@ -84,6 +84,54 @@ for (const result of [
   outboxEventsTotal.inc({ result }, 0);
 }
 
+// --- Outbox retention (P3.1c): worker process, both outbox tables ------------
+// Value lists mirror src/workers/outbox-retention.ts (kept literal, see the note below).
+
+export const OUTBOX_RETENTION_TABLES = ["cache_invalidation_outbox", "message_outbox"] as const;
+export type OutboxRetentionTable = (typeof OUTBOX_RETENTION_TABLES)[number];
+
+export const OUTBOX_RETENTION_OUTCOMES = [
+  "completed", // last batch was not full (rows locked by a concurrent run are left to it)
+  "budget_exhausted", // time budget used up with full batches still coming; next run continues
+  "stopped", // shutdown requested between batches
+  "error", // a batch failed; rows already deleted stay deleted
+] as const;
+export type OutboxRetentionOutcome = (typeof OUTBOX_RETENTION_OUTCOMES)[number];
+
+export const outboxRetentionDeletedTotal = new Counter({
+  name: "outbox_retention_deleted_total",
+  help: "Outbox rows deleted by retention (done rows older than the retention period)",
+  labelNames: ["table"] as const,
+  registers: [metricsRegistry],
+});
+
+export const outboxRetentionRunsTotal = new Counter({
+  name: "outbox_retention_runs_total",
+  help: "Outbox retention runs per table, by outcome",
+  labelNames: ["table", "outcome"] as const,
+  registers: [metricsRegistry],
+});
+
+/**
+ * Whole run per table, including the final "nothing left" batch — without an index on the
+ * done column that batch scans the retention window (P3.1c), so this is the signal for
+ * adding one.
+ */
+export const outboxRetentionDuration = new Histogram({
+  name: "outbox_retention_duration_seconds",
+  help: "Duration of an outbox retention run per table",
+  labelNames: ["table"] as const,
+  buckets: [0.005, 0.01, 0.025, 0.05, 0.1, 0.25, 0.5, 1, 2.5, 5, 10, 30],
+  registers: [metricsRegistry],
+});
+
+for (const table of OUTBOX_RETENTION_TABLES) {
+  outboxRetentionDeletedTotal.inc({ table }, 0);
+  for (const outcome of OUTBOX_RETENTION_OUTCOMES) {
+    outboxRetentionRunsTotal.inc({ table, outcome }, 0);
+  }
+}
+
 // --- Worker process (P5.5): message_outbox relay and review consumer ---------
 // Recorded only in the worker (service="movies-worker"); the API exposes them at 0.
 // Value lists mirror src/workers/outbox-relay.ts and src/workers/review-handler.ts (kept
