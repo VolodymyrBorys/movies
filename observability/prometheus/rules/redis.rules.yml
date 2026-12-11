@@ -1,0 +1,30 @@
+# Redis memory (P4.4, docs/progress/redis.md → P4.4). Owner decision 2026-12-11 (option A): one
+# Redis for the list cache and the rate limiter, `maxmemory-policy noeviction` — any policy that
+# may evict TTL'd keys silently resets the limiter (drill: buckets evicted → RateLimit-Remaining
+# 2 → 9). With noeviction, reaching maxmemory turns writes into `OOM` error replies instead:
+#   - limiter script → error → 503 RATE_LIMIT_UNAVAILABLE (RateLimiterUnavailable, critical);
+#   - cache page SET → only logged, not in cache_requests_total → uncached pages go to the
+#     PostgreSQL primary on every read. This alert is the only signal for that half.
+#
+# redis_errors_total{err} comes from INFO errorstats (redis_exporter v1.67). The series is
+# created by the first OOM reply and reset by a Redis restart.
+groups:
+  - name: redis
+    rules:
+      - alert: RedisRejectingWritesOOM
+        # First clause: the counter grew. Second clause: the series is new (did not exist 5m
+        # ago) — increase() needs two samples, so the burst that creates the series would be
+        # missed without it.
+        expr: |
+          increase(redis_errors_total{job="redis", err="OOM"}[5m]) > 0
+          or
+          (
+            redis_errors_total{job="redis", err="OOM"}
+            unless
+            redis_errors_total{job="redis", err="OOM"} offset 5m
+          )
+        labels:
+          severity: warning
+        annotations:
+          summary: Redis is at maxmemory and rejects writes (OOM) — limiter fails closed, uncached list pages hit the primary
+          runbook_url: docs/progress/observability.md#redisrejectingwritesoom

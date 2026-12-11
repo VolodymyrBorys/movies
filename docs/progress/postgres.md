@@ -315,3 +315,159 @@ Migration `1796821249070_movies_created_at_id_asc_idx.ts` (expand, `noTransactio
 | SERIALIZABLE + bounded retry (≤ 3, jittered backoff, whole transaction) | `off` + `declined`, attempts [1, 2] | 1 |
 
 Takeaways: row locks and version columns do not protect invariants that span rows; options are SERIALIZABLE + retry of the whole transaction (only safe if the transaction has no side effects outside the DB), an explicit lock on what the invariant reads (`SELECT … FOR UPDATE` on all rows checked, or an advisory/parent-row lock), or a constraint that encodes the invariant. The app has no such cross-row invariant today (`review_jobs` uses a partial unique index for its "one active job per movie version" rule — the constraint option).
+
+## P3.5 Pool exhaustion + row lock (owner run 2026-12-09, `scripts/p3-lock-drill.sh`, output `docs/perf/runs/p3-5-lock-drill.txt`)
+
+Setup: API on the host (`nebula`, no replica: the read pool is a second `Pool` to the primary), pool max 10 per pool, `statement_timeout` 2 s, `connectionTimeoutMillis` 5 s, readiness check timeout 800 ms. A psql session holds `FOR UPDATE` on movie A for 20 s; at t=1 s 40 parallel `PATCH /v1/movies/A`; at t=1.7 s `GET /v1/movies/B` (unlocked), `GET /v1/movies?limit=5`, `/readyz`.
+
+| request | result | time | mechanism (prediction written before the run) |
+| --- | --- | --- | --- |
+| PATCH, 3 waves of 10 | **500 `INTERNAL_ERROR`** | 2.14 / 4.19 / 6.21 s | a client per PATCH, `UPDATE` waits on the row lock, `statement_timeout` cancels at 2 s, the next wave gets the freed clients |
+| PATCH, 10 others | **500 `INTERNAL_ERROR`** | 5.01–5.04 s | never got a client: pool wait bounded by `connectionTimeoutMillis` |
+| `GET /v1/movies/B` (row not locked) | **500** | 5.01 s | reads the write pool (read-after-write path) → queued behind the PATCHes → pool wait timeout |
+| `GET /v1/movies?limit=5` | 200 | 0.03 s | cache hit (read pool untouched) |
+| `/readyz` | **503**, `postgres_write: down`, `postgres_read: up` | 0.81 s | write ping could not get a client within 800 ms |
+| after the holder committed: PATCH / `/readyz` | 200 / 200 | 13 ms / 9 ms | recovery immediate; `version` 1 → 2 (only the recovery PATCH wrote) |
+
+Server side (1-s samples): 10 app sessions `active`, **1 × `Lock:transactionid` + 9 × `Lock:tuple`** (the first waiter holds the tuple lock and waits for the holder's xid, the rest queue on the tuple); holder `Timeout:PgSleep`. Client side: `pg_pool_connections{pool="write"}` total 10 / idle 0 / **waiting 30 → 33 → 23 → 13 → 0**. Every count and time matched the prediction.
+
+Findings:
+
+1. **One row lock takes out the whole write path of the instance, not just that row.** 10 waiters × 2 s = 5 failed PATCHes/s is the instance's whole write-pool throughput while the lock is held; unrelated reads that go through the write pool (`GET /v1/movies/:id`) and the in-process cache-invalidation worker (`PG.writeQuery`/`PG.transaction`) queue behind them. Waiting peaked at 33 = 30 PATCH + `get-other` + readiness ping + one more — most likely the cache-invalidation worker (hypothesis, not checked).
+2. **Lock wait and pool wait surface as HTTP 500 `INTERNAL_ERROR`** — indistinguishable from a bug for clients, alerts and the error budget. Which of the two errors hit which request is inferred from timing (2/4/6 s vs 5.0 s); API log lines (57014 / pool timeout) were not captured.
+3. **`/readyz` → 503 on every instance that serves the hot row.** With k8s readiness that pulls pods out of rotation for a problem a restart or another pod cannot fix (all pods share the lock) — the cascade the liveness design avoids.
+4. **The waits are long by design**: a waiter holds a pooled client for the full `statement_timeout`; nothing fails fast on a lock.
+5. `pg_stat_activity` cannot tell the two pools apart: both use `application_name = movies-api:primary` when no replica is set (9 idle "primary" sessions in the samples belong to the read pool).
+
+Script fixes after the first run: blocked sessions counted as (blocked, blocker) pairs (`blocked=46`) → `count(DISTINCT pid)`; the PATCH summary printed `2,00-6,00 s` (awk under uk_UA) → `LC_ALL=C`.
+
+### P3.5 fix — fail fast on locks, typed database errors (2026-12-09, owner approved items 1 + 2)
+
+- **`lock_timeout`** as a pool startup option next to `statement_timeout` (`src/infrastructure/postgres.ts`), `PG_LOCK_TIMEOUT_MS` default **500** (`src/config/env.ts`). Applies to every process on `PgService` (API, worker, CLI, MCP). Worker paths checked: outbox relay / cache invalidation / retention claim with `SKIP LOCKED` (never wait); review and document claims (`FOR UPDATE`, short transactions) already treat a claim error as `infrastructure_retry` without counting an attempt. Migrations use their own connection (`lock_timeout=5s`, `scripts/migrate.ts`).
+- **Error mapping** in `errorHandler` (`fromDatabaseError`, `src/utils/errors.ts`): `55P03` → **503 `RESOURCE_LOCKED`** + `Retry-After: 1` (transaction rolled back, safe to retry); `57014` with "statement timeout" → **504 `DEPENDENCY_TIMEOUT`** (no `Retry-After`; `57014` from `pg_cancel_backend()` stays 500); pool timeouts (no SQLSTATE, matched by message: "timeout exceeded when trying to connect", "Connection terminated due to connection timeout") → **503 `DEPENDENCY_UNAVAILABLE`** + `Retry-After: 1`. Still 5xx by decision: a held lock / saturated pool is a server-side condition and must stay in the error budget, but is no longer indistinguishable from a bug. Envoy retries reads only (P10.6), so a 503 on PATCH is never retried at the edge.
+- Tests: `src/utils/errors.test.ts` (mapping; pool messages produced by the installed pg-pool with a fake Client — an upgrade that rewords them fails the test; `errorHandler` status/body/`Retry-After`), `env.test.ts` (default/override/validation), integration: `postgres-concurrency.int.test.ts` → waiter gets `55P03` in 0.45–1.5 s; `movies.int.test.ts` → PATCH on a locked row = 503 `RESOURCE_LOCKED` + `Retry-After`, row and outbox untouched. P3.4a `FOR UPDATE` test sets `SET LOCAL lock_timeout = '5s'`: its ~700 ms queue is the behaviour under test.
+- Not done (owner decision pending): readiness independent of pool saturation (item 3), `application_name` per pool (item 4), `idle_in_transaction_session_timeout`.
+
+**Re-run after the fix (owner, 2026-12-09, `docs/perf/runs/p3-5-lock-drill-after.txt`; same setup, 40 PATCH, holder 20 s):**
+
+| | before (500 everywhere) | after |
+| --- | --- | --- |
+| PATCH on the locked row | 40 × 500 `INTERNAL_ERROR`, 2.1–6.2 s | **40 × 503 `RESOURCE_LOCKED`**, 0.62–2.78 s, 5 waves ≈ 0.5 s apart |
+| pool wait timeouts | 10 | **0** |
+| `GET /v1/movies/B` (unlocked) | 500 after 5.0 s | **200 after 1.65 s** (queued behind the PATCH waves) |
+| `/readyz` | 503 (0.81 s) | 503 (0.80 s) — unchanged, item 3 not done |
+| write pool `waiting` | 30 → 33 → 23 → 13 → 0, empty at ~6.7 s | 30 → 15 → 0, empty at ~3.4 s |
+| all drill requests done | t = 7.4 s | t = 4.0 s |
+| recovery | 200 / 200 | 200 / 200 (`version` 2 → 3, recovery PATCH only) |
+
+Predictions vs result: "503 in ~0.5-s waves, no pool timeout, B → 200" held; "all PATCH done by ~2.5 s" missed slightly (2.78 s: 5 waves, not 4 — `get-other`, the readiness ping and one more waiter took slots; each wave ≈ 0.52 s = lock_timeout + BEGIN/ROLLBACK); B 1.65 s vs "≤ ~1.5 s". Failed-request throughput of one pool rises from 10 per 2 s to 10 per ~0.5 s, so the queue empties ~4× faster and unrelated work gets through. The lock still makes every write to that row fail for as long as it is held — `lock_timeout` bounds the damage, it does not remove the cause (the long transaction).
+
+### P3.5 items 3 + 4 — readiness vs pool saturation, pool names (2026-12-09, owner approved)
+
+- **Readiness** (`PG.ping`, `src/infrastructure/postgres.ts`): one dedicated `Pool` with `max: 1` per target (primary, read target), created on the first probe (only the API probes), closed in `closeConnection()`. `/readyz` now answers "is PostgreSQL reachable", not "is the app pool free": a hot row lock shared by all pods no longer takes every pod out of rotation (with Envoy that would have failed even cache-served reads). Saturation is reported by `pg_pool_connections{state="waiting"}` and the existing alert `PgPoolWaiting` (`> 0 for 2m`, runbook updated in `observability.md`). Trade-off: an instance with a saturated pool stays in rotation — per-instance load shedding via readiness is gone (it was also the cascade); +2 server connections per API instance. LAB: behind PgBouncer the probe would test the bouncer.
+- **`application_name`** = `<SERVICE_NAME>:<pool>`: `movies-api:write|read|health-write|health-read`, worker `movies-worker:write|read`, … (was `movies-api:primary` for every pool and every process, `:replica` only with a replica). Bounded values (service enum × 4) — it becomes a postgres_exporter label.
+- Tests: `postgres.test.ts` — app pool names + both timeouts in startup options; `ping()` uses its own `max: 1` pool, reused by the next probe, never the app pool.
+
+**Run 3 after items 3 + 4 (owner, 2026-12-09, `docs/perf/runs/p3-5-lock-drill-run3.txt`):** PATCH 40 × 503 `RESOURCE_LOCKED` in 0.60–2.77 s (as run 2); `GET /v1/movies/B` 200 in 1.68 s; **`/readyz` 200 in 3 ms during the lock** (`postgres_write: up`; was 503 in runs 1–2); recovery 200/200, `version` 3 → 4. Samples now separate the pools: `movies-api:write` = the 10 lock waiters (1 × `transactionid` + 9 × `tuple`), `movies-api:read` and `movies-api:health-write|read` idle, write pool `waiting` 31 → 13 → 0. All predictions held.
+
+Correction to finding 5: 8 idle sessions still named `movies-api:primary` appear in every sample of run 3 with ages that keep resetting (periodic use) — the API was restarted on the new code, so they most likely belong to the **worker process still running the old code** (same `PgService`, old hardcoded name). The "9 idle read-pool sessions" of run 1 were therefore probably the worker as well (hypothesis; check after a worker restart: expect `movies-worker:write|read`).
+
+## P3.6 Replica lag
+
+### P3.6a — replication recon (owner run 2026-12-09, `scripts/p3-replica-recon.sql`, output `docs/perf/runs/p3-6a-recon.txt`)
+
+| | primary :5432 | R1 :5433 | R2 :5434 |
+| --- | --- | --- | --- |
+| role | primary | standby, `hot_standby` on | standby, `hot_standby` on |
+| replication | — | physical streaming, **async** (`synchronous_standby_names` empty), slot `nebula_replica1` | same, slot `nebula_replica2` |
+| position | `3/A0000000` | receive = replay = `3/A0000000` (0 bytes behind) | same |
+| `movies` | 1 000 007 rows, max `version` 6 | identical | identical |
+| version | PostgreSQL 17.12 (Homebrew) | same | same |
+
+All three servers hold all databases (`nebula`, `movies_test`, …) — physical replication copies the cluster. User `volodymyr` is superuser + `pg_monitor` on all → can run `pg_wal_replay_pause()/resume()`.
+
+Findings:
+
+1. **Time-based lag lies on an idle primary:** both standbys show `now() - pg_last_xact_replay_timestamp()` = **24 min 58 s** with **0 bytes** behind — no transaction committed on the primary since 17:43. Any alert on that expression (postgres_exporter's standby-side lag is this formula) fires on a quiet system. The alert must use bytes (`pg_wal_lsn_diff`) or the primary-side `replay_lag`, or combine time with "bytes > 0".
+2. **`max_slot_wal_keep_size = -1` (unlimited) with two active physical slots:** a standby that disconnects keeps its slot's `restart_lsn`, and the primary retains WAL until the disk fills — the slot protects the replica at the cost of the primary. Production sets a cap (the slot is then invalidated, the replica needs a re-clone) and alerts on `wal_retained`. Not changed here (owner's local server config).
+3. **Pausing replay should not make the primary retain WAL** (hypothesis): a physical slot's `restart_lsn` follows the standby's *flush* position, and the WAL receiver keeps receiving/flushing while replay is paused — the unreplayed WAL piles up in the standby's `pg_wal` instead. To be measured in P3.6b (slot `wal_retained` during the pause).
+4. `hot_standby_feedback` off + `max_standby_streaming_delay` 30 s: a replica query that conflicts with replayed cleanup can be cancelled after 30 s; app reads are capped by `statement_timeout` 2 s, so not expected to matter.
+
+### P3.6b preflight — the replica was never used (2026-12-09)
+
+First drill attempt stopped in its preflight: no `movies-api:read` session on R1 although `.env` has all four `PG_REPLICA_*`. Cause (reproduced with `loadConfig`): validation counts a variable as set when it is `!== undefined`, but the replica object was built with `HOST && USER && PASSWORD` — the owner's `PG_REPLICA_PASSWORD` is empty (local trust auth), `""` is falsy → `replica = null` → reads silently went to the primary. Fixed in `src/config/env.ts` (same `!== undefined` rule), regression tests in `env.test.ts` (empty password → replica, partial → fail fast). This also explains `movies-api:read` on the primary in P3.5 run 3. Lesson: a "fallback to primary" with no log line hides misconfiguration — the drill preflight (session must exist on the replica) caught it.
+
+### P3.6b/c — stale reads from a paused replica (owner run 2026-12-09, `scripts/p3-replica-lag-drill.sh`, output `docs/perf/runs/p3-6b-replica-lag.txt`)
+
+API with the read pool on R1 (:5433), replay on R1 paused ~5.8 s, movie A = newest movie (version 6).
+
+**b — read-your-writes across primary and replica (no cache):**
+
+| step | result | prediction |
+| --- | --- | --- |
+| `PATCH A` | 200, version 7 | — |
+| `GET /v1/movies/A` (primary) | version 7, `ETag "7"` | new ✔ |
+| `GET /v1/movies?limit=62` (miss → R1) | **A version 6** | old ✔ |
+| `PATCH A` with `If-Match: "6"` (from the list) | **412 `PRECONDITION_FAILED`** | 412 ✔ |
+| `/readyz` | 200, `postgres_read: up` | 200 ✔ (probe checks reachability, not lag) |
+| primary, slot `nebula_replica1` | `replay_behind_bytes` 22 480 → 23 736, `flush_behind_bytes` **0**, `slot_wal_retained` **0 bytes** | ~0 ✔ — pausing replay does not make the primary keep WAL: the slot follows the standby's flush |
+| primary `replay_lag` | **1.3 ms → 0.48 s** while replay was stalled for 5.5 s | — |
+| R1 `since_last_replayed_xact` | **1 h 04 min** (idle primary before the drill) | — |
+
+**c — list cache filled from the paused replica** (list polled every ~1 s, as live traffic):
+
+- `PATCH A` → version 8 at t = 0.53 s; every poll during the pause → version 6 (stale).
+- Replay resumed at t = 6.04 s; **R1 showed version 8 after 50 ms** (first check).
+- **The list stayed stale for 71.2 s after the replica caught up** (fresh at t = 77.2 s, 76.7 s after the PATCH). Mechanism: the immediate invalidation and the outbox worker's (~1 s later) both bumped `movies:list:version` while R1 was paused; the next miss after each bump read R1 and cached version 6 under the new key with TTL 60–75 s; nothing bumps the key once the replica catches up, so the stale page lives until its TTL. Predicted "~55–75 s after resume" ✔ (this entry happened to get ~75 s).
+
+Findings:
+
+1. **Effective staleness of the cached list = replica lag + up to 75 s**, not the replica lag. Any lag longer than the worker's re-invalidation (~1 s) under read traffic is enough to poison the cache for a full TTL. 50 ms of real catch-up became 71 s of stale responses.
+2. **Clients that take `version` from the list get 412** for the whole stale window — the ETag protocol stays correct (no lost update), but the list cannot be used to obtain an ETag; `GET /v1/movies/:id` (primary) can.
+3. **Lag metrics:** primary-side `replay_lag` is computed only when the standby replays something — during a full stall it showed 0.48 s after 5.5 s; standby-side `now() - pg_last_xact_replay_timestamp()` showed 1 h on an idle primary. **Only byte lag was right in both cases** (`pg_wal_lsn_diff(pg_current_wal_lsn(), replay_lsn)` on the primary: 0 when idle, growing during the stall). Alert design (P3.6f): bytes > 0 sustained (stall), not a time threshold.
+4. Hypothesis 3 of P3.6a confirmed: `flush_behind_bytes` 0 and slot retention 0 during the pause — the WAL waits on the standby.
+5. Readiness does not see lag (by design: a lagging replica is still a working replica; routing around lag is the read path's job, not the pod's).
+
+### P3.6d/e — decision and fix (2026-12-09, owner chose B)
+
+Options compared (session answer): A keep eventual (stale up to lag + TTL), **B cache-filling miss reads the primary**, C LSN-gated replica read (store the commit LSN in Redis, read the replica only if `pg_last_wal_replay_lsn()` ≥ it), D shorter TTL. B chosen: the list is ≈ 99.98% cache hits (P2.1), so the replica offloads almost nothing for it; C solves a problem this endpoint does not have.
+
+Implementation (`src/modules/movies/movies.service.ts`): `getMovies` passes `consistency = "strong"` when the page will be cached, `"eventual"` (replica) when Redis failed (nothing cached → staleness bounded by the lag; offload matters most during a Redis outage). The agent tool `listMovieSummaries` stays on the replica (uncached; lag only). Tests: `movies.service.test.ts` (miss → `writeQuery`, not `readQuery`; Redis down → `readQuery`, no cache write), `src/routes/movies.test.ts` list tests now mock the primary for misses (route tests passed, owner 2026-12-11). Remaining risk: the miss burst after each version bump now lands on the primary (P2.5, not measured).
+
+**Re-run after B (owner run 2026-12-11, output `docs/perf/runs/p3-6e-replica-lag-after.txt`).** Same drill, R1 paused ~5.7 s, movie A version 8. Preflight fixed first: with Redis up the lazy read pool never connects to R1, so the check now accepts `movies-api:health-read` (opened by `/readyz` on the read target) — the run had exactly that one session on R1.
+
+| step | run 1 (before B) | re-run (after B) | prediction |
+| --- | --- | --- | --- |
+| list on a miss after `PATCH` (R1 paused) | old version | **new version 9** | new ✔ |
+| `PATCH` with `If-Match` from the list | 412 | **200** (version 10) | 200 ✔ |
+| list polls during the pause (after `PATCH` → 11) | stale every poll | **fresh from poll 1, 26 ms after the PATCH** (6/6 fresh) | fresh ✔ |
+| stale after replay resumed | 71.2 s | **0** | ✔ |
+| R1 catch-up after resume | 50 ms | 45 ms | — |
+| `/readyz` | 200 | 200 | ✔ |
+
+- R1 stayed on version 8 during the whole pause (`received_not_replayed_bytes` 15 776 → 17 576) and nobody noticed: no app read goes there while Redis is up. The drill script's labels "(R1, cache miss)" and its summary line "list fresh 60 ms after replay resumed" are from run 1's logic — the list was fresh before the resume.
+- Lag metrics, again (input for P3.6f): during the stall primary `replay_lag` showed 0.08 → 0.50 s, R1 `since_last_replayed_xact` 15 min (idle primary), and **after** R1 caught up (`replay_behind_bytes` 0) `replay_lag` still showed **5.1 s** — a stale value until the next replay. Byte lag was right in all three states.
+
+### P3.6f — byte-based replication alerts (2026-12-11)
+
+Recon (owner, Prometheus): postgres_exporter v0.17.1 already exposes byte metrics on the primary through its built-in legacy server queries (label `server`) — no custom query or compose change needed: `pg_stat_replication_pg_wal_lsn_diff` (current WAL − `replay_lsn`, per walsender), `pg_stat_replication_pg_current_wal_lsn_bytes`, `pg_replication_slots_active`, `pg_replication_slots_pg_wal_lsn_diff` (WAL retained by the slot). `pg_replication_lag_seconds` exists but is the standby-side time formula (0 on the primary) — not used. Label quirks: `slot_name` on `pg_stat_replication_*` is a number (most likely the walsender pid), `application_name` = `walreceiver` for both standbys.
+
+Rules `observability/prometheus/rules/postgres-replication.rules.yml` + `tests/postgres-replication.rules.test.yml` (runbooks in `observability.md`):
+
+| alert | expr | covers |
+| --- | --- | --- |
+| `PostgresReplicaReplayStalled` | lag bytes > 0 **and** replay position (`current − diff`) unchanged over 2m, for 1m | the drill: paused/broken replay; silent when idle (lag 0) and on a healthy standby under writes (position moves); 2m > `max_standby_streaming_delay` 30 s |
+| `PostgresReplicaLagHigh` | lag > 64 MiB for 5m (guess) | standby alive but not keeping up |
+| `PostgresReplicationSlotInactive` | slot `active == 0` for 5m | standby gone → slot retains WAL (`max_slot_wal_keep_size = -1`) |
+| `PostgresReplicationSlotRetainingWal` | slot retains > 1 GiB for 5m (guess) | disk risk on the primary |
+| `PostgresReplicationMetricsMissing` | `absent(pg_replication_slots_active)` unless exporter/PG down, for 10m | exporter upgrade drops the legacy queries → rules above go silent |
+
+A stall is a frozen position, not a lag threshold: in the drill the lag was 15–17 KB, below any sane threshold, and a healthy async standby under writes is also always a little behind.
+
+Verified (assistant): `promtool check rules` (34 rules) + `promtool test rules tests/*.test.yml` — 6/6 files pass (new file: stall under writes vs healthy, stall on an idle primary, idle silent, lag high, slot inactive → retaining, metrics missing vs exporter down). Added after the live run: idle primary, one write, behind for one scrape → silent.
+
+**Live run (owner, 2026-12-11, `docs/perf/runs/p3-6f-replay-stalled.txt` + `node scripts/watch-alerts.ts PostgresReplicaReplayStalled`):** R1 paused ~10:34:24, PATCH at +0.2 s → **pending 10:34:38** (first scrape with lag), **firing 10:35:40** (62 s, `for: 1m`), replay resumed by the exit trap at +107 s (~10:36:11) → **resolved 10:36:25**. Only R1's walsender (`slot_name=11611`) fired; R2 silent.
+
+- Prediction "~3–3.5 min" was wrong in mechanism: on an idle primary the replay position was already still before the stall, so `changes(...[2m:]) == 0` held from the first lagging scrape; the delay is `for: 1m` alone. Under writes it is up to 2m + 1m. Rule comment corrected; still above `max_standby_streaming_delay` 30 s.
+- **Replay-based confirmed indirectly:** during the pause `flush_behind_bytes` stayed 0 while R1's `replay_behind_bytes` was 18 192 → 16 777 312 (a WAL segment switch during the pause, cause not checked); the alert fired, so the exporter's `pg_wal_lsn_diff` cannot be flush-based. The Prometheus value was not compared with the drill's number directly.
+- Drill bug: replay is resumed inside the poll loop, so `PAUSE_S=240` with the default `POLL_MAX_S=100` ended in the trap after ~107 s ("list still stale after 100 polls" is that artefact — all 100 polls were fresh). Script now refuses `PAUSE_S + 10 > POLL_MAX_S`.

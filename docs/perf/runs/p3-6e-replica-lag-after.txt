@@ -1,0 +1,69 @@
+db=nebula primary=:5432 replica=:5433 pause=5s
+movie A=b8e7b4b1-7018-4e53-a59f-d2f504cf9a24 status=published version=8; movies-api read/health-read sessions on R1: 1
+out=/var/folders/nt/cxmvsqk50ngf3wpdnpclzgj00000gn/T//p3-6b.8YYLGa
+[t=224 ms] R1 replay state: paused
+
+=== b: read-your-writes across primary and replica
+[t=267 ms] PATCH A → 200, version 9
+[t=295 ms] GET /v1/movies/A (primary) → 200, version 9, ETag "9"
+[t=319 ms] GET /v1/movies?limit=78 (R1, cache miss) → 200, A version 9
+[t=342 ms] PATCH A with If-Match: "9" (version from the list) → 200 
+[t=362 ms] /readyz → 200 {"status":"ready","shuttingDown":false,"checks":{"postgres_write":"up","postgres_read":"up","redis":"up"}}
+[t=371 ms] lag snapshot:
+  primary (R1 = slot nebula_replica1):
+    slot_name    |   state   | replay_lsn | replay_behind_bytes | flush_behind_bytes |   replay_lag    | slot_wal_retained 
+-----------------+-----------+------------+---------------------+--------------------+-----------------+-------------------
+ nebula_replica1 | streaming | 3/AA000000 |               15776 |                  0 | 00:00:00.076605 | 0 bytes
+ nebula_replica2 | streaming | 3/AA003DA0 |                   0 |                  0 | 00:00:00.000228 | 0 bytes
+(2 рядки)
+
+  R1:
+ pause_state | received_not_replayed_bytes | since_last_replayed_xact | a_version_on_r1 
+-------------+-----------------------------+--------------------------+-----------------
+ paused      |                       15776 | 00:14:55.97              |               8
+(1 рядок)
+
+
+=== c: list cache filled from the paused replica
+[t=448 ms] PATCH A → 200, version 11
+[t=474 ms] poll 1: list → 200, A version 11 (fresh)
+[t=1537 ms] poll 2: list → 200, A version 11 (fresh)
+[t=2611 ms] poll 3: list → 200, A version 11 (fresh)
+[t=3667 ms] poll 4: list → 200, A version 11 (fresh)
+[t=4740 ms] poll 5: list → 200, A version 11 (fresh)
+[t=5792 ms] poll 6: list → 200, A version 11 (fresh)
+[t=5813 ms] lag snapshot before resume:
+  primary (R1 = slot nebula_replica1):
+    slot_name    |   state   | replay_lsn | replay_behind_bytes | flush_behind_bytes |   replay_lag    | slot_wal_retained 
+-----------------+-----------+------------+---------------------+--------------------+-----------------+-------------------
+ nebula_replica1 | streaming | 3/AA000000 |               17576 |                  0 | 00:00:00.495181 | 0 bytes
+ nebula_replica2 | streaming | 3/AA0044A8 |                   0 |                  0 | 00:00:00.000291 | 0 bytes
+(2 рядки)
+
+  R1:
+ pause_state | received_not_replayed_bytes | since_last_replayed_xact | a_version_on_r1 
+-------------+-----------------------------+--------------------------+-----------------
+ paused      |                       17576 | 00:15:01.421             |               8
+(1 рядок)
+
+[t=5891 ms] R1 replay resumed
+[t=5935 ms] R1 catch-up: A version on R1 = 11 (want 11) after 45 ms
+
+=== summary
+versions: before=8 after b PATCH=9 list showed=9 after c PATCH=11 primary now=11
+list fresh 60 ms after replay resumed (5503 ms after the PATCH)
+R1 after the drill:
+  primary (R1 = slot nebula_replica1):
+    slot_name    |   state   | replay_lsn | replay_behind_bytes | flush_behind_bytes |   replay_lag    | slot_wal_retained 
+-----------------+-----------+------------+---------------------+--------------------+-----------------+-------------------
+ nebula_replica1 | streaming | 3/AA0044A8 |                   0 |                  0 | 00:00:05.125358 | 0 bytes
+ nebula_replica2 | streaming | 3/AA0044A8 |                   0 |                  0 | 00:00:00.000291 | 0 bytes
+(2 рядки)
+
+  R1:
+ pause_state | received_not_replayed_bytes | since_last_replayed_xact | a_version_on_r1 
+-------------+-----------------------------+--------------------------+-----------------
+ not paused  |                           0 | 00:00:05.249             |              11
+(1 рядок)
+
+bodies/headers: /var/folders/nt/cxmvsqk50ngf3wpdnpclzgj00000gn/T//p3-6b.8YYLGa

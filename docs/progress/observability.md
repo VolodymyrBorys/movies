@@ -135,7 +135,7 @@ Live check (owner, 2026-11-17, app restarted with the fix):
   (`pgAdmin 4 - CONN:1348384`), so each new pgAdmin connection creates new series (churn),
   and these labels also list every database in the cluster, not only the app's.
   Locally negligible (34 series). Production fix belongs at the source: a policy that
-  `application_name` is a fixed service name (the app already uses `movies-api:primary`).
+  `application_name` is a fixed service name (the app uses fixed `<SERVICE_NAME>:<pool>` values: `movies-api:write|read|health-write|health-read`, `movies-worker:…`; was `movies-api:primary` for every pool and process until P3.5).
   Relabelling it away in Prometheus would collide series (duplicate samples), so it is not
   done here. Whether a postgres_exporter flag can drop the label is unchecked.
 
@@ -261,8 +261,8 @@ Redis lookups fail; responses are served from PostgreSQL (degraded, not down).
 ### PgPoolWaiting
 
 Requests wait for a pool connection (`pg_pool_connections{state="waiting"} > 0`).
-1. Which pool (`write`/`read`)? Total = `PG_POOL_MAX`?
-2. Long-running queries holding connections: `SELECT pid, state, now()-query_start, query FROM pg_stat_activity WHERE application_name LIKE 'movies-api%'`.
+1. Which pool (`write`/`read`)? Total = `PG_POOL_MAX`? Since P3.5 `/readyz` no longer fails on pool saturation (dedicated probe connections) — this alert is the signal.
+2. Long-running queries holding connections: `SELECT pid, application_name, state, wait_event_type, wait_event, now()-query_start, query FROM pg_stat_activity WHERE application_name LIKE 'movies-%'` (`application_name` = `<service>:<pool>`); lock waits: `pg_blocking_pids(pid)` (P3.5 drill: one row lock held in another session starves the write pool; `lock_timeout` 500 ms bounds each wait).
 3. Load spike vs leak (connections not released). Pool size changes need P2 numbers; see the PgBouncer note in roadmap P3.
 
 ### OutboxBacklogTooOld
@@ -306,6 +306,38 @@ An event reached 20 attempts and will not be retried; that invalidation is lost.
 
 Prometheus cannot scrape an exporter container; `pg_up`/`redis_up` disappear instead of turning 0.
 1. `obs ps` and `obs logs <service>` (alias from "Start / stop").
+
+### RedisRejectingWritesOOM
+
+Redis answered `OOM` (at `maxmemory` with `noeviction`, `observability/prometheus/rules/redis.rules.yml`, P4.4). `noeviction` is deliberate: any evicting policy silently resets the rate limiter (`docs/progress/redis.md` → P4.4). Effects: `rag/answer`, review POST, `agent/ask` → 503 `RATE_LIMIT_UNAVAILABLE` (`RateLimiterUnavailable` fires too); list pages are not cached any more → uncached pages hit the PostgreSQL primary on every read (`Movies cache write failed` in API logs; `cache_requests_total` does not show it).
+1. `redis-cli INFO memory` (`used_memory_human`, `maxmemory_human`) and `redis-cli --bigkeys` / the census of `scripts/p4-redis-recon.sh`: what fills memory — list pages of many versions (write bursts), limiter buckets (many client IPs), foreign keys?
+2. Relief: raise `maxmemory` (`CONFIG SET`, then persist in `redis.conf`), or delete orphaned list pages of old versions (`SCAN` `movies:v1:list:v<old>:*` + `UNLINK`; they expire within 75 s anyway). Never switch to an evicting policy as a fix — it turns 503s into an unlimited billable endpoint.
+3. Local Redis has `maxmemory 0` — this fires only if someone set a limit (e.g. a killed P4.4 drill: `CONFIG GET maxmemory`).
+
+### PostgresReplicaReplayStalled
+
+A standby's replay position has not moved for 2 min while it is behind (`pg_stat_replication_pg_wal_lsn_diff > 0`). Rules: `observability/prometheus/rules/postgres-replication.rules.yml` (P3.6f; why bytes, not time: `docs/progress/postgres.md` → P3.6b/c).
+1. Which standby: the `slot_name` label of `pg_stat_replication_*` is a number, not the slot (most likely the walsender pid) — on the primary `SELECT pid, client_port, state, replay_lsn FROM pg_stat_replication;`. Local: R1 :5433, R2 :5434.
+2. On the standby: `SELECT pg_get_wal_replay_pause_state();` — `paused` → someone ran `pg_wal_replay_pause()` (the P3.6 drill does; its trap resumes): `SELECT pg_wal_replay_resume();`. Otherwise the startup process is blocked or failing: standby server log, `pg_stat_activity` on the standby for long queries (replay waits up to `max_standby_streaming_delay` = 30 s on conflicts, then cancels them).
+3. App impact: reads that go to this standby are stale — since P3.6e only when Redis is down, plus the agent's `listMovieSummaries`. To take it out of the read path: unset `PG_REPLICA_*` and restart the API. Primary WAL is **not** retained by a replay stall (slot follows flush, P3.6b).
+
+### PostgresReplicaLagHigh
+
+A standby replays but stays > 64 MiB behind for 5 min (threshold is a guess). Usually write burst vs standby I/O, or a standby busy with long queries. Same diagnostics as above; watch whether `pg_stat_replication_pg_wal_lsn_diff` is shrinking.
+
+### PostgresReplicationSlotInactive
+
+No walsender on a slot for 5 min: the standby is down or cannot connect. The slot keeps its `restart_lsn`, so the primary retains WAL (local `max_slot_wal_keep_size = -1`: unlimited).
+1. Is the standby running? `pg_isready -p 5433` / `-p 5434`; its log (`primary_conninfo`, auth).
+2. Gone for good: `SELECT pg_drop_replication_slot('<slot>');` on the primary (the standby must then be re-cloned). Don't drop a slot of a standby that is coming back.
+
+### PostgresReplicationSlotRetainingWal
+
+A slot holds > 1 GiB of WAL on the primary (`pg_replication_slots_pg_wal_lsn_diff`). Disk risk for the primary. Usually follows `PostgresReplicationSlotInactive`. Check free space of the primary's data directory; restore the standby or drop the slot (above). Production: set `max_slot_wal_keep_size` so the slot is invalidated instead of filling the disk.
+
+### PostgresReplicationMetricsMissing
+
+`pg_replication_slots_active` absent for 10 min while the exporter and PostgreSQL are up: slots were dropped, or an exporter upgrade renamed/removed the legacy server queries the replication alerts use (`pg_stat_replication_*`, `pg_replication_slots_*`). Query `{job="postgres", __name__=~"pg_replication.*|pg_stat_replication.*"}` and update the rules.
 
 ### WorkerDown
 

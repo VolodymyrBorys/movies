@@ -87,6 +87,9 @@ const EnvSchema = z
     // Tuning defaults match the previous hardcoded values.
     PG_POOL_MAX: positiveInt.default(10),
     PG_STATEMENT_TIMEOUT_MS: positiveInt.default(2_000),
+    // P3.5: a statement waiting on a lock fails fast (55P03) instead of holding a pooled
+    // client until statement_timeout. 500 ms ≫ the normal wait behind a short transaction.
+    PG_LOCK_TIMEOUT_MS: positiveInt.default(500),
     PG_CONNECT_TIMEOUT_MS: positiveInt.default(5_000),
     PG_SSL: z.enum(["disable", "verify-full"]).default("disable"),
   })
@@ -154,6 +157,7 @@ export interface PostgresConfig {
   readonly replica: PgConnectionConfig | null;
   readonly poolMax: number;
   readonly statementTimeoutMs: number;
+  readonly lockTimeoutMs: number;
   readonly connectTimeoutMs: number;
   readonly ssl: PgSslMode;
 }
@@ -181,8 +185,13 @@ export function loadConfig(source: NodeJS.ProcessEnv): AppConfig {
 
   const env = result.data;
 
+  // Same "set" rule as the superRefine above (!== undefined): an empty password is a valid
+  // value (local trust auth). A truthiness check here silently dropped the replica when
+  // PG_REPLICA_PASSWORD was empty — reads went to the primary with no error (P3.6b preflight).
   const replica: PgConnectionConfig | null =
-    env.PG_REPLICA_HOST && env.PG_REPLICA_USER && env.PG_REPLICA_PASSWORD
+    env.PG_REPLICA_HOST !== undefined &&
+    env.PG_REPLICA_USER !== undefined &&
+    env.PG_REPLICA_PASSWORD !== undefined
       ? Object.freeze({
           host: env.PG_REPLICA_HOST,
           port: env.PG_REPLICA_PORT,
@@ -216,6 +225,7 @@ export function loadConfig(source: NodeJS.ProcessEnv): AppConfig {
       replica,
       poolMax: env.PG_POOL_MAX,
       statementTimeoutMs: env.PG_STATEMENT_TIMEOUT_MS,
+      lockTimeoutMs: env.PG_LOCK_TIMEOUT_MS,
       connectTimeoutMs: env.PG_CONNECT_TIMEOUT_MS,
       ssl: env.PG_SSL,
     }),

@@ -58,7 +58,21 @@ export function setup(): MeasuredSetupData {
 }
 
 export default function (): void {
-  check(http.get(LIST_URL, PARAMS), { "status 200": (r) => r.status === 200 });
+  check(http.get(LIST_URL, PARAMS), {
+    "status 200": (r) => r.status === 200,
+    // P2.2c: after a stalled Redis the client discards late replies of timed-out commands by
+    // queue position; a mismatch would serve some other reply as the page. Reported as the
+    // `checks` rate in the summary (not a threshold).
+    "body is a page of 20": (r) => {
+      if (r.status !== 200) return false;
+      try {
+        const data = (r.json() as { data?: unknown } | null)?.data;
+        return Array.isArray(data) && data.length === 20;
+      } catch {
+        return false; // not JSON: count as a failed check, don't abort the iteration
+      }
+    },
+  });
 }
 
 export const handleSummary = writeSummary("read-cached", {

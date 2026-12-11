@@ -48,7 +48,7 @@ _Reference, not read at session start. Moved verbatim from `docs/learning-roadma
 - ✅ `promtool check config` SUCCESS (assistant, local promtool 3.15.0; rule-file glob is a container path, rules checked separately) and `amtool check-config` SUCCESS (owner, `prom/alertmanager:v0.28.1`: global, route, 1 receiver), 2026-11-17.
 - ✅ SLOs for `GET /v1/movies` (availability 99.5%, latency 99% ≤ 250 ms, 30d) with multi-window burn-rate alerts (fast 14.4×/6×, slow 1×), recording rules, traffic guards; `promtool check rules` + `test rules` SUCCESS (assistant, local promtool 3.15.0, 2026-11-17). Not yet observed firing live.
 - ✅ Label-cardinality review by code (2026-11-17): all labels bounded; fixed `route` taking the client's casing from `req.baseUrl` (`/V1/movies` escaped SLO/alerts), regression tests passed (owner). Live check (owner): 2437 series total, app labels clean; client-set `application_name` in postgres_exporter (pgAdmin includes connection IDs) noted and accepted.
-- ⏳ Not started: replica-lag alert. **Correction (owner, 2026-11-17): a local replica of the movies DB exists.** **The app does not use it** (2026-11-19: read pool connects as `movies-api:primary` → `PG_REPLICA_*` unset); decide first whether it should (enables stale reads after PATCH). Still to check: replication type (streaming/logical) and how to scrape lag (no exporter targets the replica yet; `pg_stat_replication` on the primary vs `pg_last_xact_replay_timestamp()` on the replica).
+- ✅ (2026-12-11, P3.6f) replica-lag alerts on byte metrics from the primary: `observability/prometheus/rules/postgres-replication.rules.yml`, fired and resolved live (`docs/progress/postgres.md` → P3.6f). History: **Correction (owner, 2026-11-17): a local replica of the movies DB exists.** **The app does not use it** (2026-11-19: read pool connects as `movies-api:primary` → `PG_REPLICA_*` unset); decide first whether it should (enables stale reads after PATCH). Still to check: replication type (streaming/logical) and how to scrape lag (no exporter targets the replica yet; `pg_stat_replication` on the primary vs `pg_last_xact_replay_timestamp()` on the replica).
 - ⏸ Deferred (owner, 2026-11-17), to do later:
   - **Watchdog / dead-man's switch:** an always-firing alert routed to an external heartbeat receiver, so a dead Prometheus/Alertmanager pipeline is noticed (today nothing watches the monitoring itself).
   - **Inhibition rules** in Alertmanager: e.g. `PostgresDown` suppresses derived alerts (`HighErrorRatio`, SLO burn, `OutboxBacklogStale`); `MoviesApiDown` suppresses app-metric alerts. Prove with `amtool` + a drill.
@@ -78,33 +78,181 @@ _Reference, not read at session start. Moved verbatim from `docs/learning-roadma
 
 ---
 
-### Phase 2 — Load testing and performance baseline
-
-**Why k6.** Scripted, versionable scenarios with thresholds (pass/fail in CI), ramping arrival-rate executors (open model — avoids coordinated omission of the current closed-loop script), and native Prometheus output. The existing `scripts/load-test.ts` stays as a minimal reference.
-
-**Prerequisites.** P0 (working read path), P1 (to correlate client and server signals).
-
-**Scope.** Scenarios: read-heavy (cached), cache-cold, mixed read/write (PATCH triggers invalidation), soak (1 h), spike. Seed script for realistic data volume — ✅ done early (2026-11-19): `scripts/seed-movies.sql`, 1M rows loaded into the app DB (`docs/progress/postgres.md`).
-
-**Exercises.**
-
-- Find the knee: increase arrival rate until p99 or errors break the SLO; identify which resource saturated first (event loop lag, PG pool, PG CPU, Redis).
-- Compare `PG_POOL_MAX` 2 / 10 / 50 under the same load; explain the curve.
-- Measure the effect of a list-version bump under load (all list keys become cold at once).
-
-**Status (2026-11-22).** Owner decisions: open model only; no k6 → Prometheus remote write for now (summary JSON in `docs/perf/runs/` + PromQL on the server side); writes (P2.3+) only on rows the test creates and deletes, 1M seed untouched; first step P2.0–P2.2. Written in TypeScript (owner decision): `load/k6/{smoke,read-cached,read-cold}.ts`, `load/k6/lib/common.ts` (SLO thresholds on `phase:load` requests only, `dropped_iterations` = invalid run), own `load/k6/tsconfig.json` (`npm run k6:typecheck` = `tsc -p load/k6`, `@types/k6@2.3.1`), npm scripts `k6:smoke`/`k6:cached`/`k6:cold` (params after `--`), runbook + PromQL + empty result tables in `docs/perf/baseline.md`. k6 v2.4.0 installed; `k6 inspect` parses all scenarios. P2.0 smoke passed (owner, 2026-11-22, `docs/perf/runs/2026-11-22T18-07-55-311Z-smoke.json`). P2.1 cached 100–1600 req/s: all thresholds green, no knee, k6 side only (owner, 2026-11-23; table in `docs/perf/baseline.md`). Cached 3200+, P2.2 cold and P2.3–P2.8 deferred by the owner (2026-11-23) in favour of P5.
-
-**Expected outcomes.** A baseline report (`docs/perf/baseline.md`): throughput, p50/p95/p99, saturation point, bottleneck with evidence. Capacity estimate per pod.
-
-**Verification.** k6 thresholds; numbers repeatable within an agreed variance across 3 runs; server-side dashboards agree with client-side results.
+### Phase 2 — Load testing and performance baseline (**current phase** since 2026-12-11: `docs/learning/current-phase.md`; P2.0/P2.1 done 2026-11-22/23)
 
 ---
 
-### Phase 3 — PostgreSQL internals and performance (**current phase** since 2026-12-09: `docs/learning/current-phase.md`; block C done 2026-11-19)
+### Phase 3 — PostgreSQL internals and performance (**closed with open items 2026-12-11**, owner decision; moved back from `current-phase.md`)
+
+**Closure (owner, 2026-12-11): P3.1–P3.6 done** (block C done earlier, 2026-11-19). Done: outbox claim order matched to its partial index + retention of done rows (7 days, worker, metrics) (P3.1); keyset index swapped DESC → ASC online with `CREATE/DROP INDEX CONCURRENTLY` under insert load, 0 failed inserts, amcheck passed (P3.2/P3.3); statistics target, buffer cache and visibility map measured — no `SET STATISTICS`, no autovacuum tuning (P3.3); lost update vs `FOR UPDATE` and write skew vs SERIALIZABLE as integration tests (P3.4); row-lock drill → `lock_timeout` 500 ms, typed DB errors (503/504), readiness off the app pools, `application_name` per pool (P3.5); replica recon, stale-read drill, list cache filled from the primary (stale 71 s → 0), byte-based replication alerts proven live (P3.6). Details `docs/progress/postgres.md`.
+
+Open at closure (pick up as separate tasks):
+
+1. **Integration tests not re-run after the P3.6 changes** (replica config fix in `env.ts`, list consistency in `movies.service.ts`): owner, `npm run test:integration`.
+2. **Unidentified process on pre-P3.5 code:** 7 sessions `movies-api:primary` on :5432 (hard-coded name of the old code; new API and worker visible separately) — hypothesis: kind pods (image older than P3.5) or a forgotten process. It has no `lock_timeout`.
+3. **`max_slot_wal_keep_size = -1`** on the local primary: a dead standby's slot can fill the disk. Now alerted (`PostgresReplicationSlotInactive` / `…RetainingWal`), config not changed.
+4. **P3.6f unverified details:** thresholds 64 MiB / 1 GiB are guesses; `slot_name` label of `pg_stat_replication_*` = walsender pid (not checked); exporter `pg_wal_lsn_diff` not compared with the drill's number directly (replay-based inferred from flush lag 0); standbys have no `application_name` in `primary_conninfo` (labels `walreceiver`); rules depend on the exporter's legacy server queries (`PostgresReplicationMetricsMissing` guards an upgrade).
+5. **Miss burst on the primary after each list version bump** (consequence of P3.6e option B) not measured — P2.5 / P4 stampede work.
+6. **Deferred:** PgBouncer (no P2 evidence of need), `shared_buffers` 1 GB experiment.
+7. **Carried:** `deploy.sh` would apply the P3.2 expand + contract migrations back to back; CI runs no migrations; drill script labels "(R1, cache miss)" and its post-resume freshness summary date from run 1 (misleading after B).
+
+#### Status at closure (current 2026-12-09 → 2026-12-11; plan approved 2026-12-09)
+
+Done earlier (block C, 2026-11-19): CRUD, `If-Match`/ETag → 412 (lost update reproduced and fixed), expand/contract NOT NULL; keyset plan on 1M rows (P0). Findings to investigate: `docs/progress/postgres.md` → Findings for P3.
+
+- **P3.1a done (owner, 2026-12-09):** `scripts/p3-outbox-health.sql` on `nebula`: 17 / 99 rows, all done, nothing ever deleted; cache-invalidation claim plan already has `Sort Key: id` above the partial index scan (relay has none); `shared_buffers` 128 MB < 335 MB `movies` heap. Details `docs/progress/postgres.md` → P3.1a.
+- **P3.1b done (owner run, 2026-12-09):** 200k done + 100k pending in `movies_test`: `ORDER BY id` → planner walks the **pkey** over all 200k done rows (18.8 ms, 4211 buffers; no Sort — prediction wrong in mechanism), `ORDER BY available_at, id` → pending index, 25 rows (0.035 ms, 53 buffers). Fix applied in `cache-invalidation.ts` + regression integration test (passed, owner). Details `postgres.md` → P3.1b.
+
+- **P3.1c (2026-12-09):** retention plan measured (`scripts/p3-retention-plan.sql`: backlog batch ~2 ms with or without index; "nothing to delete" batch 21 ms per 100k rows without index vs 0.03 ms with) → owner: no new index; implemented `src/workers/outbox-retention.ts` + runner in the worker (7 days, batch 1000, every 10 min, metrics `outbox_retention_*`); unit + integration tests pass (integration: owner). Details `postgres.md` → P3.1c.
+
+- **P3.1 done (2026-12-09):** step 3 (`scripts/p3-retention-vacuum.sql`, committed in movies_test): 200k rows deleted in 350 ms (200 batches); 200k dead tuples cleaned by autovacuum 31 s later without tuning; heap stays 3627 blocks (freed pages at the start, live tail blocks truncation); 100k new rows land in blocks 0–1428 (space reused, no growth). P3.2 (`CREATE INDEX CONCURRENTLY`) moves into P3.3: the retention index was not needed.
+
+- **P3.3a/b done (2026-12-09):** `nebula` DESC keyset index 69 MB, 50.7% leaf density, 99.98% fragmentation; `pgstattuple` in `nebula` and `movies_test`. Probe (movies_test, 1M organic inserts): DESC 50% / ASC 90% (38.6 MB); REINDEX of DESC decays to 84% after +10% rows; queries differ little (10k rows: 546 vs 507 buffers) — the win is size. Details `postgres.md` → P3.3.
+- **P3.2 via P3.3 (2026-12-09, owner approved the TS exception):** migrations `1796821249070_movies_created_at_id_asc_idx.ts` (expand: `CREATE INDEX CONCURRENTLY … (created_at, id)`) and `1796821249071_drop_movies_created_at_id_desc_idx.ts` (contract), both `noTransaction()`. Drill: `scripts/p3-cic-insert.pgbench` (insert load), `p3-cic-watch.sql`, `p3-cic-verify.sql` (amcheck `heapallindexed`, pending approval), `p3-cic-cleanup.sql`. Not applied yet.
+
+- **P3.2 done (owner, 2026-12-09):** expand under 200 inserts/s: 17 803 inserts, 0 failed, max lag 28 ms; `bt_index_check(heapallindexed)` passed; new ASC index 39 MB / 89.9%, planner switched to `Index Scan Backward`. Contract (`DROP INDEX CONCURRENTLY`): 12 001 inserts, 0 failed, 0 lock waiters in 137 snapshots. `amcheck` created in `nebula` (owner approval). DESC index gone: 69 → 40 MB.
+
+- **P3.3 done (2026-12-09):** `n_distinct` target 100 → 1000 moves the estimate 0.73 → 0.94 (actual 0.98) but changes no plan → no `SET STATISTICS`; `pg_buffercache` (approved): 128 MB `shared_buffers` full, heap lifetime hit 68%, RAM 16 GB; visibility map: 47.7% of `movies` pages not all-visible (autovacuum never ran: 20% threshold), one VACUUM (0.92 s, 192 MB WAL) → index-only scan heap fetches 154 890 → 0, buffers −82%; no autovacuum tuning (app queries need the heap anyway). Optional, not run: `shared_buffers` 1 GB experiment. Details `postgres.md` → P3.3c/d.
+
+- **P3.4 done (2026-12-09, integration tests passed, owner):** `src/infrastructure/postgres-concurrency.int.test.ts` — read-modify-write without lock loses 7 of 8 increments while `version` moves +8; `FOR UPDATE` keeps all 8 at 8× latency; write skew under READ COMMITTED breaks a two-row invariant, SERIALIZABLE aborts one with 40001, bounded retry makes the loser decline. Details `postgres.md` → P3.4.
+
+- **P3.5 done (2026-12-09; drill ×3 + integration tests passed, owner):** one `FOR UPDATE` held 20 s took out the instance's write path (40/40 PATCH → 500 after 2–6 s, unlocked `GET /v1/movies/:id` → 500, `/readyz` → 503). Fixes (owner-approved items 1–4): `PG_LOCK_TIMEOUT_MS` 500; `fromDatabaseError` → 503 `RESOURCE_LOCKED` / 504 `DEPENDENCY_TIMEOUT` / 503 `DEPENDENCY_UNAVAILABLE`; `/readyz` on dedicated one-connection pools; `application_name` = `<SERVICE_NAME>:<pool>`. Run 3: PATCH 503 in 0.6–2.8 s, unlocked reads 200, `/readyz` 200. Open: worker restart to confirm `movies-worker:*` names. Details `postgres.md` → P3.5.
+
+- **P3.6a done (owner, 2026-12-09):** `scripts/p3-replica-recon.sql` — primary :5432, standbys :5433 (slot `nebula_replica1`) / :5434 (`nebula_replica2`), physical streaming, async, 0 bytes behind; time-based lag shows 25 min on an idle primary (alert must use bytes); `max_slot_wal_keep_size` unlimited. Details `postgres.md` → P3.6a.
+
+- **P3.6b/c done (owner, 2026-12-09):** config bug found by the preflight (empty `PG_REPLICA_PASSWORD` silently disabled the replica; fixed in `env.ts` + tests). Drill on R1: list from R1 stale while by-id is fresh, If-Match with the list's version → 412, `/readyz` 200, slot retains 0 bytes; cached list stale **71 s after R1 caught up in 50 ms** (lag + TTL). Only byte lag reflects a stall. Details `postgres.md` → P3.6b/c.
+
+- **P3.6d/e (2026-12-09, owner chose B):** a list page that will be cached is read from the primary; replica only when Redis is down (nothing cached) and for the agent's `listMovieSummaries`. Unit tests pass (assistant); route tests pass (owner, 2026-12-11). **P3.6d/e done.** **Drill re-run (owner, 2026-12-11):** list fresh from the first poll during the pause (was stale 71 s after catch-up), If-Match from the list → 200 (was 412); after catch-up `replay_lag` still showed 5.1 s with 0 bytes behind. Details `postgres.md` → P3.6d/e.
+
+- **P3.6f (2026-12-11):** exporter already exposes byte lag (legacy server queries, no config change); `observability/prometheus/rules/postgres-replication.rules.yml` — replay stalled (frozen position while behind), lag high, slot inactive, slot retaining WAL, metrics missing; promtool tests pass (assistant). **Live (owner, 2026-12-11):** `PostgresReplicaReplayStalled` pending 14 s after the stalled write, firing after `for: 1m`, resolved one scrape after resume. **P3.6 done.** Details `postgres.md` → P3.6f.
+
+**Closed with open items (owner, 2026-12-11)** — list "Open at closure" above.
+
+#### Owner decisions (2026-12-09)
+
+- Plan and order below approved.
+- Retention: processed/published outbox rows deleted after **7 days**; dead-lettered rows are **never** deleted automatically.
+- `CREATE EXTENSION pgstattuple` in the local DB `nebula`: approved (P3.3).
+- Two working local replicas exist (P3.6 runs; the app uses at most one via `PG_REPLICA_*`, currently unset).
+- PgBouncer deferred: the phase plan requires P2 evidence of the need, there is none.
+- TS migrations with `pgm.noTransaction()` allowed only for statements that cannot run in a transaction (P3.2). Extensions created with approval: `pgstattuple` (`nebula`, `movies_test`), `amcheck`, `pg_buffercache` (`nebula`).
+- Keyset index switched to ASC `(created_at, id)`; no `SET STATISTICS`; no per-table autovacuum tuning; `shared_buffers` experiment optional (owner).
+- P3.5: `lock_timeout` 500 ms on every app pool; DB conditions stay 5xx (error budget) but typed; readiness = PostgreSQL reachable, pool saturation = `PgPoolWaiting` alert.
+- P3.6: list pages that will be cached are read from the primary (option B; A/C/D rejected, reasons in `postgres.md` → P3.6d/e); replica only when Redis is down and for the agent's `listMovieSummaries`. Lag alert must use bytes, not time.
+
+#### Steps
+
+| Step | Scope | Proof |
+| --- | --- | --- |
+| P3.1 Outbox health + retention | (a) size, dead tuples, autovacuum of both outbox tables; (b) `EXPLAIN` of the claim on a synthetic backlog in `movies_test` — cache-invalidation claims `ORDER BY id` over the `(available_at, id)` partial index (relay already matches its index) → fix the order if a Sort is proven (code only); (c) retention: batched delete of done rows older than 7 days, periodic task in the worker process, metrics; dead-lettered kept | `EXPLAIN (ANALYZE, BUFFERS)` before/after, `pg_stat_user_tables` before/after, integration test |
+| P3.2 Online migration | retention index via `CREATE INDEX CONCURRENTLY` (needs a migration outside a transaction — check node-pg-migrate support for SQL files **before** writing the file: the hook forbids editing it afterwards) | writes to the outbox not blocked during the migration (k6 + `pg_locks`) |
+| P3.3 Index bloat + statistics | `movies_created_at_id_idx` ~52% full: `DESC` vs `ASC`, `REINDEX CONCURRENTLY` on a copy; `n_distinct(created_at)` + `SET STATISTICS 1000`; `shared_buffers` vs working set | `pgstatindex.avg_leaf_density`, size, buffers |
+| P3.4 Concurrency | (a) `SELECT … FOR UPDATE` vs ETag/`If-Match`; (b) write skew under Read Committed vs Serializable with bounded retry on `40001` (test-only tables) | integration tests (owner runs) |
+| P3.5 Pool + locks | row lock held in psql + k6: `pg_stat_activity`/`wait_event`, `pg_pool_connections{state="waiting"}`, `statement_timeout` → HTTP status | drill output (owner) |
+| P3.6 Replica lag | `pg_wal_replay_pause()` → PATCH → stale list read; decide which endpoints need `strong`; unblocks the P1 replica-lag alert | reproduced stale read (owner) |
+
+Every psql / k6 / migration run is done by the owner (sandbox cannot reach local ports).
+
+#### Phase plan (moved verbatim from `docs/learning/phases.md`, 2026-12-09)
+
+##### Phase 3 — PostgreSQL internals and performance
+
+**Why.** PostgreSQL is the source of truth and the most likely bottleneck. Understanding plans, MVCC and locks is what turns "the DB is slow" into a specific fix.
+
+**Prerequisites.** P1, P2.
+
+**Scope / exercises.**
+
+- `EXPLAIN (ANALYZE, BUFFERS)`: keyset vs `OFFSET` at deep pages; index-only scans; effect of `VACUUM`/visibility map.
+- Findings from the 1M seed (2026-11-19, `docs/progress/postgres.md`): `movies_created_at_id_idx` ~52% full (inserts at the left edge of a `DESC` index) → compare `ASC` index / `REINDEX` / `pgstatindex`; `n_distinct(created_at)` estimated 0.74 vs actual 0.98 → `SET STATISTICS`; check `shared_buffers` vs working set.
+- Outbox table health: partial index `WHERE processed_at IS NULL AND dead_lettered_at IS NULL`, dead-tuple growth under load, retention/cleanup job for processed rows (now also `message_outbox`), autovacuum tuning. Hypothesis (2026-11-23): the cache-invalidation claim orders by `id` over the `(available_at, id)` index → Sort on a large backlog; check with `EXPLAIN`.
+- ✅ (2026-11-19) Concurrency: lost update reproduced (integration test) and fixed with `If-Match`/ETag → 412; 8 concurrent writers → 1×200 + 7×412. Remaining: compare with `SELECT ... FOR UPDATE`.
+- Isolation levels: demonstrate a write-skew anomaly under Read Committed vs Serializable (with retry on `40001`, bounded).
+- Replica lag: pause replay (`pg_wal_replay_pause()`), PATCH, then GET → observe stale read; decide which endpoints need `strong` consistency (repository already has the parameter).
+- Pool exhaustion and `statement_timeout`: observe `pg_stat_activity`, `wait_event`, lock waits.
+- ◐ Online migration: add a column/index without blocking (`CREATE INDEX CONCURRENTLY`, expand/contract), compatible with the running app version. Expand/contract NOT NULL done (C4, 2026-11-19); `CREATE INDEX CONCURRENTLY` remains.
+- **PgBouncer (only if P2 proves the need).** Trigger: several app instances push server connections toward `max_connections`, or `pg_pool_connections{state="waiting"}` stays > 0 (P1 metrics + `postgres_exporter`). Experiment: transaction pooling in front of the primary; measure connections, p99 and throughput before/after. Known breakages to handle first:
+  - `statement_timeout` is passed as startup `options` → rejected by PgBouncer; `ignore_startup_parameters = options` would silently drop it. Move it to `ALTER ROLE … SET statement_timeout`.
+  - Migrations (node-pg-migrate session advisory lock) must connect directly to PostgreSQL, bypassing PgBouncer.
+  - No session state across transactions (`SET`, `LISTEN/NOTIFY`, session advisory locks); prepared statements need PgBouncer ≥ 1.21 protocol support.
+  - Size `default_pool_size` against the sum of app pools; PgBouncer itself becomes a component to make highly available.
+
+**Expected outcomes.** Written notes per experiment with plans and numbers; optimistic concurrency implemented with tests; outbox cleanup strategy.
+
+**Verification.** Integration tests for 409 on version mismatch; before/after `EXPLAIN ANALYZE`; load test showing the effect.
 
 ---
 
-### Phase 4 — Redis caching, replication and failure behavior
+### Phase 4 — Redis caching, replication and failure behavior (**closed with open items 2026-12-11**, owner decision; moved back from `current-phase.md`)
+
+**Closure (owner, 2026-12-11): P4.0–P4.5 done, P4.2 skipped by decision, P4.6 not started.** Done: recon (P4.0); version-bump miss storm measured — 0.07 duplicate PG queries per key per version, no stampede protection needed (P4.1/P4.2); slow Redis: node-redis 6.x `timeout` covered only the wait to be sent → `rejectInFlight` + 100 ms, list/PATCH/limiter bounded, fail-closed restored (P4.3); eviction resets the limiter → `noeviction` kept + `RedisRejectingWritesOOM` (P4.4); crash restored an old version key → new list version on every Redis `ready` (P4.5). Details `docs/progress/redis.md`.
+
+Open at closure (pick up as separate tasks):
+
+1. **P4.6 not started:** replica + Sentinel failover under load, `createSentinel`; would also show whether the P4.5 bump covers promotion of a lagging replica (expected, not proven).
+2. **Head-of-line on one connection** (P4.3): a write-only stall (`CLIENT PAUSE WRITE`, what a failover does) blocks cache reads too; bounded by the 100 ms timeout, not isolated (separate connections for reads vs writes/limiter not built).
+3. **100 ms timeout is a guess:** not validated under load (false PG fallbacks / false limiter 503s if Redis p99 approaches it); server-side backlog of timed-out commands during a long stall not measured; circuit breaker not built.
+4. **Not exercised:** `allkeys-lru` (version key eviction); pass-through of uncached pages to the primary under `noeviction` at maxmemory (cache `SET` failures are only logged — no metric); `RedisRejectingWritesOOM` not seen firing live.
+5. **Limiter state after a crash:** tokens spent after the last RDB save are refunded (≤ one bucket per client per crash) — accepted; AOF would be the stricter fix.
+6. **Production note (P11.7 ElastiCache):** its default `volatile-lru` would silently reset the limiter — `noeviction` on the cluster or a separate limiter instance.
+7. **Carried:** `any` in `REDIS.get/set`; 2 unidentified node-redis clients (with P3's unidentified pre-P3.5 process — kind pods?); b400 run had 109 dropped iterations from an unexplained 380 ms stall; every write costs 2 list versions (outbox backstop).
+
+#### Status at closure (current 2026-12-11; plan approved 2026-12-11)
+
+Carried into P4 from P3: the list cache is filled from the primary (P3.6e, option B), so the miss burst after each `movies:list:version` bump now lands on the primary — not measured (stampede exercise below). Redis also backs the fail-closed rate limiter of the billable endpoints (P7.5).
+
+Code as of the start (2026-12-11):
+- List read = 2 sequential Redis round trips (`GET movies:list:version`, `GET` page); miss → PostgreSQL primary → `SET` with TTL 60–75 s. Every movie write bumps the version **twice** (immediate + outbox worker ~1 s later) → up to two miss bursts per write; orphaned pages live until their TTL.
+- Command timeout 1000 ms, `disableOfflineQueue`: Redis down → instant error → PG fallback; Redis **slow** → up to 2 × 1 s before the fallback (not measured).
+- Rate-limit buckets (`rl:{route}:…`) have `PEXPIRE`, the version key has no TTL. A missing bucket = a full bucket → **evicting a bucket silently opens the fail-closed limiter** (hypothesis, P4.4).
+- Debt: `REDIS.get/set` use `any` without justification.
+
+- **P4.0 done (owner, 2026-12-11):** Redis 8.10.3 standalone, `maxmemory 0` / `noeviction`, RDB default rules, AOF off, no replicas, `enable-debug-command no` (→ `CLIENT PAUSE` for P4.3); 4 node-redis clients (2 unidentified). Hypotheses for P4.4 (bucket eviction = limiter bypass under `volatile-*`; `noeviction` keeps fail-closed) and P4.5 (crash + RDB restore brings back an old version key → stale list after a successful write, ≤ TTL). Details `docs/progress/redis.md` → P4.0.
+
+- **P4.1 done (owner runs, 2026-12-11):** `load/k6/version-bump.ts`, 400 req/s over 5 hot keys, PATCH every 10 s: 193 misses for 36 versions × 5 keys = 180 → ≈ 0.07 duplicate PG queries per key per version (predicted 0.25; miss window ≈ 0.9 ms); latency in the 2 s after a bump not worse (p99 7.1 vs 10.2 ms steady); every write = 2 versions (outbox backstop) = 2× misses; b400 had 109 dropped iterations from an unexplained 380 ms stall (steady window). Details `docs/progress/redis.md` → P4.1.
+
+- **P4.2 skipped (owner, 2026-12-11, option A):** no measured need — 0.07 duplicate queries per key per version. Revisit when PG p99 under load grows (duplicates ≈ per-key rate × miss window). `any` in `REDIS.get/set` stays as debt.
+
+- **P4.3 (2026-12-11) — finding before the drill:** node-redis 6.4.0 `commandOptions.timeout` applies only while a command waits to be **sent**; once written it has no timer unless `rejectInFlight: true` (experimental; `commands-queue.d.ts`). With `disableOfflineQueue` + a healthy socket every command is written at once → the 1 s timeout in `redis.ts` never fires against a slow Redis. Drill `scripts/p4-redis-pause-drill.sh` (`CLIENT PAUSE`, modes ALL/WRITE) written; prediction in its header.
+
+- **P4.3 drill (owner, 2026-12-11):** `CLIENT PAUSE 3000 ALL`: list reads 3 061 ms (from cache, no PG fallback), PATCH 2 807 ms after commit, rag/answer 3 770 ms → **200** (limiter waited, no 503), cache `error` +0; WRITE: misses, PATCH, rag/answer held. **Fix (owner chose A, 2026-12-11):** `rejectInFlight: true` + timeout 1000 → 100 ms in `redis.ts`; `redis.test.ts` (options + stalling fake server; the latter needs port binding → owner). Circuit breaker deferred until the re-run shows server-side pile-up harm.
+
+- **P4.3 done (owner, 2026-12-11):** `redis.test.ts` passed; drill re-run: list during a stall 3 061 → 103 ms (replica, cache `error` counted), PATCH 2 807 → 117 ms, rag/answer 200 after 3.8 s → **503 in 111 ms**. Finding: one node-redis connection for reads, writes and the limiter → a write-only stall (`CLIENT PAUSE WRITE`, what a failover does) blocks reads head-of-line; the fix bounds it, separate connections would isolate it (decide with P4.6). Details `redis.md` → P4.3.
+
+- **P4.4 drill (owner, 2026-12-11):** `volatile-lru` at maxmemory evicted both `rag_answer` buckets (and the page) in ~90 ms → next POST `RateLimit-Remaining 9` (was 2): **limiter silently reset (fail-open)**; `noeviction` → filler OOM, buckets kept, POST **503 `RATE_LIMIT_UNAVAILABLE`** (fail-closed). Version key survives `volatile-*`. Drill refuses to start unless `maxmemory 0` (a killed run could leave a limit behind). Options A (one instance, `noeviction` + OOM alert) / B (separate limiter instance) / C (rejected) in `redis.md` → P4.4.
+
+- **P4.4 done (owner chose A, 2026-12-11):** `noeviction` stays; alert `RedisRejectingWritesOOM` on `redis_errors_total{err="OOM"}` with a new-series clause (promtool + negative check). ElastiCache note: default `volatile-lru` would reset the limiter.
+
+- **P4.5 (2026-12-11):** drill `scripts/p4-redis-restart-drill.sh` (`MODE=crash` = `kill -9`, `MODE=graceful` = `SHUTDOWN SAVE`; launchd `KeepAlive` restarts Redis) written; prediction in its header: crash restores the snapshot's version key + page → pre-write list after a successful PATCH for the rest of the page TTL, spent limiter tokens refunded; graceful → fresh.
+
+- **P4.5 drill (owner, 2026-12-11):** crash → version key + page restored from RDB → list stale **61.5 s** after a successful PATCH, limiter tokens refunded (Remaining 9); graceful → fresh, Remaining 4; Redis back in 0.6 s. **Fix (owner chose C):** new list version on every Redis `ready` (`redis.ts`, `redis-reconnect.test.ts` + negative check). Limiter refund accepted (bounded).
+
+- **P4.5 done (owner re-run, 2026-12-11):** crash → new version key already in place right after the restart, list fresh from the first read (was stale 61.5 s), Remaining 9 (refund accepted).
+
+**Closed with open items (owner, 2026-12-11)** — list "Open at closure" above.
+
+#### Owner decisions (2026-12-11)
+
+- Plan and order below approved. P4.6 (replica + Sentinel) decided after P4.3–P4.5 (new infra, separate approval).
+- P4.2 only if P4.1 shows the need or as a deliberate exercise; variant chosen by the owner from P4.1 numbers (recommendation: in-process single-flight; SWR would undo P3.6 freshness). Remove `any` in `REDIS.get/set` together with P4.2.
+
+#### Steps
+
+| Step | Scope | Proof |
+| --- | --- | --- |
+| P4.0 Recon | read-only `scripts/p4-redis-recon.sh`: version, `maxmemory` + policy, persistence, replication, key census by prefix, memory per key, evicted/expired, clients | script output (owner) |
+| P4.1 Version-bump miss storm (= P2.5) | k6: constant reads over a few hot pages + periodic PATCH; misses per bump, p99/max around the bump, PG load. Prediction: few duplicate misses per key at 400 req/s and 2–5 ms PG — compute at which PG latency it matters | k6 summary, `cache_requests_total{result="miss"}` per window |
+| P4.2 Stampede protection (conditional) | single-flight vs distributed lock vs SWR | integration test (N parallel misses → 1 PG query), P4.1 re-run |
+| P4.3 Redis slow / down | `CLIENT PAUSE` (slow) → prediction: list +1–2 s, limited POSTs 503; down → all list reads on the replica (= cold load, P2.2 unmeasured); shorter cache timeout vs circuit breaker | drill (owner), latency before/after |
+| P4.4 Memory + eviction | orphaned keys per version × TTL; policies vs one Redis for cache + version key + limiter; temporary `CONFIG SET maxmemory` drill (reverted) | evictions, which keys went, limiter bypass yes/no |
+| P4.5 Persistence | what a restart loses: cache (fine), version key (full miss storm), limiter buckets (limit reset) | restart drill + decision |
+| P4.6 Replica + Sentinel | only Redis SPOF for the fail-closed limiter justifies it | separate approval |
+
+Every redis-cli / k6 run is done by the owner (sandbox cannot reach local ports).
+
+#### Phase plan (moved verbatim from `docs/learning/phases.md`, 2026-12-11)
+
+##### Phase 4 — Redis caching, replication and failure behavior
 
 **Why.** Caching changes both latency and failure modes. The current design (versioned keys + TTL) is correct but has known costs: orphaned keys after version bump, simultaneous cold misses, 1 s timeout on every request when Redis is slow.
 

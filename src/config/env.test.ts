@@ -42,6 +42,53 @@ describe("loadConfig", () => {
     });
   });
 
+  it("PostgreSQL timeouts: defaults and explicit values (P3.5 lock_timeout)", () => {
+    expect(loadConfig({ ...required }).postgres).toMatchObject({
+      statementTimeoutMs: 2_000,
+      lockTimeoutMs: 500,
+      connectTimeoutMs: 5_000,
+    });
+    expect(loadConfig({ ...required, PG_LOCK_TIMEOUT_MS: "250" }).postgres.lockTimeoutMs).toBe(250);
+    expect(() => loadConfig({ ...required, PG_LOCK_TIMEOUT_MS: "0" })).toThrow(/PG_LOCK_TIMEOUT_MS/);
+  });
+
+  describe("replica", () => {
+    const replicaEnv = {
+      ...required,
+      PG_REPLICA_HOST: "localhost",
+      PG_REPLICA_PORT: "5433",
+      PG_REPLICA_USER: "app",
+    };
+
+    it("none set → null (reads go to the primary)", () => {
+      expect(loadConfig({ ...required }).postgres.replica).toBeNull();
+    });
+
+    it("all set → replica connection", () => {
+      expect(loadConfig({ ...replicaEnv, PG_REPLICA_PASSWORD: "secret-value" }).postgres.replica).toEqual({
+        host: "localhost",
+        port: 5433,
+        user: "app",
+        password: "secret-value",
+      });
+    });
+
+    // Regression (P3.6b, 2026-12-09): an empty password (local trust auth) passed validation
+    // but a truthiness check turned the replica into null — reads silently hit the primary.
+    it("an empty password is a value, not 'unset'", () => {
+      expect(loadConfig({ ...replicaEnv, PG_REPLICA_PASSWORD: "" }).postgres.replica).toEqual({
+        host: "localhost",
+        port: 5433,
+        user: "app",
+        password: "",
+      });
+    });
+
+    it("partially set → fail fast", () => {
+      expect(() => loadConfig({ ...replicaEnv })).toThrow(/PG_REPLICA_/);
+    });
+  });
+
   it("service name defaults to movies-api; worker metrics port to 3002", () => {
     const config = loadConfig({ ...required });
 

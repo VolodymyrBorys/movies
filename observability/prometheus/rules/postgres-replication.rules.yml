@@ -1,0 +1,85 @@
+# Streaming replication (P3.6f). Primary-side byte metrics only: the P3.6 drills showed that
+# time-based lag is wrong in both directions — standby-side `now() - last replay` showed 25 min on
+# an idle primary (pg_replication_lag_seconds is that formula; on the primary it is always 0),
+# and primary-side replay_lag showed 0.5 s during a 5.5 s stall and 5.1 s after the standby had
+# caught up. Byte lag was right in every state (docs/progress/postgres.md → P3.6b/c, P3.6d/e).
+#
+# Series come from postgres_exporter's built-in (legacy) server queries on the primary:
+#   pg_stat_replication_pg_current_wal_lsn_bytes  primary's current WAL position, per walsender
+#   pg_stat_replication_pg_wal_lsn_diff           current WAL − standby replay_lsn (bytes)
+#   pg_replication_slots_active                   1 while a walsender uses the slot
+#   pg_replication_slots_pg_wal_lsn_diff          current WAL − slot restart_lsn = WAL the slot retains
+# Label `slot_name` on pg_stat_replication_* is not the slot: it carries a number (most likely the
+# walsender pid), so it changes when a standby reconnects. application_name is "walreceiver" for
+# both standbys (primary_conninfo sets none) — see the runbook.
+groups:
+  - name: postgres-replication
+    rules:
+      - alert: PostgresReplicaReplayStalled
+        # Behind and the replay position unchanged over 2m. On an idle primary the position was
+        # already still before the stall, so the condition holds from the first scrape with lag > 0
+        # and `for: 1m` is the effective delay (P3.6f live run: pending 14 s after the PATCH,
+        # firing 62 s later, resolved within one scrape of resume). Under write load the position
+        # moves, so it takes up to 2m + 1m. Both delays exceed max_standby_streaming_delay (30 s),
+        # how long replay legitimately waits on a conflicting standby query; a healthy idle
+        # standby is behind only until its next status reply (≤ wal_receiver_status_interval 10 s).
+        expr: |
+          pg_stat_replication_pg_wal_lsn_diff{job="postgres"} > 0
+          and
+          changes(
+            (pg_stat_replication_pg_current_wal_lsn_bytes{job="postgres"}
+              - pg_stat_replication_pg_wal_lsn_diff{job="postgres"})[2m:]
+          ) == 0
+        for: 1m
+        labels:
+          severity: warning
+        annotations:
+          summary: "A PostgreSQL standby stopped replaying WAL ({{ $value | humanize1024 }}B behind, walsender {{ $labels.slot_name }})"
+          runbook_url: docs/progress/observability.md#postgresreplicareplaystalled
+
+      - alert: PostgresReplicaLagHigh
+        # LAB: 64 MiB (4 WAL segments) is a guess — no write-heavy load was measured against a replica.
+        expr: pg_stat_replication_pg_wal_lsn_diff{job="postgres"} > 64 * 1024 * 1024
+        for: 5m
+        labels:
+          severity: warning
+        annotations:
+          summary: "A PostgreSQL standby is {{ $value | humanize1024 }}B behind the primary"
+          runbook_url: docs/progress/observability.md#postgresreplicalaghigh
+
+      - alert: PostgresReplicationSlotInactive
+        # A slot nobody streams from keeps its restart_lsn: the primary retains WAL without limit
+        # (max_slot_wal_keep_size = -1 on the local primary, P3.6a).
+        expr: pg_replication_slots_active{job="postgres"} == 0
+        for: 5m
+        labels:
+          severity: warning
+        annotations:
+          summary: "Replication slot {{ $labels.slot_name }} has no connected standby"
+          runbook_url: docs/progress/observability.md#postgresreplicationslotinactive
+
+      - alert: PostgresReplicationSlotRetainingWal
+        # LAB: 1 GiB is a guess; production derives it from free space on the WAL volume and also
+        # sets max_slot_wal_keep_size (the slot is then invalidated instead of filling the disk).
+        expr: pg_replication_slots_pg_wal_lsn_diff{job="postgres"} > 1024 * 1024 * 1024
+        for: 5m
+        labels:
+          severity: warning
+        annotations:
+          summary: "Replication slot {{ $labels.slot_name }} retains {{ $value | humanize1024 }}B of WAL on the primary"
+          runbook_url: docs/progress/observability.md#postgresreplicationslotretainingwal
+
+      - alert: PostgresReplicationMetricsMissing
+        # The rules above go silent if the series disappear (exporter upgrade renames the legacy
+        # queries, slots dropped). Exporter or PostgreSQL down is reported by ExporterDown /
+        # PostgresDown instead.
+        expr: |
+          absent(pg_replication_slots_active{job="postgres"})
+          unless on () (up{job="postgres"} == 0)
+          unless on () (pg_up{job="postgres"} == 0)
+        for: 10m
+        labels:
+          severity: warning
+        annotations:
+          summary: postgres_exporter reports no replication slots — replication alerts are blind
+          runbook_url: docs/progress/observability.md#postgresreplicationmetricsmissing

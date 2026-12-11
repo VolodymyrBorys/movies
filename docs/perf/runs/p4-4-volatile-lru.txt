@@ -1,0 +1,14 @@
+mode=volatile-lru fill=3MB old maxmemory=0 policy=noeviction fill db: 15
+[t=1349 ms] spent 8 tokens; last POST: HTTP 200 remaining=2 code=
+  bucket rl:{rag_answer}:ip:::ffff:127.0.0.1: ttl 47707 ms, 110 B
+  bucket rl:{rag_answer}:global: ttl 7692 ms, 86 B
+[t=1438 ms] app keys before: buckets=2 version=1 pages=1
+[t=1480 ms] used_memory=1617744 → maxmemory=2666320 policy=volatile-lru
+[t=1572 ms] filled 3584000 B; used_memory=2655584 evicted_keys +275
+[t=1602 ms] app keys after: buckets=0 version=1 pages=0
+[t=1687 ms] POST /v1/rag/answer: HTTP 200 remaining=9 code=  (≈1 expected if the bucket survived, 9 if it was evicted)
+[t=1718 ms] GET list #1: HTTP 200 in 18 ms
+[t=1749 ms] GET list #2: HTTP 200 in 17 ms
+[t=1789 ms] cache counters delta: hit +1 miss +1 error +0
+[t=1831 ms] app keys at the end: buckets=2 version=1 pages=1; evicted_keys total +275
+[restore] maxmemory=0 policy=noeviction, filler keys deleted: 78

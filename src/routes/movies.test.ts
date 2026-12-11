@@ -38,6 +38,9 @@ const { metricValue } = await import("../test/metric-value.ts");
 const readQuery = vi.mocked(PG.readQuery);
 const writeQuery = vi.mocked(PG.writeQuery);
 const transaction = vi.mocked(PG.transaction);
+// P3.6: a list cache miss fills the cache, so it reads the primary (writeQuery); the replica
+// (readQuery) is used only when Redis is down and nothing is cached.
+const listQuery = writeQuery;
 const redisGet = vi.mocked(REDIS.get);
 const redisSet = vi.mocked(REDIS.set);
 const getVersion = vi.mocked(REDIS.getMoviesListVersion);
@@ -70,12 +73,12 @@ beforeEach(() => {
   redisGet.mockResolvedValue(null);
   redisSet.mockResolvedValue(undefined);
   invalidate.mockResolvedValue("v2");
-  readQuery.mockResolvedValue(listRows() as never);
+  listQuery.mockResolvedValue(listRows() as never);
 });
 
 describe("GET /v1/movies", () => {
   it("returns the first page with defaults (limit 20, newest first)", async () => {
-    readQuery.mockResolvedValue(
+    listQuery.mockResolvedValue(
       listRows([ID3, TS3], [ID2, TS2], [ID1, TS1]) as never,
     );
 
@@ -93,8 +96,8 @@ describe("GET /v1/movies", () => {
       nextCursor: null,
     });
 
-    expect(readQuery).toHaveBeenCalledTimes(1);
-    const [sql, params] = readQuery.mock.calls[0]!;
+    expect(listQuery).toHaveBeenCalledTimes(1);
+    const [sql, params] = listQuery.mock.calls[0]!;
     expect(sql).toMatch(/FROM movies\b/);
     expect(sql).toMatch(/ORDER BY created_at DESC, id DESC/);
     expect(sql).not.toMatch(/WHERE/);
@@ -103,7 +106,7 @@ describe("GET /v1/movies", () => {
 
   it("paginates with a (created_at, id) keyset cursor", async () => {
     // limit=2 → repository asks for 3 rows to detect hasMore.
-    readQuery.mockResolvedValueOnce(
+    listQuery.mockResolvedValueOnce(
       listRows([ID1, TS1], [ID2, TS2], [ID3, TS3]) as never,
     );
 
@@ -117,7 +120,7 @@ describe("GET /v1/movies", () => {
       encodeMovieCursor({ createdAt: TS2, id: ID2 }),
     );
 
-    readQuery.mockResolvedValueOnce(listRows([ID3, TS3]) as never);
+    listQuery.mockResolvedValueOnce(listRows([ID3, TS3]) as never);
 
     const second = await request(app)
       .get("/v1/movies")
@@ -126,7 +129,7 @@ describe("GET /v1/movies", () => {
     expect(second.status).toBe(200);
     expect(second.body).toMatchObject({ hasMore: false, nextCursor: null });
 
-    const [sql, params] = readQuery.mock.calls[1]!;
+    const [sql, params] = listQuery.mock.calls[1]!;
     expect(sql).toMatch(
       /WHERE \(created_at, id\) > \(\$1::timestamptz, \$2::uuid\)/,
     );
@@ -140,7 +143,7 @@ describe("GET /v1/movies", () => {
     const res = await request(app).get("/v1/movies").query({ cursor });
 
     expect(res.status).toBe(200);
-    const [sql] = readQuery.mock.calls[0]!;
+    const [sql] = listQuery.mock.calls[0]!;
     expect(sql).toMatch(/WHERE \(created_at, id\) < /);
     expect(sql).toMatch(/ORDER BY created_at DESC, id DESC/);
   });
@@ -155,7 +158,7 @@ describe("GET /v1/movies", () => {
 
     expect(res.status).toBe(400);
     expect(res.body.error.code).toBe("VALIDATION_ERROR");
-    expect(readQuery).not.toHaveBeenCalled();
+    expect(listQuery).not.toHaveBeenCalled();
     expect(getVersion).not.toHaveBeenCalled();
   });
 
@@ -172,7 +175,7 @@ describe("GET /v1/movies", () => {
     expect(res.status).toBe(400);
     expect(res.body.error.code).toBe("VALIDATION_ERROR");
     expect(res.body.error.message).toMatch(/cursor/i);
-    expect(readQuery).not.toHaveBeenCalled();
+    expect(listQuery).not.toHaveBeenCalled();
   });
 
   it("serves a cache hit without querying PostgreSQL", async () => {
@@ -186,10 +189,11 @@ describe("GET /v1/movies", () => {
     expect(redisGet).toHaveBeenCalledWith(
       "movies:v1:list:vv1:limit:5:sort:desc:cursor:first",
     );
+    expect(listQuery).not.toHaveBeenCalled();
     expect(readQuery).not.toHaveBeenCalled();
   });
 
-  it("falls back to PostgreSQL when the cache read fails and skips cache write", async () => {
+  it("falls back to the replica when the cache read fails and skips cache write", async () => {
     getVersion.mockRejectedValue(new Error("redis down"));
     readQuery.mockResolvedValue(listRows([ID1, TS1]) as never);
 
@@ -198,6 +202,8 @@ describe("GET /v1/movies", () => {
     expect(res.status).toBe(200);
     expect(res.body.data).toHaveLength(1);
     expect(redisSet).not.toHaveBeenCalled();
+    expect(readQuery).toHaveBeenCalledTimes(1);
+    expect(writeQuery).not.toHaveBeenCalled();
   });
 });
 

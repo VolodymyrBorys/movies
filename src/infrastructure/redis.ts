@@ -17,7 +17,19 @@ export const REDIS_OPTIONS: RedisClientOptions = {
   // commandsQueueMaxLength: 1000,
   pingInterval: 30_000,
   commandOptions: {
-    timeout: 1000, // означає, що команда може чекати до секунди — для кешу це може бути надто довго, особливо якщо endpoint має жорсткий latency budget.
+    // P4.3 (docs/progress/redis.md → P4.3): in node-redis 6.x `timeout` alone covers only the
+    // wait to be SENT; with disableOfflineQueue and a live socket a command is sent at once,
+    // so it never fired — a stalled Redis (`CLIENT PAUSE`) held list reads, PATCH (after its
+    // commit) and the rate limiter for the whole stall. `rejectInFlight` also times out the
+    // wait for the reply (TimeoutReadError): cache paths fall back to PostgreSQL, the limiter
+    // fails closed (503), the immediate invalidation is left to the outbox.
+    // A timed-out command may still run on the server later; every command here tolerates
+    // that (SET page / SET version / limiter EVALSHA only spends a token).
+    // LAB: `rejectInFlight` is @experimental in node-redis 6.4 — re-check on upgrade
+    // (redis.test.ts covers the behaviour). 100 ms ≈ 100× a local GET p99: a guess;
+    // production would derive it from Redis latency under load.
+    timeout: 100,
+    rejectInFlight: true,
   },
   disableOfflineQueue: true, // true не дозволяє накопичувати команди, коли клієнт не підключений. Це допомагає не відкладати кеш-операції на невизначений час
   socket: {
@@ -54,6 +66,8 @@ class RedisService {
     });
     this.client.on("ready", () => {
       logger.info("Redis ready");
+      // Fire-and-forget: the handler must not block connect; the method never rejects.
+      void this.bumpListVersionAfterConnect();
     });
     this.client.on("reconnecting", () => {
       logger.warn("Redis reconnecting");
@@ -113,6 +127,29 @@ class RedisService {
     }
 
     return value;
+  }
+
+  /**
+   * P4.5 (docs/progress/redis.md → P4.5): after every (re)connect the cache must not trust the
+   * list version it finds. A crashed Redis restarts from its last RDB snapshot with an OLD
+   * version key and that version's pages (absolute expiry kept) → the list served pre-write
+   * data for 61 s after a successful PATCH, and no invalidation was coming (outbox already
+   * done). A failover to a lagging replica (P4.6) has the same shape. Every restart and
+   * failover drops client connections, so `ready` is the moment to start a new version.
+   * Cost: one miss per hot key per (re)connect, also on process start (P4.1: cheap).
+   * LAB: simplified — a request in the few ms between `ready` and this SET can still read
+   * a restored page; production could gate cache reads until the bump succeeded.
+   */
+  private async bumpListVersionAfterConnect(): Promise<void> {
+    try {
+      const version = await this.invalidateMoviesList();
+      logger.info({ version }, "Movies list version bumped after Redis (re)connect");
+    } catch (err) {
+      logger.error(
+        { err },
+        "Movies list version bump after Redis (re)connect failed; restored pages may be served until their TTL",
+      );
+    }
   }
 
   async invalidateMoviesList(): Promise<string> {

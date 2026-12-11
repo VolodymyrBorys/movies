@@ -1,0 +1,15 @@
+mode=noeviction fill=3MB old maxmemory=0 policy=noeviction fill db: 15
+[t=611 ms] spent 8 tokens; last POST: HTTP 200 remaining=2 code=
+  bucket rl:{rag_answer}:ip:::ffff:127.0.0.1: ttl 48447 ms, 110 B
+  bucket rl:{rag_answer}:global: ttl 8428 ms, 86 B
+[t=700 ms] app keys before: buckets=2 version=1 pages=1
+[t=738 ms] used_memory=1717072 → maxmemory=2765648 policy=noeviction
+[t=770 ms] fill stopped after 1024000 B: OOM command not allowed when used memory > 'maxmemory'. script: cb585243d5a9f313bd8b27dafc74034af6e125fc, on @user_script:2.
+[t=794 ms] filled 1024000 B; used_memory=2953776 evicted_keys +0
+[t=823 ms] app keys after: buckets=2 version=1 pages=1
+[t=890 ms] POST /v1/rag/answer: HTTP 503 remaining= code=RATE_LIMIT_UNAVAILABLE  (≈1 expected if the bucket survived, 9 if it was evicted)
+[t=928 ms] GET list #1: HTTP 200 in 17 ms
+[t=961 ms] GET list #2: HTTP 200 in 16 ms
+[t=1003 ms] cache counters delta: hit +2 miss +0 error +0
+[t=1043 ms] app keys at the end: buckets=2 version=1 pages=1; evicted_keys total +0
+[restore] maxmemory=0 policy=noeviction, filler keys deleted: 100
