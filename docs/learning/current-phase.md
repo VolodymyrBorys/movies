@@ -13,8 +13,8 @@ Plan revision (2026-12-11): since P3.6 a miss with Redis up reads the **primary*
 ### Checklist
 - [x] P2.2-0 `scripts/perf-window.ts` (read-only Prometheus queries over a run's window → table row + k6 vs server counts, cache, pools, PG, Redis, event loop max, GC, heap); live-checked by the owner (counts agree within 0.8%).
 - [x] P2.2a cold on the primary: 50–1600 req/s green, no knee (API ≤ 0.3 cores). Runs with 3000 VUs invalid: k6 memory (3.7 GB) → laptop swap → host-wide stalls every ~23 s (GC and RDB ruled out). VU sizing rule recorded.
-- [◐] P2.2b Redis stopped → replica: cached pattern 800/1600 green, p99 1.5–1.7 ms (faster than with Redis up). Open: Redis-latency check (why Redis-up p99 is ~10–14 ms today vs 1.6 ms in Nov), cold pattern on the replica at 1600.
-- [ ] P2.2c stalled Redis (`CLIENT PAUSE`) under load — P4 open item 3.
+- [x] P2.2b Redis stopped → replica (closed 2026-12-11, owner): cached pattern 800/1600 green, p99 1.5–1.7 ms (faster than with Redis up); cold pattern at 1600 green twice (p95 0.49/0.53, p99 5.8/9.9 ms, API ≤ 0.34 cores, read pool never waited). Redis-side half of the latency check moved to P2.2c (Redis-up cached p99 6.5 ms in the evening vs 13.7 at 13:31 vs 1.6 in Nov; `--latency-history`/`commandstats` to be captured during the P2.2c baseline).
+- [◐] P2.2c stalled Redis (`CLIENT PAUSE`) under load — P4 open item 3: 3 s and ~24 s stalls at 1600 req/s green (each stalled request ~101 ms via the replica, 0 wrong bodies, 0 false timeouts with Redis up). Open: 30 s pause re-run mid-run (recovery under load not measured).
 - [ ] P2.2d repeatability: 2 more runs at 1600 for a and b (±10% p95).
 - [ ] P2.8 report (after P2.2; P2.3 optional, decide then).
 
@@ -23,7 +23,9 @@ Plan revision (2026-12-11): since P3.6 a miss with Redis up reads the **primary*
 - No climbing above 1600 req/s on this laptop: beyond it k6 is measured, not the API.
 - VUs: rate × expected latency × 10–20 (600 for 1600 req/s), never thousands.
 
-**Next task:** P2.2b remaining two runs (commands in `docs/session-log.md` → Next steps), then P2.2c.
+- P2.2c (2026-12-11, owner): `read-cached.ts` at 1600 + `CLIENT PAUSE` 3 s / 30 s ALL; WRITE mode and the limiter out of scope (head-of-line already proven in P4.3; no writes under read-only load). `read-cached.ts` checks the body (page of 20) to catch reply mix-ups.
+
+**Next task:** P2.2c 30 s pause re-run mid-run (command in `docs/session-log.md` → Next steps), close P2.2c, then P2.2d.
 
 ## Phase plan (moved verbatim from `docs/learning/phases.md`, 2026-12-11)
 

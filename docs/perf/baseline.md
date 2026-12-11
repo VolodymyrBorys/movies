@@ -187,7 +187,7 @@ Owner, 2026-11-23 (runs `runs/2026-11-23T*-read-cached*.json`; r100 has no `RUN_
 | 200 | 195.95 | 1.97 | 5.16 | 11.11 | 0 | 0 | 0.00 | 0.23 | 14.0 ms | write 0 / read 0 |
 | 400 | 392.73 | 1.42 | 4.32 | 10.90 | 0 | 0 | 0.00 | 0.32 | 12.8 ms | write 0 / read 0 |
 | 800 | 781.95 | 0.89 | 8.43 | 14.71 | 0 | 0 | 0.00 | 0.28 | 11.1 ms (max 30.9) | write 0 / read 0 |
-| 1600 (600 VUs) | 1552.48 | 0.62 | 4.28 | 10.14 | 0 | 0 | — | — | — | — |
+| 1600 (600 VUs) | 1552.48 | 0.62 | 4.28 | 10.14 | 0 | 0 | 0.00 | — | — (max 28.1) | write 0 / read 0 |
 
 Owner, 2026-12-11 (runs `runs/2026-12-11T10-*-read-cold-r*.json`; server columns from `scripts/perf-window.ts`, API CPU = average cores over the window, peak ≈ average). All runs valid (hit 0, dropped 0) and green.
 - **No knee up to 400 req/s** on the cold path: API CPU ≤ 0.32 cores, pool waiting 0, primary `pg_stat_activity` active ≤ 2, server p99 ≤ 16.4 ms. The write pool reached `PG_POOL_MAX` 10 at r200/r400 (max of `total`; `idle` max also 10 — max-over-window of each state, not simultaneous) without waiting.
@@ -195,7 +195,7 @@ Owner, 2026-12-11 (runs `runs/2026-12-11T10-*-read-cold-r*.json`; server columns
 - Redis commands/s ≈ 3 × rate (version `GET`, page `GET`, `SET`).
 - Latency again falls as the rate rises (p50 3.23 → 1.42 ms), as in P2.1.
 - "Achieved" is k6's count over the whole test incl. setup, so it reads ~2% low; the count itself is exact (rate × 120 s).
-- **r1600 (600 VUs, `runs/…13-24-03-645Z-read-cold-r1600-v600.json`): green, max 66.8 ms, at most 35 requests in flight.** Server columns not collected (`perf-window` not run for it). With r800: **no knee up to 1600 req/s on the cold path**; climbing further on this laptop would measure k6, not the API. P2.2a closed.
+- **r1600 (600 VUs, `runs/…13-24-03-645Z-read-cold-r1600-v600.json`): green, max 66.8 ms, at most 35 requests in flight.** Server side (`perf-window`, owner, evening; only the Details block was captured, so API CPU / EL lag p99 missing): k6 192 001 vs server 193 602 (0.8%), miss = all, error 0, every miss on the primary (write pool total 10, read pool 0, waiting 0), primary active ≤ 2, Redis 4801 commands/s (≈ 3 × rate), event loop lag max 28.1 ms, no GC > 100 ms, RSS max 206 MiB, no 5xx. With r800: **no knee up to 1600 req/s on the cold path**; climbing further on this laptop would measure k6, not the API. P2.2a closed.
 
 #### Invalid r1600 runs: the load generator exhausted the laptop's memory
 
@@ -223,10 +223,46 @@ Side result: under the bad runs the 100 ms Redis reply timeout fired (up to 839 
 | 1600 | 1599.81 | 0.30 | 0.41 | 1.67 | 0 | 0 | 0 (error 193 599 = all) | 0.29 | 11.4 ms (23.8) | write 0 / read 0 |
 
 Owner, 2026-12-11 (`runs/…13-38-54-850Z-read-cached-redis-down-r800.json`, `…13-41-25-241Z-…-r1600.json`; Redis unloaded with `brew services stop`; 300/600 VUs). Valid: every request a cache error, Redis commands/s none, read pool 10 in use, write pool 1, server 5xx 0, server p99 ≤ 5 ms.
-- **The replica carries the whole list traffic at 1600 req/s** with p99 1.67 ms — but this is the best case: `read-cached.ts` asks for ONE page (first, limit 20), the same query on a hot buffer cache. Distributed pages on the replica (cold pattern with Redis down) not measured yet.
+- **The replica carries the whole list traffic at 1600 req/s** with p99 1.67 ms — but this is the best case: `read-cached.ts` asks for ONE page (first, limit 20), the same query on a hot buffer cache. Distributed pages on the replica: see the cold-pattern table below.
 - **Without Redis the API is faster than with it:** p99 1.67 ms vs 13.73 ms (Redis up, same rate, 13:31) — and equal to P2.1 of 2026-11-23 (1.59 ms, Redis up). So today's tail with Redis up (also ~10–12 ms on the cold path since 10:36, before the memory-pressure runs) comes from the Redis round trips. Hypotheses, not checked: the client change of P4.3 (`timeout` + `rejectInFlight`, per-command timer) or P4.5, or a slow Redis server on this laptop. Check: `redis-cli --latency-history` + `INFO commandstats` during a Redis-up run (server fast → client side → A/B against the pre-P4.3 client).
 
-Remaining for P2.2b: (1) the Redis-latency check above; (2) `read-cold.ts` at 1600 with Redis stopped (distributed pages on the replica; setup walks 4000 pages through the replica).
+**Cold pattern on the replica** (`read-cold.ts`, Redis stopped, distributed pages; setup walked 4000 pages through the replica; 300 pre / 600 max VUs):
+
+| Run | Achieved | p50 ms | p95 ms | p99 ms | max ms | Failed % | Dropped | Cache | API CPU | EL lag p99 (max) | Pool waiting |
+|---|---|---|---|---|---|---|---|---|---|---|---|
+| `…18-31-59-017Z-read-cold-redis-down-r1600` | 1570.16 | 0.34 | 0.49 | 5.79 | 165.1 | 0 | 0 | error 193 600 = all | 0.32 | 11.4 ms (70.3) | write 0 / read 0 |
+| `…18-45-59-345Z-read-cold-redis-down-r1600` | 1574.70 | 0.34 | 0.53 | 9.92 | 92.8 | 0 | 0 | error 193 599 = all | 0.32 | 13.8 ms (35.6) | write 0 / read 0 |
+
+Owner, 2026-12-11 evening. Both valid: every request a cache error, Redis commands/s none, read pool total 10 (replica), write pool 1, no 5xx, no GC > 100 ms, k6 vs server counts within 0.8%. ("Achieved" ~2% low: setup counted, as in P2.2a.)
+- **The replica carries the cold pattern at 1600 req/s** too: p95 ≤ 0.53 ms, API ≤ 0.34 cores, read pool never waited. P2.2b result: losing Redis does not overload the replica at the highest rate this laptop can generate.
+- p95 of the two runs differs by 8% (within the ±10% of P2.2d); p99 does not (5.8 vs 9.9 ms) — the tail varies run to run.
+- Cold on the replica has a p99 tail (5.8–9.9 ms) that cached-on-the-replica does not (1.67 ms) → distributed pages cost a tail even without Redis; the Redis tail below is a separate effect.
+- Server-side p99 (5.0 ms) is an interpolation inside the first histogram bucket (0–100 ms) and says nothing below 100 ms; use k6 percentiles for sub-100 ms comparisons.
+
+**Redis-latency check, client side only** (`…18-10-49-696Z-read-cached-redis-up-r1600`, Redis up, `read-cached.ts`, 300/600 VUs): achieved 1599.82, p50 0.28, p95 1.64, p99 6.50 ms, max 89.2, hit 100.00% (miss 1), Redis 3266 commands/s, API 0.27 cores, EL lag p99 11.8 ms (max 23.6), no 5xx. Same command as 13:31 (p95 7.53, p99 13.73) — the tail halved within hours with no code change, so part of it is host state (the 13:31 run followed the memory-pressure runs). Still 4× the Redis-down p99 (1.67 ms) at the same rate. Server side of Redis (`--latency-history`, `INFO commandstats`) not captured → client vs Redis server still undecided.
+
+P2.2b closed (owner, 2026-12-11); the Redis-side half of the latency check moves to P2.2c (captured during its Redis-up baseline).
+
+### P2.2c stalled Redis under load (in progress)
+
+`read-cached.ts` at 1600 req/s (300/600 VUs), Redis up, `redis-cli CLIENT PAUSE <ms> ALL` from a second terminal; `read-cached.ts` now also checks that every body is a page of 20 (late replies of timed-out commands are discarded by queue position — a mismatch would serve a wrong reply). Owner, 2026-12-11 evening.
+
+| Run | Pause in the run | p50 | p90 | p95 | p99 | max ms | Failed | Dropped | Body check | Cache error | Hit % | EL lag max | Pool waiting |
+|---|---|---|---|---|---|---|---|---|---|---|---|---|---|
+| `…19-02-57-278Z-read-cached-pause3s-r1600` (90 s) | 3 s, mid-run | 0.28 | 1.12 | 4.15 | 101.27 | 150.0 | 0 | 0 | 144 001 / 0 fails | 5 660 (≈ 3.5 s × 1600) | 96.11 | 26.7 ms | write 0 / read 0 |
+| `…19-06-17-346Z-read-cached-pause30s-r1600` (2 min) | 30 s, but only the **last ~24 s** overlapped the run | 0.31 | 101.05 | 101.54 | 102.11 | 128.6 | 0 | 0 | 192 001 / 0 fails | **38 618** (raw counters; perf-window: 21 551) | — | 64.1 ms | write 0 / read 0 |
+
+- **Every request during the stall cost one timeout and succeeded:** ~101 ms (k6 p99 101–102 ms, max ≤ 150 ms), 200 from the replica, correct body; read pool 10, never waited; no 5xx. Up to ~24 s of stall at 1600 req/s: 38.6k requests, no growth in latency or concurrency (vus_max 300).
+- **No reply mix-up:** 336 002 bodies checked, 0 wrong, including the requests after the 3 s pause (positional discard in node-redis holds under load).
+- **No reconnect, no new list version:** misses 2 per run (one key, TTL expiry). `pingInterval` (30 s) only emits `error` on a failed `PING` (`@redis/client` `index.js:739-750`), it does not reconnect.
+- **Recovery under load after a long stall NOT measured:** the 30 s pause started ~60 s late (terminal B started late) and outlasted k6, so the backlog (38.6k queued `GET`s, their discarded replies) drained without load. The 3 s run recovered at once (hits resumed, max 150 ms).
+- **`perf-window` limitation found:** 15 s scrapes + `increase()` extrapolation at the window edges under-counted an event at the end of the window by 44% (21 551 vs 38 618 from raw counter samples, `query_range` step 15s). For edge events use raw counter deltas.
+- `commandstats` snapshot of the 30 s run (345 386 `GET`) was taken after k6 ended: ≈ 96 s × 3200 + 38.6k executed after the pause — consistent.
+- `CacheErrors` (`for: 5m`) cannot see a ≤ 30 s stall — by design of the rule; no other alert covers a short Redis stall.
+
+**Redis-side latency (moved from P2.2b), `redis-cli --latency-history -i 5`, before the 30 s pause:** avg 0.18–0.29 ms, **max 4–29 ms in every 5 s window**; server `GET` execution 1.32–1.42 µs (`commandstats`); one slowlog entry, a `GET` of 16.76 ms. A separate client sees multi-ms spikes → the Redis-up tail (p99 6.5 ms) is at least partly Redis process/host scheduling, not the node-redis client (hypothesis: no p99 from `--latency-history`, only max/avg). Spikes ≤ 29 ms stay below the 100 ms timeout: 0 false timeouts in 193 598 requests at 1600 req/s (`…18-10-49-696Z-read-cached-redis-up-r1600`).
+
+Remaining for P2.2c: re-run the 30 s pause mid-run, so recovery under load (backlog drain + head-of-line) is measured.
 
 ### P2.1 cached, re-run with server side (2026-12-11)
 
