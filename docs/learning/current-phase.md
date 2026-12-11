@@ -2,13 +2,28 @@
 
 _Read at session start. Active phase only; when it is finished, move this section back into `docs/learning/phases.md` (in phase order) and put the next phase here. Previous phase P4 (Redis; closed with open items 2026-12-11): `docs/learning/phases.md` → Phase 4 (list "Open at closure"), `docs/progress/redis.md`. Before it: P3 (PostgreSQL; closed with open items 2026-12-11)._
 
-## Status (current since 2026-12-11, owner; plan not yet proposed)
+## Status (current since 2026-12-11, owner; P2.2 plan approved 2026-12-11)
 
-Done earlier (2026-11-22/23): P2.0 smoke, P2.1 cached 100–1600 req/s (no knee, k6 side only). Deferred then: cached 3200+, P2.2 cold, P2.3–P2.8 (`docs/perf/baseline.md` → Next). P4.1 measured the version-bump miss storm (= P2.5) with `load/k6/version-bump.ts`.
+Done earlier (2026-11-22/23): P2.0 smoke, P2.1 cached 100–1600 req/s (no knee, k6 side only). P4.1 measured the version-bump miss storm (= P2.5) with `load/k6/version-bump.ts`.
 
-Why now (from P3/P4 findings): a Redis outage or stall sends every list read to the replica (P4.3) and every miss to the primary (P3.6e) → the cold path is the capacity limit during a Redis incident; the 100 ms Redis reply timeout is unvalidated under load (P4 open item 3); b400 (P4.1) had an unexplained 380 ms stall.
+Why now (from P3/P4 findings): a Redis outage or stall sends every list read to the replica (P4.3) and every miss to the primary (P3.6e); the 100 ms Redis reply timeout is unvalidated under load (P4 open item 3); b400 (P4.1) had an unexplained 380 ms stall.
 
-**Next task:** re-check the plan below against the code and `docs/perf/baseline.md`, list approvals, propose steps + proofs, wait for approval.
+Plan revision (2026-12-11): since P3.6 a miss with Redis up reads the **primary**; the replica serves list reads only when Redis fails → P2.2 split into a/b/c/d (table in `docs/perf/baseline.md` → P2.2). Results and analysis live in `baseline.md`.
+
+### Checklist
+- [x] P2.2-0 `scripts/perf-window.ts` (read-only Prometheus queries over a run's window → table row + k6 vs server counts, cache, pools, PG, Redis, event loop max, GC, heap); live-checked by the owner (counts agree within 0.8%).
+- [x] P2.2a cold on the primary: 50–1600 req/s green, no knee (API ≤ 0.3 cores). Runs with 3000 VUs invalid: k6 memory (3.7 GB) → laptop swap → host-wide stalls every ~23 s (GC and RDB ruled out). VU sizing rule recorded.
+- [◐] P2.2b Redis stopped → replica: cached pattern 800/1600 green, p99 1.5–1.7 ms (faster than with Redis up). Open: Redis-latency check (why Redis-up p99 is ~10–14 ms today vs 1.6 ms in Nov), cold pattern on the replica at 1600.
+- [ ] P2.2c stalled Redis (`CLIENT PAUSE`) under load — P4 open item 3.
+- [ ] P2.2d repeatability: 2 more runs at 1600 for a and b (±10% p95).
+- [ ] P2.8 report (after P2.2; P2.3 optional, decide then).
+
+### Decisions (2026-12-11)
+- Proposed by the assistant, owner continued with P2.2b without objecting — **confirm before P2.8**: skip P2.4 (`PG_POOL_MAX` 2/10/50; the pool never queued in valid runs), defer P2.6 spike / P2.7 soak; P2.5 = P4.1.
+- No climbing above 1600 req/s on this laptop: beyond it k6 is measured, not the API.
+- VUs: rate × expected latency × 10–20 (600 for 1600 req/s), never thousands.
+
+**Next task:** P2.2b remaining two runs (commands in `docs/session-log.md` → Next steps), then P2.2c.
 
 ## Phase plan (moved verbatim from `docs/learning/phases.md`, 2026-12-11)
 

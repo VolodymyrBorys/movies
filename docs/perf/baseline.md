@@ -1,7 +1,7 @@
 # Performance baseline (P2)
 
 _Started: 2026-11-22 · Branch `p2-k6-baseline` · Scope of this step: P2.0 smoke, P2.1 cached reads, P2.2 cold reads._
-_Status: **P2.0 smoke passed** (2026-11-22); P2.1 cached 100–1600 req/s done, k6 side only (2026-11-23); 3200+, P2.2 and P2.3+ deferred by the owner in favour of P5 (k6 is run by the owner; the assistant sandbox can't reach local ports)._
+_Status: **P2.0 smoke passed** (2026-11-22); P2.1 cached 100–1600 req/s done, k6 side only (2026-11-23), re-run 800/1600 with server side (2026-12-11); P2.2a cold done (no knee to 1600, 2026-12-11); P2.2b in progress; P2.2c/d, P2.3+ open (k6 is run by the owner; the assistant sandbox can't reach local ports)._
 
 ## What these numbers are (and are not)
 
@@ -214,6 +214,19 @@ Diagnosis (owner's data, assistant's analysis):
 5. With 600 VUs the same rate is green (p99 10.1 ms). **Rule for this laptop:** size `PRE_VUS`/`MAX_VUS` as rate × expected latency × 10–20 (1600 req/s × ~5 ms × 20 ≈ 160–600), never thousands; P2.1 used ≤ 160.
 
 Side result: under the bad runs the 100 ms Redis reply timeout fired (up to 839 times per run) and every such request was served from the replica with no 5xx — the fallback works, but the stalls came from the host, so this does not count as validating the timeout under load (P2.2c).
+
+### P2.2b Redis stopped → replica (in progress)
+
+| Rate (req/s) | Achieved | p50 ms | p95 ms | p99 ms | Failed % | Dropped | Cache hit % | API CPU | EL lag p99 (max) | Pool waiting |
+|---|---|---|---|---|---|---|---|---|---|---|
+| 800 | 799.87 | 0.51 | 0.70 | 1.54 | 0 | 0 | 0 (error 96 800 = all) | 0.25 | 11.0 ms (24.2) | write 0 / read 0 |
+| 1600 | 1599.81 | 0.30 | 0.41 | 1.67 | 0 | 0 | 0 (error 193 599 = all) | 0.29 | 11.4 ms (23.8) | write 0 / read 0 |
+
+Owner, 2026-12-11 (`runs/…13-38-54-850Z-read-cached-redis-down-r800.json`, `…13-41-25-241Z-…-r1600.json`; Redis unloaded with `brew services stop`; 300/600 VUs). Valid: every request a cache error, Redis commands/s none, read pool 10 in use, write pool 1, server 5xx 0, server p99 ≤ 5 ms.
+- **The replica carries the whole list traffic at 1600 req/s** with p99 1.67 ms — but this is the best case: `read-cached.ts` asks for ONE page (first, limit 20), the same query on a hot buffer cache. Distributed pages on the replica (cold pattern with Redis down) not measured yet.
+- **Without Redis the API is faster than with it:** p99 1.67 ms vs 13.73 ms (Redis up, same rate, 13:31) — and equal to P2.1 of 2026-11-23 (1.59 ms, Redis up). So today's tail with Redis up (also ~10–12 ms on the cold path since 10:36, before the memory-pressure runs) comes from the Redis round trips. Hypotheses, not checked: the client change of P4.3 (`timeout` + `rejectInFlight`, per-command timer) or P4.5, or a slow Redis server on this laptop. Check: `redis-cli --latency-history` + `INFO commandstats` during a Redis-up run (server fast → client side → A/B against the pre-P4.3 client).
+
+Remaining for P2.2b: (1) the Redis-latency check above; (2) `read-cold.ts` at 1600 with Redis stopped (distributed pages on the replica; setup walks 4000 pages through the replica).
 
 ### P2.1 cached, re-run with server side (2026-12-11)
 
