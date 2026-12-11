@@ -1,7 +1,7 @@
 # Performance baseline (P2)
 
 _Started: 2026-11-22 · Branch `p2-k6-baseline` · Scope of this step: P2.0 smoke, P2.1 cached reads, P2.2 cold reads._
-_Status: **P2.0 smoke passed** (2026-11-22); P2.1 cached 100–1600 req/s done, k6 side only (2026-11-23), re-run 800/1600 with server side (2026-12-11); P2.2a cold done (no knee to 1600, 2026-12-11); P2.2b in progress; P2.2c/d, P2.3+ open (k6 is run by the owner; the assistant sandbox can't reach local ports)._
+_Status: **P2.0 smoke passed** (2026-11-22); P2.1 cached 100–1600 req/s done, k6 side only (2026-11-23), re-run 800/1600 with server side (2026-12-11); P2.2a cold done (no knee to 1600, 2026-12-11); P2.2b Redis-down → replica done (2026-12-11); P2.2c stalled Redis done (2026-12-11); P2.2d repeatability done (2026-12-11); **P2.8 report written (2026-12-11, section "P2.8 report")**; P2.3/P2.4 skipped, P2.6/P2.7 deferred (owner) (k6 is run by the owner; the assistant sandbox can't reach local ports)._
 
 ## What these numbers are (and are not)
 
@@ -160,7 +160,7 @@ Each rate near the knee: 3 runs (`RUN_LABEL=r400-1`, `-2`, `-3`). Agreed varianc
 | PostgreSQL activity | `sum by (state) (pg_stat_activity_count)` (postgres_exporter) |
 | Redis commands/s | `rate(redis_commands_processed_total[1m])` |
 
-Notes: k6 p99 vs `histogram_quantile` differ by up to a bucket width (buckets 0.1 / 0.25 / 0.5 s) — expected, not a bug. Server-side latency excludes network/queueing in k6; a growing gap between the two = time spent before the handler (accept queue, event loop). The HTTP histogram ends at 5 s: a server-side p99 above that is not measurable; k6 still sees it. No host CPU exporter: watch PostgreSQL / k6 CPU in Activity Monitor or `top` during the run and write it down.
+Notes: k6 p99 vs `histogram_quantile` differ by up to a bucket width (buckets 0.005 / 0.01 / 0.025 / 0.05 / 0.1 / 0.25 / 0.5 … 5 s, `metrics.ts`) — expected, not a bug. Server-side latency excludes network/queueing in k6; a growing gap between the two = time spent before the handler (accept queue, event loop). The HTTP histogram ends at 5 s: a server-side p99 above that is not measurable; k6 still sees it. No host CPU exporter: watch PostgreSQL / k6 CPU in Activity Monitor or `top` during the run and write it down.
 
 ## Results
 
@@ -215,7 +215,7 @@ Diagnosis (owner's data, assistant's analysis):
 
 Side result: under the bad runs the 100 ms Redis reply timeout fired (up to 839 times per run) and every such request was served from the replica with no 5xx — the fallback works, but the stalls came from the host, so this does not count as validating the timeout under load (P2.2c).
 
-### P2.2b Redis stopped → replica (in progress)
+### P2.2b Redis stopped → replica (closed 2026-12-11)
 
 | Rate (req/s) | Achieved | p50 ms | p95 ms | p99 ms | Failed % | Dropped | Cache hit % | API CPU | EL lag p99 (max) | Pool waiting |
 |---|---|---|---|---|---|---|---|---|---|---|
@@ -237,13 +237,13 @@ Owner, 2026-12-11 evening. Both valid: every request a cache error, Redis comman
 - **The replica carries the cold pattern at 1600 req/s** too: p95 ≤ 0.53 ms, API ≤ 0.34 cores, read pool never waited. P2.2b result: losing Redis does not overload the replica at the highest rate this laptop can generate.
 - p95 of the two runs differs by 8% (within the ±10% of P2.2d); p99 does not (5.8 vs 9.9 ms) — the tail varies run to run.
 - Cold on the replica has a p99 tail (5.8–9.9 ms) that cached-on-the-replica does not (1.67 ms) → distributed pages cost a tail even without Redis; the Redis tail below is a separate effect.
-- Server-side p99 (5.0 ms) is an interpolation inside the first histogram bucket (0–100 ms) and says nothing below 100 ms; use k6 percentiles for sub-100 ms comparisons.
+- Server-side p99 (5.0 ms) is an interpolation inside the first histogram bucket (0–5 ms; corrected 2026-12-11, earlier text said 0–100 ms) and says nothing below 5 ms; use k6 percentiles for sub-5 ms comparisons.
 
 **Redis-latency check, client side only** (`…18-10-49-696Z-read-cached-redis-up-r1600`, Redis up, `read-cached.ts`, 300/600 VUs): achieved 1599.82, p50 0.28, p95 1.64, p99 6.50 ms, max 89.2, hit 100.00% (miss 1), Redis 3266 commands/s, API 0.27 cores, EL lag p99 11.8 ms (max 23.6), no 5xx. Same command as 13:31 (p95 7.53, p99 13.73) — the tail halved within hours with no code change, so part of it is host state (the 13:31 run followed the memory-pressure runs). Still 4× the Redis-down p99 (1.67 ms) at the same rate. Server side of Redis (`--latency-history`, `INFO commandstats`) not captured → client vs Redis server still undecided.
 
 P2.2b closed (owner, 2026-12-11); the Redis-side half of the latency check moves to P2.2c (captured during its Redis-up baseline).
 
-### P2.2c stalled Redis under load (in progress)
+### P2.2c stalled Redis under load (closed 2026-12-11)
 
 `read-cached.ts` at 1600 req/s (300/600 VUs), Redis up, `redis-cli CLIENT PAUSE <ms> ALL` from a second terminal; `read-cached.ts` now also checks that every body is a page of 20 (late replies of timed-out commands are discarded by queue position — a mismatch would serve a wrong reply). Owner, 2026-12-11 evening.
 
@@ -251,18 +251,72 @@ P2.2b closed (owner, 2026-12-11); the Redis-side half of the latency check moves
 |---|---|---|---|---|---|---|---|---|---|---|---|---|---|
 | `…19-02-57-278Z-read-cached-pause3s-r1600` (90 s) | 3 s, mid-run | 0.28 | 1.12 | 4.15 | 101.27 | 150.0 | 0 | 0 | 144 001 / 0 fails | 5 660 (≈ 3.5 s × 1600) | 96.11 | 26.7 ms | write 0 / read 0 |
 | `…19-06-17-346Z-read-cached-pause30s-r1600` (2 min) | 30 s, but only the **last ~24 s** overlapped the run | 0.31 | 101.05 | 101.54 | 102.11 | 128.6 | 0 | 0 | 192 001 / 0 fails | **38 618** (raw counters; perf-window: 21 551) | — | 64.1 ms | write 0 / read 0 |
+| `…19-45-24-721Z-read-cached-pause30s-mid-r1600` (2 min) | 30 s, fully inside (≈ 19:44:10–19:44:40 UTC, from raw counters) | 0.43 | 101.12 | 101.64 | 102.63 | 161.7 | 0 | 0 | 192 001 / 0 fails | 47 906 in the pause + 146 at run start (raw) | 71.38 | 35.4 ms | write 0 / read 0 |
 
 - **Every request during the stall cost one timeout and succeeded:** ~101 ms (k6 p99 101–102 ms, max ≤ 150 ms), 200 from the replica, correct body; read pool 10, never waited; no 5xx. Up to ~24 s of stall at 1600 req/s: 38.6k requests, no growth in latency or concurrency (vus_max 300).
 - **No reply mix-up:** 336 002 bodies checked, 0 wrong, including the requests after the 3 s pause (positional discard in node-redis holds under load).
 - **No reconnect, no new list version:** misses 2 per run (one key, TTL expiry). `pingInterval` (30 s) only emits `error` on a failed `PING` (`@redis/client` `index.js:739-750`), it does not reconnect.
-- **Recovery under load after a long stall NOT measured:** the 30 s pause started ~60 s late (terminal B started late) and outlasted k6, so the backlog (38.6k queued `GET`s, their discarded replies) drained without load. The 3 s run recovered at once (hits resumed, max 150 ms).
+- **Recovery under load after a long stall NOT measured in this run** (measured in the mid-run re-run below): the 30 s pause started ~60 s late (terminal B started late) and outlasted k6, so the backlog (38.6k queued `GET`s, their discarded replies) drained without load. The 3 s run recovered at once (hits resumed, max 150 ms).
 - **`perf-window` limitation found:** 15 s scrapes + `increase()` extrapolation at the window edges under-counted an event at the end of the window by 44% (21 551 vs 38 618 from raw counter samples, `query_range` step 15s). For edge events use raw counter deltas.
 - `commandstats` snapshot of the 30 s run (345 386 `GET`) was taken after k6 ended: ≈ 96 s × 3200 + 38.6k executed after the pause — consistent.
 - `CacheErrors` (`for: 5m`) cannot see a ≤ 30 s stall — by design of the rule; no other alert covers a short Redis stall.
 
 **Redis-side latency (moved from P2.2b), `redis-cli --latency-history -i 5`, before the 30 s pause:** avg 0.18–0.29 ms, **max 4–29 ms in every 5 s window**; server `GET` execution 1.32–1.42 µs (`commandstats`); one slowlog entry, a `GET` of 16.76 ms. A separate client sees multi-ms spikes → the Redis-up tail (p99 6.5 ms) is at least partly Redis process/host scheduling, not the node-redis client (hypothesis: no p99 from `--latency-history`, only max/avg). Spikes ≤ 29 ms stay below the 100 ms timeout: 0 false timeouts in 193 598 requests at 1600 req/s (`…18-10-49-696Z-read-cached-redis-up-r1600`).
 
-Remaining for P2.2c: re-run the 30 s pause mid-run, so recovery under load (backlog drain + head-of-line) is measured.
+**30 s pause mid-run (`…19-45-24-721Z`, owner):** `CONFIG RESETSTAT` before k6, pause fired 45 s into the run; raw `cache_requests_total` samples (15 s scrapes) + `INFO commandstats` after the run (`GET` 335 953, `SET` 184).
+
+- **Every stalled request paid exactly one timeout.** A normal list request sends 2 `GET`s (version, page); a stalled one times out on the version `GET` and never sends the page `GET`. 2 × 192 001 − 335 953 = **48 049** stalled requests (≈ 30.0 s × 1600) — matches the raw `error` delta (47 906 in the pause + 146 at run start = 48 052). The timed-out `GET`s were still executed by Redis after the pause (they are in `commandstats`).
+- **No second wave of timeouts after the pause:** `error` stops growing in the scrape after the pause and the pause total (47 906) is ≤ 30 s × 1600; hits resume in the same scrape interval (16 425 hits ≈ 10.3 s → from ≈ 19:44:40). k6 max 161.7 ms (prediction < 250 ms held); concurrency peaked at 166 VUs ≈ 1600 × 0.101 s (Little's law), never near the 300 pre-allocated.
+- **No reconnect:** `SET` 184 = misses 183 + 1 (page fills only); a `ready` would add a version `SET` (P4.5) → no new list version. API logs not checked.
+- **Prediction "misses ≤ 2" was wrong: 183 misses on the one key, all in the scrape interval right after the pause.** The page key (TTL 60–75 s, last filled ≈ 19:43:3x) expired during the pause. After unpause every request arriving before the first refill `SET` landed missed: 183 / 1600 ≈ 114 ms. Hypothesis (not measured separately): that window is the drain of ~48k queued `GET`s on the one connection — Redis executes them (~1.35 µs each ≈ 65 ms) and node-redis reads and discards their replies by position before the new commands' replies arrive. All 183 misses read the **primary** (P3.6); absorbed (write pool never waited, primary `active` max 2 at 15 s resolution). The max 161.7 ms is probably one of them (not proven).
+  - Bound: one miss per request, so the burst ≤ rate × drain window, regardless of how many keys expired during the stall — far below the 48k requests the stall itself sent to the replica. Not a reason to build stampede protection (P4.2 decision stands), but it is the "miss burst on the primary" P3 listed as unmeasured: 183 reads in ~0.1 s at 1600 req/s.
+- **146 cache errors in the first ~10 s of the run, before the pause** (≈ 90 ms of traffic timing out at once): unexplained. Hypothesis: one Redis-side or host stall > 100 ms at run start (cf. latency-history max 29 ms, slowlog 15.2 ms in this run). The 3 s run's 5 660 may include a similar burst.
+- Event loop lag max 35.4 ms with the same error-log rate as the late-pause run (64.1 ms) → the "error-log flood" hypothesis for the 64 ms is weakened; cause still unknown.
+- `perf-window` server p99 244.8 ms is a bucket artefact (interpolated between the 0.1 and 0.25 s buckets while ~25% of requests sit at ~101 ms); k6 p99 102.6 ms is the number to use.
+
+P2.2c verdict (100 ms reply timeout under load, P4 open item 3): a stalled Redis at 1600 req/s costs each request one ~101 ms timeout and a replica read, with 0 errors, 0 wrong bodies, no reconnect, no concurrency growth, and recovery is immediate (no second timeout wave; one burst of ~180 refills on the primary if a key expired during the stall). Not covered: Redis p99 itself (only max/avg), a stall of writes (head-of-line, P4.3), the limiter under load, alerting on stalls < 5 min.
+
+### P2.2d repeatability (closed 2026-12-11)
+
+Plan (2026-12-11): 3 runs at 1600 req/s per condition, same parameters as the reference run; criterion p95 within ±10% of the median of the three (per `current-phase.md`). No knee was found, so "near the knee" = the highest rate (1600).
+
+| Condition | Script | VUs (pre/max) | Reference runs | New runs |
+| --- | --- | --- | --- | --- |
+| a: cold on the primary, Redis up | `read-cold.ts`, `COLD_CURSOR_PAGES=4000` | 600/600 | `…13-24-03-645Z-read-cold-r1600-v600` | 2 |
+| b-cold: distributed pages on the replica, Redis stopped | `read-cold.ts`, `COLD_CURSOR_PAGES=4000` | 300/600 | `…18-31-59-017Z`, `…18-45-59-345Z` | 1 |
+| b-cached: one page on the replica, Redis stopped | `read-cached.ts` | 300/600 | `…13-41-25-241Z-read-cached-redis-down-r1600` | 2 |
+
+Caveats known before the runs: p95 of b is sub-millisecond (0.41–0.53 ms), so ±10% is ±0.05 ms; Redis-up tail already moved within hours with no code change (cached p95 7.53 → 1.64 ms, P2.2b) — a failed criterion for a would itself be the finding (host state, not the API).
+
+Results (owner, 2026-12-11 19:55–20:10 UTC; server side from `perf-window`, all runs: 0 failed, 0 5xx, pools never waited; Redis was stopped for b with `brew services stop`, cache `error` = all requests, Redis commands/s none):
+
+| Condition | Run | p50 | p95 | p99 | max ms | Dropped | API CPU | EL lag max | Validity |
+|---|---|---|---|---|---|---|---|---|---|
+| a | `…13-24-03-645Z-read-cold-r1600-v600` (ref) | 0.62 | 4.28 | 10.14 | 66.8 | 0 | — | 28.1 | valid |
+| a | `…19-57-46-910Z-read-cold-p22d-a2-r1600` | 0.72 | 4.77 | 15.09 | 162.2 | 0 | 0.36 | 51.5 | valid (hit 0, miss = all on the primary) |
+| a | `…20-01-23-625Z-read-cold-p22d-a3-r1600` | 0.72 | 4.75 | 13.51 | 114.2 | 0 | 0.36 | 38.3 | valid |
+| b-cold | `…18-31-59-017Z-read-cold-redis-down-r1600` (ref) | 0.34 | 0.49 | 5.79 | 165.1 | 0 | 0.32 | 70.3 | valid |
+| b-cold | `…18-45-59-345Z-read-cold-redis-down-r1600` (ref) | 0.34 | 0.53 | 9.92 | 92.8 | 0 | 0.32 | 35.6 | valid |
+| b-cold | `…20-05-06-225Z-read-cold-p22d-bcold3-r1600` | 0.34 | 0.48 | 4.97 | 202.6 | **16** | 0.32 | **156.6** | **invalid by the run rule** (`dropped_iterations` > 0) |
+| b-cold | `…20-17-23-536Z-read-cold-p22d-bcold4-r1600` (re-run of bcold3) | 0.34 | 0.56 | 9.95 | 118.6 | 0 | 0.33 | 85.6 | valid (vus_max 300) |
+| b-cached | `…13-41-25-241Z-read-cached-redis-down-r1600` (ref) | 0.30 | 0.41 | 1.67 | — | 0 | 0.29 | 23.8 | valid |
+| b-cached | `…20-07-36-825Z-read-cached-p22d-bcached2-r1600` | 0.30 | 0.40 | 1.77 | 41.4 | 0 | 0.28 | 35.1 | valid |
+| b-cached | `…20-10-07-248Z-read-cached-p22d-bcached3-r1600` | 0.30 | 0.41 | 2.50 | 102.2 | 0 | 0.29 | 30.7 | valid |
+
+p95 vs the median of three:
+
+| Condition | p95 runs | median | spread | ±10%? |
+|---|---|---|---|---|
+| a | 4.28 / 4.77 / 4.75 | 4.75 | −9.9% … +0.4% | yes, at the edge (the 13:24 run is the outlier; the two evening runs differ by 0.4%) |
+| b-cold | 0.49 / 0.53 / 0.56 (valid runs; invalid bcold3: 0.48) | 0.53 | −7.5% … +5.7% | yes |
+| b-cached | 0.41 / 0.40 / 0.41 | 0.41 | −2.4% … 0 | yes |
+
+- **p95 is repeatable within ±10% in all three conditions.** The prediction "a fails" was wrong, by 0.1%: the afternoon reference run is 10% faster than the two evening runs, which agree with each other to 0.4% → the variance is between sessions (host state), not between runs.
+- **p99 is not repeatable:** a 10.1–15.1 ms, b-cold 5.8–10.0 ms (×1.7), b-cached 1.7–2.5 ms. Report p99 as a range, never as one number; max is noise (41–203 ms).
+- **bcold3 dropped 16 iterations** (0.008%) during one server-side stall: event loop lag max 156.6 ms (no GC > 100 ms), k6 max 202.6 ms → in-flight requests reached ~1600 × 0.2 s ≈ 320 > 300 pre-allocated VUs → k6 had to initialise VUs mid-run (vus_max 315; each new VU copies the 4000-cursor `setup()` data) and dropped iterations meanwhile. Cause of the 157 ms event-loop stall unknown (hypotheses: error-log flood — every request logs "Movies cache read failed" while Redis is down — or host scheduling; the b-cold runs have the largest EL lag max of all: 70, 36, 157, 86 ms). b-cached logs the same error per request with EL lag max 24–35 ms, so the log flood alone does not explain it; what b-cold adds on the server is distributed pages with limit 10–59 (larger JSON bodies, more replica reads off different index ranges) — hypothesis, not checked. Re-run `bcold4` (same parameters) was valid: re-run once, not repeated until clean.
+
+**P2.2d closed (2026-12-11):** p95 repeatable within ±10% for a, b-cold and b-cached at 1600 req/s; p99 varies ×1.5–1.7 between runs; between-session drift (~10% on a) is of the same order as the criterion.
+- Pattern across conditions stays: replica without Redis is ~10× faster at p95 than cold-on-primary with Redis (0.4–0.5 vs 4.8 ms). Hypothesis (not isolated): the difference is the 3 Redis round trips per cold request (version `GET`, page `GET`, `SET`), not primary vs replica — both PG reads are an index range scan on a hot buffer cache.
 
 ### P2.1 cached, re-run with server side (2026-12-11)
 
@@ -281,6 +335,56 @@ k6 vs server counts within 0.8%; RSS ~205 MiB, heap ≤ 62 MiB. p95/p99 are 5–
 - Surprise: latency **falls** as the rate rises (p50 1.33 → 0.31 ms). Hypotheses, not verified: macOS CPU power management (idle cores clock down / wake-up cost at low rates) and the Node event loop sleeping between sparse requests. Consequence: compare only runs at the same rate on this laptop.
 - `max` grows with rate (36 → 80 ms) while p99 is flat. Hypotheses: GC pauses, or the ~60 s TTL expiry of the single cache key (concurrent misses). Check: `cache_requests_total{result="miss"}` steps over the run window.
 
-## Next (not in this step)
+## P2.8 report (2026-12-11)
 
-P2.3 mixed read/write (PATCH with `If-Match` on rows created/deleted by the test — owner decision 2026-11-22), P2.4 `PG_POOL_MAX` 2/10/50, P2.5 version-bump miss storm, P2.6 spike, P2.7 soak 1 h, P2.8 report + alert thresholds. k6 → Prometheus remote write: not now (owner, 2026-11-22; needs a compose flag).
+Scope (owner decisions 2026-12-11): done P2.0, P2.1, P2.2a–d; P2.5 = P4.1 (`docs/progress/redis.md`); **skipped** P2.3 mixed read/write (invalidation under load already measured in P4.1; write throughput has no open question) and P2.4 `PG_POOL_MAX` 2/10/50 (the pool never queued in a valid run); **deferred** P2.6 spike, P2.7 soak (on this laptop they would measure host state). All numbers: one 16 GB laptop running k6, API, PostgreSQL primary + replica, Redis and the observability stack — relative, not per-pod capacity.
+
+### Baseline at 1600 req/s (`GET /v1/movies`, highest rate generated; all valid runs green: 0 failed, 0 5xx, 0 dropped)
+
+| Path | Condition | Runs | p50 ms | p95 ms (median, range) | p99 ms (range) | API CPU (cores) |
+|---|---|---|---|---|---|---|
+| cached hit | Redis up | P2.1 (Nov) + 2 runs Dec 11 | 0.28–0.33 | 0.47 (Nov) · 1.64–7.53 (Dec 11) | 1.59 (Nov) · 6.5–13.7 (Dec 11) | 0.27–0.28 |
+| cold miss → primary (+ `SET`) | Redis up (P2.2a) | 3 | 0.62–0.72 | **4.75** (4.28–4.77) | 10.1–15.1 | 0.36 |
+| list on the replica, one page | Redis stopped (P2.2b) | 3 | 0.30 | **0.41** (0.40–0.41) | 1.7–2.5 | 0.29 |
+| list on the replica, distributed pages | Redis stopped (P2.2b) | 3 | 0.34 | **0.53** (0.49–0.56) | 5.8–10.0 | 0.32–0.33 |
+| stalled Redis (`CLIENT PAUSE ALL`) | Redis paused 3–30 s (P2.2c) | 3 | 0.28–0.43 | — (depends on the stall's share) | each stalled request ~101 ms, max ≤ 162 ms | 0.29 (30 s mid-run) |
+
+**Throughput and saturation.** No knee on any path up to 1600 req/s. The saturation point was **not found**: at 1600 the API used ≤ 0.37 cores, event loop lag p99 11–13 ms, both PG pools (10 each) never waited, primary `active` ≤ 4, no GC pause > 100 ms, RSS ≤ 226 MiB. Above 1600 the load generator on the same laptop becomes the measured system (P2.2a: 3000 VUs swapped the host), so the bottleneck at this rate is the test rig, not the API.
+
+**Capacity estimate (hypothesis, extrapolated, not measured):** ≤ 0.37 cores at 1600 req/s → roughly 4000 list req/s per core for one API process if CPU stayed linear. Untested limits that would likely come first: the event loop (single thread), one Redis connection per process (head-of-line, P4.3), PG pool of 10 at higher miss rates. By the same extrapolation the kind pod's 100m CPU request (P9.5) ≈ 400 req/s before the HPA's 50% target — a guess, to be measured on separate hosts.
+
+### Findings
+
+1. **Losing Redis is not a capacity event at this scale:** the replica carries the whole list traffic at 1600 req/s, and without Redis the API is *faster* (p95 0.4–0.5 vs 4.8 ms cold / up to 7.5 ms cached). Hypothesis: the cost is the Redis round trips (2–3 per request), not PostgreSQL.
+2. **A stalled Redis costs one bounded timeout per request:** ~101 ms + replica read, 0 errors, 0 wrong bodies (528k checked), no reconnect, no second timeout wave after a 30 s stall. A key that expires during the stall gets ~180 concurrent refills from the primary in ~0.1 s (bounded by rate × drain window).
+3. **Cold misses on the primary are cheap:** 1600 req/s of distinct pages, primary `active` ≤ 4, pools never waited — PgBouncer and pool tuning have no evidence here (P2.4 skipped for that reason).
+4. **Repeatability:** p95 within ±10% across 3 runs per condition; p99 varies ×1.5–1.7; between sessions the same command drifts ~10% (cold) to ×4.6 (cached p95, 13:31 vs 18:10). Compare only runs of the same session; report p99 as a range.
+5. **Latency falls as the rate rises** (P2.1: p50 1.33 → 0.31 ms from 100 to 1600 req/s) — hypothesis: CPU power management / event loop idle wake-ups. Compare only equal rates.
+6. **Load-generator rules for this laptop:** VUs = rate × expected latency × 10–20 (600 for 1600 req/s), never thousands (k6 copies `setup()` data per VU: 3000 VUs = 3.7 GB → swap → fake host-wide stalls). A run with dropped iterations is invalid — re-run once, don't repeat until clean.
+
+### Measurement lessons
+
+- `perf-window` under-counts events at the window edges (`increase()` extrapolation, 15 s scrapes): use raw counter deltas (`query_range`) for edge events.
+- Server-side latency histogram (`metrics.ts:510`) has buckets 5/10/25/50/100/250 ms …: server p99 below 5 ms is not resolvable (shows ≈ 5.0 ms), and inside a wide bucket it is interpolated (244.8 ms reported where k6 saw 102.6 ms in P2.2c). Use k6 percentiles for sub-5 ms comparisons.
+- `commandstats` deltas (`CONFIG RESETSTAT` before a run) give exact per-request Redis command counts — they proved "one timeout per stalled request" (P2.2c).
+
+### Alert thresholds vs the baseline (review; no change made)
+
+| Rule | Threshold | Baseline | Assessment |
+|---|---|---|---|
+| `movies_list_latency` SLO (`slo.rules.yml`) | 99% ≤ 250 ms / 30 d | 100.000% ≤ 250 ms in every valid run, incl. a 30 s Redis stall | Keep. It detects "broken", not regressions: a 10× p99 regression (1.6 → 16 ms) burns nothing. A regression alert from laptop numbers would be noise (finding 4). |
+| `HighLatencyP99` | p99 > 500 ms for 10 m | p99 ≤ 15 ms (k6) | Keep; ~30× headroom. |
+| `movies_list_availability` SLO | 99.5% non-5xx | 0 5xx in all valid runs, incl. Redis down/stalled | Keep. |
+| `CacheErrors` | any error for 5 m | a ≤ 30 s stall = one step of errors; Redis down = 100% errors | Blind to stalls < 5 min by design; each costs ≤ 100 ms per request inside the SLO → acceptable for a warning. Option (not done): an error-*ratio* alert with a shorter `for`. |
+| `PgPoolWaiting` | waiting > 0 for 2 m | 0 in every valid run; 114 waiting only during host swap stalls (invalid runs) | Keep; would not fire on seconds-long host stalls. |
+
+The SLO header's "targets are initial guesses; revisit them with P2 baseline numbers" is answered: no change — the baseline gives no reason to tighten (laptop drift is of the order of the effect) or to loosen (no valid run came near 250 ms).
+
+### Open at closure
+
+1. Machine info in "Results" not filled (CPU model, `PG_POOL_MAX` confirmation).
+2. Event-loop stalls of 36–157 ms in the b-cold runs (none > 35 ms in b-cached): cause unknown.
+3. 146 Redis timeouts at the start of one P2.2c run (before the pause): unexplained.
+4. Redis-side p99 (only max/avg from `--latency-history`); Redis-up tail ×4 between sessions unexplained (host state hypothesis).
+5. Saturation point and per-pod capacity: not measurable on one laptop (needs separate load-generator host).
+6. Skipped/deferred: P2.3, P2.4, P2.6, P2.7; k6 → Prometheus remote write not done (owner, 2026-11-22).

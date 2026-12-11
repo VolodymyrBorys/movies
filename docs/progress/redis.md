@@ -86,7 +86,17 @@ All predictions of the fix held. Observations:
 - **Head-of-line still applies:** after the PATCH every command on the connection waits behind the parked write and times out — the fix bounds the wait, it does not isolate reads from writes. Isolation would need separate connections (cache reads vs writes/limiter) — not done; decide with P4.6 (failover pauses writes).
 - **Timed-out commands still run on the server when the pause ends** (the PATCH's version `SET`, the limiter's `EVALSHA` spending a token): harmless by design here.
 - **New visibility:** a stall now shows up as `cache_requests_total{result="error"}` and `rate_limit_decisions_total` 503s → the existing `CacheErrors` / `RateLimiterUnavailable` alerts can see it (not drilled).
-- Circuit breaker not added: each request pays ≤ 100 ms and the API stayed healthy; the server-side backlog of timed-out commands during a long stall was not measured.
+- Circuit breaker not added: each request pays ≤ 100 ms and the API stayed healthy; the server-side backlog of timed-out commands during a long stall was not measured (measured under load in P2.2c, below).
+
+### Reply timeout under load (P2.2c, 2026-12-11; numbers in `docs/perf/baseline.md` → P2.2c)
+
+`read-cached.ts` at 1600 req/s + `CLIENT PAUSE ALL` 3 s / ~24 s / 30 s:
+
+- **The timeout holds under load:** every stalled request paid exactly one ~101 ms timeout (version `GET`) + a replica read, 200, correct body (528k bodies checked over the three runs); concurrency stayed at rate × 0.101 s; 0 false timeouts with Redis up (Redis-side spikes max 4–29 ms per 5 s window).
+- **Positional discard works:** timed-out commands stay in the node-redis queue and their late replies are dropped by position (`#rejectInFlight`, `@redis/client` 6.4 `commands-queue.js`); Redis still executes them after the pause (~48k `GET`s for a 30 s stall). No reply mix-up, no second wave of timeouts after the pause.
+- **No reconnect:** a failed `PING` (`pingInterval` 30 s) only emits `error` (`index.js:739-750`) → no new list version after a stall.
+- **Refill burst:** a key that expires during the stall misses for every request until its refill `SET` lands behind the drain — 183 primary reads in ~114 ms on one key at 1600 req/s. Bounded by rate × drain window (one miss per request), not by the number of keys.
+- **No alert for short stalls:** `CacheErrors` has `for: 5m`; a ≤ 30 s stall is visible only as a `cache_requests_total{result="error"}` step.
 
 ## P4.4 — memory pressure vs cache and limiter (owner runs 2026-12-11, `scripts/p4-redis-eviction-drill.sh`, outputs `docs/perf/runs/p4-4-volatile-lru.txt`, `p4-4-noeviction.txt`)
 

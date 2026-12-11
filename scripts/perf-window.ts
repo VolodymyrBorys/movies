@@ -242,7 +242,7 @@ async function report(run: RunSummary, dryRun: boolean): Promise<void> {
 
   console.log("\nDetails (server side, whole window):");
   console.log(`- requests GET ${ROUTE}: k6 ${run.k6.requests}, server ${fmt(serverRequests, 0)} (diff ${agreement}; extrapolation at the window edges ≈ ±${fmt((SCRAPE_INTERVAL_S / windowSeconds) * 100, 0)}%)`);
-  console.log(`- server 5xx ${fmt(single(get("server5xx")), 0)}; p99 ${serverP99 === null ? "—" : `${fmt(serverP99 * 1000, 1)} ms`} (interpolated in buckets 0.1/0.25/0.5 s); share ≤ 250 ms ${fmt((single(get("serverLe250")) ?? NaN) * 100, 3)}%`);
+  console.log(`- server 5xx ${fmt(single(get("server5xx")), 0)}; p99 ${serverP99 === null ? "—" : `${fmt(serverP99 * 1000, 1)} ms`} (interpolated inside histogram buckets 5/10/25/50/100/250 ms; ≈ 5.0 means below 5 ms); share ≤ 250 ms ${fmt((single(get("serverLe250")) ?? NaN) * 100, 3)}%`);
   console.log(`- cache movies_list: ${Object.entries(cache).map(([k, v]) => `${k} ${fmt(v, 0)}`).join(", ") || "—"}`);
   console.log(`- pg pool max: ${Object.entries(pool).map(([name, s]) => `${name} total ${fmt(s.total, 0)} idle ${fmt(s.idle, 0)} waiting ${fmt(s.waiting, 0)}`).join("; ") || "—"}`);
   console.log(`- primary pg_stat_activity max by state: ${Object.entries(pgActivity).map(([k, v]) => `${k || "(none)"} ${fmt(v, 0)}`).join(", ") || "—"}`);

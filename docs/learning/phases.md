@@ -78,7 +78,58 @@ _Reference, not read at session start. Moved verbatim from `docs/learning-roadma
 
 ---
 
-### Phase 2 — Load testing and performance baseline (**current phase** since 2026-12-11: `docs/learning/current-phase.md`; P2.0/P2.1 done 2026-11-22/23)
+### Phase 2 — Load testing and performance baseline (**closed with open items 2026-12-11**, owner decision; moved back from `current-phase.md`)
+
+**Closure (owner, 2026-12-11): P2.0, P2.1, P2.2a–d, P2.8 done; P2.5 = P4.1; P2.3/P2.4 skipped, P2.6/P2.7 deferred.** Done: k6 open-model scenarios in TypeScript, `scripts/perf-window.ts` (server side per run); cached, cold-on-primary, Redis-down → replica and stalled-Redis paths all green at 1600 req/s with no saturation point (the laptop's load generator is the limit); p95 repeatable ±10% across 3 runs, p99 reported as ranges; 100 ms Redis reply timeout validated under load; alert thresholds reviewed against the baseline (no change). Report: `docs/perf/baseline.md` → "P2.8 report".
+
+Open at closure (pick up as separate tasks): see `docs/perf/baseline.md` → P2.8 "Open at closure" — machine info not filled; b-cold event-loop stalls 36–157 ms unexplained; 146 Redis timeouts at the start of one P2.2c run; Redis-side p99 and between-session Redis-up tail drift; saturation point / per-pod capacity not measurable on one laptop; P2.3/P2.4 skipped, P2.6/P2.7 deferred, no k6 → Prometheus remote write.
+
+#### Status at closure (current 2026-12-11; P2.2 plan approved 2026-12-11)
+
+Done earlier (2026-11-22/23): P2.0 smoke, P2.1 cached 100–1600 req/s (no knee, k6 side only). P4.1 measured the version-bump miss storm (= P2.5) with `load/k6/version-bump.ts`.
+
+Why now (from P3/P4 findings): a Redis outage or stall sends every list read to the replica (P4.3) and every miss to the primary (P3.6e); the 100 ms Redis reply timeout is unvalidated under load (P4 open item 3); b400 (P4.1) had an unexplained 380 ms stall.
+
+Plan revision (2026-12-11): since P3.6 a miss with Redis up reads the **primary**; the replica serves list reads only when Redis fails → P2.2 split into a/b/c/d (table in `docs/perf/baseline.md` → P2.2). Results and analysis live in `baseline.md`.
+
+#### Steps
+- [x] P2.2-0 `scripts/perf-window.ts` (read-only Prometheus queries over a run's window → table row + k6 vs server counts, cache, pools, PG, Redis, event loop max, GC, heap); live-checked by the owner (counts agree within 0.8%).
+- [x] P2.2a cold on the primary: 50–1600 req/s green, no knee (API ≤ 0.3 cores). Runs with 3000 VUs invalid: k6 memory (3.7 GB) → laptop swap → host-wide stalls every ~23 s (GC and RDB ruled out). VU sizing rule recorded.
+- [x] P2.2b Redis stopped → replica (closed 2026-12-11, owner): cached pattern 800/1600 green, p99 1.5–1.7 ms (faster than with Redis up); cold pattern at 1600 green twice (p95 0.49/0.53, p99 5.8/9.9 ms, API ≤ 0.34 cores, read pool never waited). Redis-side half of the latency check moved to P2.2c (Redis-up cached p99 6.5 ms in the evening vs 13.7 at 13:31 vs 1.6 in Nov; `--latency-history`/`commandstats` to be captured during the P2.2c baseline).
+- [x] P2.2c stalled Redis (`CLIENT PAUSE`) under load — P4 open item 3 (closed 2026-12-11): 3 s, ~24 s and 30 s (mid-run) stalls at 1600 req/s green — each stalled request one ~101 ms timeout + replica read, 0 wrong bodies, no reconnect, no second timeout wave after the pause, 0 false timeouts with Redis up. Finding: a key that expires during the stall gets ~180 concurrent refills from the primary right after it (≈ 114 ms drain window). Unexplained: 146 timeouts at run start.
+- [x] P2.2d repeatability (closed 2026-12-11, owner runs): 3 valid runs at 1600 per condition; p95 within ±10% for a (edge: −9.9%, between sessions), b-cold, b-cached; p99 varies ×1.5–1.7 (report ranges). One b-cold run invalid (16 dropped after a 157 ms event-loop stall), re-run once → valid. b-cold has the largest event-loop stalls (36–157 ms), cause unknown.
+- [x] P2.8 report (2026-12-11): `docs/perf/baseline.md` → "P2.8 report" — baseline at 1600 req/s per path, no saturation point found (test rig limit), capacity extrapolation (hypothesis), findings, alert thresholds reviewed (no change), open items. Owner decisions 2026-12-11: P2.3 and P2.4 skipped, P2.6/P2.7 deferred.
+
+#### Owner decisions (2026-12-11)
+- Confirmed by the owner 2026-12-11 (also skip P2.3): skip P2.4 (`PG_POOL_MAX` 2/10/50; the pool never queued in valid runs), defer P2.6 spike / P2.7 soak; P2.5 = P4.1.
+- No climbing above 1600 req/s on this laptop: beyond it k6 is measured, not the API.
+- VUs: rate × expected latency × 10–20 (600 for 1600 req/s), never thousands.
+
+- P2.2c (2026-12-11, owner): `read-cached.ts` at 1600 + `CLIENT PAUSE` 3 s / 30 s ALL; WRITE mode and the limiter out of scope (head-of-line already proven in P4.3; no writes under read-only load). `read-cached.ts` checks the body (page of 20) to catch reply mix-ups.
+
+**Closed with open items (owner, 2026-12-11)** — list "Open at closure" above.
+
+#### Phase plan (moved verbatim from `docs/learning/phases.md`, 2026-12-11)
+
+##### Phase 2 — Load testing and performance baseline
+
+**Why k6.** Scripted, versionable scenarios with thresholds (pass/fail in CI), ramping arrival-rate executors (open model — avoids coordinated omission of the current closed-loop script), and native Prometheus output. The existing `scripts/load-test.ts` stays as a minimal reference.
+
+**Prerequisites.** P0 (working read path), P1 (to correlate client and server signals).
+
+**Scope.** Scenarios: read-heavy (cached), cache-cold, mixed read/write (PATCH triggers invalidation), soak (1 h), spike. Seed script for realistic data volume — ✅ done early (2026-11-19): `scripts/seed-movies.sql`, 1M rows loaded into the app DB (`docs/progress/postgres.md`).
+
+**Exercises.**
+
+- Find the knee: increase arrival rate until p99 or errors break the SLO; identify which resource saturated first (event loop lag, PG pool, PG CPU, Redis).
+- Compare `PG_POOL_MAX` 2 / 10 / 50 under the same load; explain the curve.
+- Measure the effect of a list-version bump under load (all list keys become cold at once).
+
+**Status (2026-11-22).** Owner decisions: open model only; no k6 → Prometheus remote write for now (summary JSON in `docs/perf/runs/` + PromQL on the server side); writes (P2.3+) only on rows the test creates and deletes, 1M seed untouched; first step P2.0–P2.2. Written in TypeScript (owner decision): `load/k6/{smoke,read-cached,read-cold}.ts`, `load/k6/lib/common.ts` (SLO thresholds on `phase:load` requests only, `dropped_iterations` = invalid run), own `load/k6/tsconfig.json` (`npm run k6:typecheck` = `tsc -p load/k6`, `@types/k6@2.3.1`), npm scripts `k6:smoke`/`k6:cached`/`k6:cold` (params after `--`), runbook + PromQL + empty result tables in `docs/perf/baseline.md`. k6 v2.4.0 installed; `k6 inspect` parses all scenarios. P2.0 smoke passed (owner, 2026-11-22, `docs/perf/runs/2026-11-22T18-07-55-311Z-smoke.json`). P2.1 cached 100–1600 req/s: all thresholds green, no knee, k6 side only (owner, 2026-11-23; table in `docs/perf/baseline.md`). Cached 3200+, P2.2 cold and P2.3–P2.8 deferred by the owner (2026-11-23) in favour of P5.
+
+**Expected outcomes.** A baseline report (`docs/perf/baseline.md`): throughput, p50/p95/p99, saturation point, bottleneck with evidence. Capacity estimate per pod.
+
+**Verification.** k6 thresholds; numbers repeatable within an agreed variance across 3 runs; server-side dashboards agree with client-side results.
 
 ---
 
@@ -191,7 +242,7 @@ Open at closure (pick up as separate tasks):
 
 1. **P4.6 not started:** replica + Sentinel failover under load, `createSentinel`; would also show whether the P4.5 bump covers promotion of a lagging replica (expected, not proven).
 2. **Head-of-line on one connection** (P4.3): a write-only stall (`CLIENT PAUSE WRITE`, what a failover does) blocks cache reads too; bounded by the 100 ms timeout, not isolated (separate connections for reads vs writes/limiter not built).
-3. **100 ms timeout is a guess:** not validated under load (false PG fallbacks / false limiter 503s if Redis p99 approaches it); server-side backlog of timed-out commands during a long stall not measured; circuit breaker not built.
+3. **100 ms timeout:** validated under load in P2.2c (2026-12-11, `docs/progress/redis.md` → Reply timeout under load): at 1600 req/s 0 false timeouts with Redis up, stalls up to 30 s cost one ~101 ms timeout per request, backlog drained with no second wave; a key expiring during the stall → ~180 refills on the primary. Still open: Redis p99 (only max/avg measured), limiter under load, no alert for stalls < 5 min, 146 timeouts at the start of one run unexplained; circuit breaker not built (not needed at this scale).
 4. **Not exercised:** `allkeys-lru` (version key eviction); pass-through of uncached pages to the primary under `noeviction` at maxmemory (cache `SET` failures are only logged — no metric); `RedisRejectingWritesOOM` not seen firing live.
 5. **Limiter state after a crash:** tokens spent after the last RDB save are refunded (≤ one bucket per client per crash) — accepted; AOF would be the stricter fix.
 6. **Production note (P11.7 ElastiCache):** its default `volatile-lru` would silently reset the limiter — `noeviction` on the cluster or a separate limiter instance.
