@@ -2,11 +2,42 @@
 
 _Read at session start. Active phase only; when it is finished, move this section back into `docs/learning/phases.md` (in phase order) and put the next phase here. Previous phase P3 (PostgreSQL internals; closed with open items 2026-12-11): `docs/learning/phases.md` → Phase 3 (list "Open at closure"), `docs/progress/postgres.md`._
 
-## Status (current since 2026-12-11; plan not yet proposed)
+## Status (current since 2026-12-11; plan approved 2026-12-11)
 
 Carried into P4 from P3: the list cache is filled from the primary (P3.6e, option B), so the miss burst after each `movies:list:version` bump now lands on the primary — not measured (stampede exercise below). Redis also backs the fail-closed rate limiter of the billable endpoints (P7.5).
 
-**Next task:** start P4 per the working agreement: re-check the plan below against the code (`src/infrastructure/redis*`, list cache in `movies.service.ts`, `rate-limiter.ts`, P2 baseline), list required approvals (Redis config, replica/Sentinel infra, dependencies), propose steps + proofs, wait for approval.
+Code as of the start (2026-12-11):
+- List read = 2 sequential Redis round trips (`GET movies:list:version`, `GET` page); miss → PostgreSQL primary → `SET` with TTL 60–75 s. Every movie write bumps the version **twice** (immediate + outbox worker ~1 s later) → up to two miss bursts per write; orphaned pages live until their TTL.
+- Command timeout 1000 ms, `disableOfflineQueue`: Redis down → instant error → PG fallback; Redis **slow** → up to 2 × 1 s before the fallback (not measured).
+- Rate-limit buckets (`rl:{route}:…`) have `PEXPIRE`, the version key has no TTL. A missing bucket = a full bucket → **evicting a bucket silently opens the fail-closed limiter** (hypothesis, P4.4).
+- Debt: `REDIS.get/set` use `any` without justification.
+
+- **P4.0 done (owner, 2026-12-11):** Redis 8.10.3 standalone, `maxmemory 0` / `noeviction`, RDB default rules, AOF off, no replicas, `enable-debug-command no` (→ `CLIENT PAUSE` for P4.3); 4 node-redis clients (2 unidentified). Hypotheses for P4.4 (bucket eviction = limiter bypass under `volatile-*`; `noeviction` keeps fail-closed) and P4.5 (crash + RDB restore brings back an old version key → stale list after a successful write, ≤ TTL). Details `docs/progress/redis.md` → P4.0.
+
+- **P4.1 done (owner runs, 2026-12-11):** `load/k6/version-bump.ts`, 400 req/s over 5 hot keys, PATCH every 10 s: 193 misses for 36 versions × 5 keys = 180 → ≈ 0.07 duplicate PG queries per key per version (predicted 0.25; miss window ≈ 0.9 ms); latency in the 2 s after a bump not worse (p99 7.1 vs 10.2 ms steady); every write = 2 versions (outbox backstop) = 2× misses; b400 had 109 dropped iterations from an unexplained 380 ms stall (steady window). Details `docs/progress/redis.md` → P4.1.
+
+- **P4.2 skipped (owner, 2026-12-11, option A):** no measured need — 0.07 duplicate queries per key per version. Revisit when PG p99 under load grows (duplicates ≈ per-key rate × miss window). `any` in `REDIS.get/set` stays as debt.
+
+**Next task:** P4.3 Redis slow / down (design + prediction first).
+
+## Owner decisions (2026-12-11)
+
+- Plan and order below approved. P4.6 (replica + Sentinel) decided after P4.3–P4.5 (new infra, separate approval).
+- P4.2 only if P4.1 shows the need or as a deliberate exercise; variant chosen by the owner from P4.1 numbers (recommendation: in-process single-flight; SWR would undo P3.6 freshness). Remove `any` in `REDIS.get/set` together with P4.2.
+
+## Steps
+
+| Step | Scope | Proof |
+| --- | --- | --- |
+| P4.0 Recon | read-only `scripts/p4-redis-recon.sh`: version, `maxmemory` + policy, persistence, replication, key census by prefix, memory per key, evicted/expired, clients | script output (owner) |
+| P4.1 Version-bump miss storm (= P2.5) | k6: constant reads over a few hot pages + periodic PATCH; misses per bump, p99/max around the bump, PG load. Prediction: few duplicate misses per key at 400 req/s and 2–5 ms PG — compute at which PG latency it matters | k6 summary, `cache_requests_total{result="miss"}` per window |
+| P4.2 Stampede protection (conditional) | single-flight vs distributed lock vs SWR | integration test (N parallel misses → 1 PG query), P4.1 re-run |
+| P4.3 Redis slow / down | `CLIENT PAUSE` (slow) → prediction: list +1–2 s, limited POSTs 503; down → all list reads on the replica (= cold load, P2.2 unmeasured); shorter cache timeout vs circuit breaker | drill (owner), latency before/after |
+| P4.4 Memory + eviction | orphaned keys per version × TTL; policies vs one Redis for cache + version key + limiter; temporary `CONFIG SET maxmemory` drill (reverted) | evictions, which keys went, limiter bypass yes/no |
+| P4.5 Persistence | what a restart loses: cache (fine), version key (full miss storm), limiter buckets (limit reset) | restart drill + decision |
+| P4.6 Replica + Sentinel | only Redis SPOF for the fail-closed limiter justifies it | separate approval |
+
+Every redis-cli / k6 run is done by the owner (sandbox cannot reach local ports).
 
 ## Phase plan (moved verbatim from `docs/learning/phases.md`, 2026-12-11)
 

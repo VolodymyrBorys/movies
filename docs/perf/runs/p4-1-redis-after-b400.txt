@@ -1,0 +1,111 @@
+p4-redis-recon 2026-12-11T09:12:21Z url=redis://127.0.0.1:6379 (credentials not shown)
+
+=== server
+  redis_version:8.10.3
+  redis_mode:standalone
+  os:Darwin 27.2.0 arm64
+  arch_bits:64
+  uptime_in_seconds:5337
+  executable:/opt/homebrew/opt/redis/bin/redis-server
+  config_file:/opt/homebrew/etc/redis.conf
+  io_threads_active:0
+
+=== config (CONFIG GET; may be denied by ACL)
+  maxmemory                    0
+  maxmemory-policy             noeviction
+  maxmemory-samples            5
+  save                         3600 1 300 100 60 10000
+  appendonly                   no
+  appendfsync                  everysec
+  dir                          /opt/homebrew/var/db/redis
+  dbfilename                   dump.rdb
+  timeout                      0
+  tcp-keepalive                300
+  maxclients                   10000
+  hz                           10
+  lazyfree-lazy-eviction       no
+  lazyfree-lazy-expire         no
+  enable-debug-command         no
+  protected-mode               yes
+  bind                         127.0.0.1 ::1
+  port                         6379
+  databases                    16
+  latency-monitor-threshold    0
+
+=== memory
+  used_memory_human:1.37M
+  used_memory_rss_human:4.58M
+  used_memory_peak_human:1.48M
+  used_memory_dataset_perc:85.67%
+  total_system_memory_human:16.00G
+  maxmemory_human:0B
+  maxmemory_policy:noeviction
+  mem_fragmentation_ratio:3.38
+
+=== persistence
+  loading:0
+  rdb_changes_since_last_save:154
+  rdb_bgsave_in_progress:0
+  rdb_last_bgsave_status:ok
+  rdb_last_bgsave_time_sec:1
+  aof_enabled:0
+  aof_last_write_status:ok
+  last RDB save: 145 s ago
+
+=== replication
+  role:master
+  connected_slaves:0
+  master_failover_state:no-failover
+
+=== stats (cumulative since start)
+  total_connections_received:360
+  total_commands_processed:293649
+  instantaneous_ops_per_sec:12
+  rejected_connections:0
+  expired_keys:165
+  evicted_keys:0
+  keyspace_hits:287804
+  keyspace_misses:231
+  server-wide hit ratio: 99.92% (every key read: version key, pages, limiter HMGET)
+
+=== clients (CLIENT LIST grouped; addresses not shown)
+  connected_clients:5
+  blocked_clients:0
+     1  lib=- name=- db=0
+     4  lib=node-redis name=- db=0
+
+=== keyspace
+  db0:keys=47,expires=46,avg_ttl=25343,subexpiry=0
+
+=== key census (SCAN of this db: 47 keys)
+       46  movies:v1:list:*
+        1  movies:list:*
+
+=== movies:list:version
+  value: e5af4a54-2937-4196-8ca1-99bce4e83f3c  ttl: -1 (-1 = no TTL, -2 = missing)
+
+=== list pages by version (current vs orphaned)
+        5  vef429751-3518-4c31-96dc-f80baa5d147f  orphaned
+        5  vc1739497-9657-42bb-9be6-fc3883371743  orphaned
+        5  vafffc9e6-0cc6-47ee-ad88-33ac594451ad  orphaned
+        5  v8113c0d9-7a77-4195-ae76-eeb07b05aed8  orphaned
+        5  v3b04102b-24b9-4c1a-8627-3df7d2e1c3e2  orphaned
+        5  v64b40a74-136b-4c48-bd94-eb59af51986a  orphaned
+        5  v810d3cd5-2297-472e-82be-7c9fe40b2ecb  orphaned
+        5  vffc618a1-18bc-4b2d-b524-23204dd7bf03  orphaned
+        4  v9341e364-d05a-4ac2-a22a-4998111a8276  orphaned
+        2  vb36d408e-f36f-4ae7-a8f8-b6d8a2de32a1  orphaned
+
+=== sampled keys (≤ 20 per class)
+  list pages           n=20  mem avg   2097 B, max   2161 B; ttl 4..40 s; without ttl 0
+  rate-limit buckets: none
+  other                n=1   mem avg     80 B, max     80 B; ttl - s; without ttl 1
+
+=== slowlog (last 5: id, age, duration, command name — arguments omitted)
+  #0  67s ago  12267 us  GET
+  slowlog-log-slower-than: 10000 us
+
+=== latency monitor (LATENCY LATEST)
+  (no events or monitor off)
+
+done
