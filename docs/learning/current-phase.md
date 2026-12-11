@@ -24,7 +24,11 @@ Code as of the start (2026-12-11):
 
 - **P4.3 done (owner, 2026-12-11):** `redis.test.ts` passed; drill re-run: list during a stall 3 061 → 103 ms (replica, cache `error` counted), PATCH 2 807 → 117 ms, rag/answer 200 after 3.8 s → **503 in 111 ms**. Finding: one node-redis connection for reads, writes and the limiter → a write-only stall (`CLIENT PAUSE WRITE`, what a failover does) blocks reads head-of-line; the fix bounds it, separate connections would isolate it (decide with P4.6). Details `redis.md` → P4.3.
 
-**Next task:** P4.4 memory + eviction (design + prediction first).
+- **P4.4 drill (owner, 2026-12-11):** `volatile-lru` at maxmemory evicted both `rag_answer` buckets (and the page) in ~90 ms → next POST `RateLimit-Remaining 9` (was 2): **limiter silently reset (fail-open)**; `noeviction` → filler OOM, buckets kept, POST **503 `RATE_LIMIT_UNAVAILABLE`** (fail-closed). Version key survives `volatile-*`. Drill refuses to start unless `maxmemory 0` (a killed run could leave a limit behind). Options A (one instance, `noeviction` + OOM alert) / B (separate limiter instance) / C (rejected) in `redis.md` → P4.4.
+
+- **P4.4 done (owner chose A, 2026-12-11):** `noeviction` stays; alert `RedisRejectingWritesOOM` on `redis_errors_total{err="OOM"}` with a new-series clause (promtool + negative check). ElastiCache note: default `volatile-lru` would reset the limiter.
+
+**Next task:** P4.5 persistence — restart drill (design + prediction first).
 
 ## Owner decisions (2026-12-11)
 

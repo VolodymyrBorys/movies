@@ -1,0 +1,65 @@
+# Unit tests for observability/prometheus/rules/redis.rules.yml (P4.4):
+#   cd observability/prometheus && promtool test rules tests/redis.rules.test.yml
+#
+# Series notation: 'a+bxN' = start at a, add b each interval, N more samples; '_' = no sample.
+
+rule_files:
+  - ../rules/redis.rules.yml
+
+evaluation_interval: 1m
+
+tests:
+  - name: Fires while OOM replies keep growing
+    interval: 1m
+    input_series:
+      - series: 'redis_errors_total{job="redis", err="OOM"}'
+        values: "2x6 2+3x6"
+    alert_rule_test:
+      - eval_time: 5m
+        alertname: RedisRejectingWritesOOM
+        exp_alerts: [] # flat since before the window
+      - eval_time: 9m
+        alertname: RedisRejectingWritesOOM
+        exp_alerts:
+          - exp_labels:
+              severity: warning
+              job: redis
+              err: OOM
+            exp_annotations:
+              summary: Redis is at maxmemory and rejects writes (OOM) — limiter fails closed, uncached list pages hit the primary
+              runbook_url: docs/progress/observability.md#redisrejectingwritesoom
+
+  - name: Fires on the burst that creates the series (increase alone would miss it)
+    interval: 1m
+    input_series:
+      # No OOM since Redis started; at minute 3 two OOM replies create the series, then nothing.
+      - series: 'redis_errors_total{job="redis", err="OOM"}'
+        values: "_ _ _ 2x10"
+    alert_rule_test:
+      - eval_time: 4m
+        alertname: RedisRejectingWritesOOM
+        exp_alerts:
+          - exp_labels:
+              severity: warning
+              job: redis
+              err: OOM
+            exp_annotations:
+              summary: Redis is at maxmemory and rejects writes (OOM) — limiter fails closed, uncached list pages hit the primary
+              runbook_url: docs/progress/observability.md#redisrejectingwritesoom
+      - eval_time: 9m
+        alertname: RedisRejectingWritesOOM
+        exp_alerts: [] # 5m later the series is old and flat → resolved
+
+  - name: Other error kinds and an old flat OOM counter stay silent
+    interval: 1m
+    input_series:
+      - series: 'redis_errors_total{job="redis", err="OOM"}'
+        values: "2x15"
+      - series: 'redis_errors_total{job="redis", err="ERR"}'
+        values: "5+10x15"
+      - series: 'redis_errors_total{job="redis", err="NOSCRIPT"}'
+        values: "_ _ 1x12"
+    alert_rule_test:
+      - eval_time: 10m
+        alertname: RedisRejectingWritesOOM
+        exp_alerts: []

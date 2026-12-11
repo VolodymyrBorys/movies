@@ -87,3 +87,31 @@ All predictions of the fix held. Observations:
 - **Timed-out commands still run on the server when the pause ends** (the PATCH's version `SET`, the limiter's `EVALSHA` spending a token): harmless by design here.
 - **New visibility:** a stall now shows up as `cache_requests_total{result="error"}` and `rate_limit_decisions_total` 503s → the existing `CacheErrors` / `RateLimiterUnavailable` alerts can see it (not drilled).
 - Circuit breaker not added: each request pays ≤ 100 ms and the API stayed healthy; the server-side backlog of timed-out commands during a long stall was not measured.
+
+## P4.4 — memory pressure vs cache and limiter (owner runs 2026-12-11, `scripts/p4-redis-eviction-drill.sh`, outputs `docs/perf/runs/p4-4-volatile-lru.txt`, `p4-4-noeviction.txt`)
+
+Per run: 8 of 10 per-IP `rag_answer` tokens spent (Remaining 2; buckets: per-IP key `rl:{rag_answer}:ip:::ffff:127.0.0.1` 110 B, TTL 48 s; global 86 B, TTL 8 s), one list page cached, then `maxmemory = used_memory + 1 MB` and TTL'd filler keys (10 KB, db 15). Both runs restored `maxmemory 0` / `noeviction` (trap).
+
+| | `volatile-lru` | `noeviction` | prediction |
+| --- | --- | --- | --- |
+| filler | 3.5 MB written, **275 keys evicted** | stopped at 1 MB: `OOM command not allowed` | ✔ |
+| app keys after | **buckets 2 → 0, page 1 → 0**, version key kept | all kept | ✔ |
+| `POST /v1/rag/answer` | **200, `RateLimit-Remaining 9`** (was 2) | **503 `RATE_LIMIT_UNAVAILABLE`** | ✔ |
+| list GET × 2 | miss (page evicted) → refilled → hit, 200 | hit × 2 (page still cached), 200 | ✔ / pass-through of an **uncached** page not exercised |
+
+Findings:
+
+1. **Any eviction policy that may evict TTL'd keys silently resets the rate limiter.** Both the per-IP and the global bucket were evicted within ~90 ms of filling; the next request saw a full bucket (Remaining 9). The limiter's "missing key = full bucket" rule (needed so idle buckets can expire) turns eviction into fail-open — no error, no metric (`rate_limit_decisions_total` counts it as `allowed`). Same for `volatile-ttl` / `volatile-random` and `allkeys-*`.
+2. **`noeviction` keeps fail-closed:** the limiter's script writes → OOM error → 503 within one request. The price at maxmemory: billable endpoints are down (by design), and cache page `SET`s fail — only logged (`Movies cache write failed`), not in `cache_requests_total` — so every uncached page goes to the primary while cached pages keep serving until their TTL (predicted, not shown: the drill's page was cached).
+3. **The version key survives `volatile-*`** (no TTL); under `allkeys-*` it could be evicted → new version → full miss storm (not run; `MODE=allkeys-lru` available).
+4. Locally `maxmemory 0` = the OS is the limit; the risk is real where `maxmemory` is set (managed Redis — ElastiCache's default policy is `volatile-lru`, P11.7 chose ElastiCache).
+
+Options (owner decision pending):
+
+| | how | limiter | cache |
+| --- | --- | --- | --- |
+| A. keep one instance, `noeviction` + alert on OOM rejections | redis_exporter `redis_errorstat_total{err="OOM"}` (Redis ≥ 6.2), alert on rate > 0 | fail-closed ✔ | pass-through to the primary at OOM; alert makes it visible |
+| B. two instances: limiter `noeviction`, cache `allkeys-lru` | second Redis (infra, connection config) | ✔ isolated from cache memory | evicts freely — what a cache should do |
+| C. limiter keys without TTL under `volatile-lru` | — | not evictable, but buckets never expire → one key per client IP forever (unbounded) | ✘ rejected |
+
+**Decision (owner, 2026-12-11): A** — one Redis, `noeviction` stays; alert `RedisRejectingWritesOOM` (`observability/prometheus/rules/redis.rules.yml`, runbook in `observability.md`). Metric check (owner, Prometheus): redis_exporter v1.67 exposes INFO errorstats as `redis_errors_total{err}` (not `redis_errorstat_total`); after the drill `err="OOM"` = 2, matching `errorstat_OOM:count=2`. The series only exists after the first OOM reply, so `increase()` alone misses the burst that creates it — the rule adds a "new series" clause (`unless … offset 5m`); promtool: 3 cases pass, and the same tests **fail** against an increase-only rule (negative check, assistant). Production note (P11.7 ElastiCache): its default `volatile-lru` would reset the limiter — set `noeviction` on the cluster or give the limiter its own instance (option B).
