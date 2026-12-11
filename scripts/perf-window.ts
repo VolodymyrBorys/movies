@@ -123,6 +123,12 @@ function buildQueries(windowSeconds: number): Record<string, string> {
     cpuAvg: `sum(increase(nodejs_process_cpu_seconds_total{${APP}}[${w}])) / ${windowSeconds}`,
     cpuPeak: `max_over_time(sum(rate(nodejs_process_cpu_seconds_total{${APP}}[1m]))${sub})`,
     eventLoopP99Max: `max(max_over_time(nodejs_nodejs_eventloop_lag_p99_seconds{${APP}}[${w}]))`,
+    // p99 hides a single long pause (< 1% of the samples in a 15 s scrape); max does not.
+    eventLoopMaxMax: `max(max_over_time(nodejs_nodejs_eventloop_lag_max_seconds{${APP}}[${w}]))`,
+    // prom-client GC buckets: 0.001 / 0.01 / 0.1 / 1 / 2 / 5 s.
+    gcSecondsByKind: `sum by (kind) (increase(nodejs_nodejs_gc_duration_seconds_sum{${APP}}[${w}]))`,
+    gcOver100msByKind: `sum by (kind) (increase(nodejs_nodejs_gc_duration_seconds_count{${APP}}[${w}])) - sum by (kind) (increase(nodejs_nodejs_gc_duration_seconds_bucket{${APP},le="0.1"}[${w}]))`,
+    heapUsedMax: `max(max_over_time(nodejs_nodejs_heap_size_used_bytes{${APP}}[${w}]))`,
     rssMax: `max(max_over_time(nodejs_process_resident_memory_bytes{${APP}}[${w}]))`,
     poolMaxByState: `max by (pool, state) (max_over_time(pg_pool_connections{${APP}}[${w}]))`,
     // postgres_exporter (job postgres) watches the primary only.
@@ -240,6 +246,15 @@ async function report(run: RunSummary, dryRun: boolean): Promise<void> {
   console.log(`- cache movies_list: ${Object.entries(cache).map(([k, v]) => `${k} ${fmt(v, 0)}`).join(", ") || "—"}`);
   console.log(`- pg pool max: ${Object.entries(pool).map(([name, s]) => `${name} total ${fmt(s.total, 0)} idle ${fmt(s.idle, 0)} waiting ${fmt(s.waiting, 0)}`).join("; ") || "—"}`);
   console.log(`- primary pg_stat_activity max by state: ${Object.entries(pgActivity).map(([k, v]) => `${k || "(none)"} ${fmt(v, 0)}`).join(", ") || "—"}`);
+  const elMax = single(get("eventLoopMaxMax"));
+  const heap = single(get("heapUsedMax"));
+  const gcSeconds = byLabel(get("gcSecondsByKind"), "kind");
+  const gcLong = byLabel(get("gcOver100msByKind"), "kind");
+  console.log(
+    `- event loop lag max ${elMax === null ? "—" : `${fmt(elMax * 1000, 1)} ms`}; heap used max ${heap === null ? "—" : `${fmt(heap / 2 ** 20, 0)} MiB`}; ` +
+      `GC seconds by kind: ${Object.entries(gcSeconds).map(([k, v]) => `${k} ${fmt(v, 2)}`).join(", ") || "—"}; ` +
+      `GCs > 100 ms by kind: ${Object.entries(gcLong).map(([k, v]) => `${k} ${fmt(v, 0)}`).join(", ") || "—"}`,
+  );
   console.log(`- redis commands/s ${fmt(single(get("redisCommandsPerSec")), 0)}; API RSS max ${rss === null ? "—" : `${fmt(rss / 2 ** 20, 0)} MiB`}; k6 max ${fmt(run.k6.max)} ms`);
 }
 

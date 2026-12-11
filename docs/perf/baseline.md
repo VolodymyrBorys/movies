@@ -64,6 +64,17 @@ done
 - `sleep 90` > list TTL (60 s + jitter): the previous run's keys expire, so repeating the same rate is cold again without `FLUSHDB`.
 - Valid only if cache hits stay ~0 during the window (query below).
 
+P2.2b (Redis is a Homebrew launchd service with `KeepAlive`: `SHUTDOWN`/`kill` is undone in ~10 s — unload it):
+```
+brew services stop redis && sleep 3 && ! redis-cli PING && \
+for r in 800 1600; do
+  redis-cli PING >/dev/null 2>&1 && { echo "Redis is UP — run invalid"; break; }
+  k6 run -e RATE=$r -e DURATION=2m -e PRE_VUS=300 -e MAX_VUS=600 -e RUN_LABEL=redis-down-r$r load/k6/read-cached.ts; sleep 30
+done
+brew services start redis
+```
+Valid only if `perf-window` shows cache `error` ≈ requests, hit 0, Redis commands/s ≈ 0, and the read pool in use. Expected side effects: `RedisDown`/cache alerts fire; `POST /v1/rag/answer` and the review POST answer 503 (fail-closed limiter) — not exercised here.
+
 ### P7.5 rate limit (proof, not a baseline)
 
 `POST /v1/rag/answer` above the limit from one client; the scenario computes the expected number of allowed requests from the token-bucket formula and fails if the count is off (details and preconditions in the header of `load/k6/rate-limit.ts`: RAG configured, Gemini stub, no answer POST for ≥ 60 s before a run, k6 `-e` limits = the API's env).
@@ -153,7 +164,7 @@ Notes: k6 p99 vs `histogram_quantile` differ by up to a bucket width (buckets 0.
 
 ## Results
 
-_Machine:_ … · _k6:_ v2.4.0 · _Node:_ v26.13.1 (assistant's shell; confirm) · _PG_POOL_MAX:_ … · _Dataset:_ 1M movies (`nebula`)
+_Machine:_ 16 GB RAM, CPU … (owner to fill) · _k6:_ v2.4.0 · _Node:_ v26.13.1 (assistant's shell; confirm) · _PG_POOL_MAX:_ … · _Dataset:_ 1M movies (`nebula`)
 
 ### P2.1 cached
 
@@ -175,6 +186,8 @@ Owner, 2026-11-23 (runs `runs/2026-11-23T*-read-cached*.json`; r100 has no `RUN_
 | 100 | 98.12 | 2.22 | 5.26 | 10.45 | 0 | 0 | 0.00 | 0.13 | 11.9 ms | write 0 / read 0 |
 | 200 | 195.95 | 1.97 | 5.16 | 11.11 | 0 | 0 | 0.00 | 0.23 | 14.0 ms | write 0 / read 0 |
 | 400 | 392.73 | 1.42 | 4.32 | 10.90 | 0 | 0 | 0.00 | 0.32 | 12.8 ms | write 0 / read 0 |
+| 800 | 781.95 | 0.89 | 8.43 | 14.71 | 0 | 0 | 0.00 | 0.28 | 11.1 ms (max 30.9) | write 0 / read 0 |
+| 1600 (600 VUs) | 1552.48 | 0.62 | 4.28 | 10.14 | 0 | 0 | — | — | — | — |
 
 Owner, 2026-12-11 (runs `runs/2026-12-11T10-*-read-cold-r*.json`; server columns from `scripts/perf-window.ts`, API CPU = average cores over the window, peak ≈ average). All runs valid (hit 0, dropped 0) and green.
 - **No knee up to 400 req/s** on the cold path: API CPU ≤ 0.32 cores, pool waiting 0, primary `pg_stat_activity` active ≤ 2, server p99 ≤ 16.4 ms. The write pool reached `PG_POOL_MAX` 10 at r200/r400 (max of `total`; `idle` max also 10 — max-over-window of each state, not simultaneous) without waiting.
@@ -182,7 +195,36 @@ Owner, 2026-12-11 (runs `runs/2026-12-11T10-*-read-cold-r*.json`; server columns
 - Redis commands/s ≈ 3 × rate (version `GET`, page `GET`, `SET`).
 - Latency again falls as the rate rises (p50 3.23 → 1.42 ms), as in P2.1.
 - "Achieved" is k6's count over the whole test incl. setup, so it reads ~2% low; the count itself is exact (rate × 120 s).
-- Next: continue the stairs (800, 1600) to find the knee, then P2.2b.
+- **r1600 (600 VUs, `runs/…13-24-03-645Z-read-cold-r1600-v600.json`): green, max 66.8 ms, at most 35 requests in flight.** Server columns not collected (`perf-window` not run for it). With r800: **no knee up to 1600 req/s on the cold path**; climbing further on this laptop would measure k6, not the API. P2.2a closed.
+
+#### Invalid r1600 runs: the load generator exhausted the laptop's memory
+
+| Run | VUs | p99 / max ms | Why invalid |
+| --- | --- | --- | --- |
+| `r1600` | 320 pre / 3200 max (461 used) | 27.7 / 2245 | 3132 dropped: one 2.2 s stall while k6 allocated VUs |
+| `r1600-prealloc` | 3000 | 304.9 / 561 | p99 > 250 ms, 74 connection-level failures (no server 5xx), 226 cache errors (100 ms Redis timeout → replica) |
+| `r1600-nosave` (RDB off) | 3000 | 291.9 / 567 | same; rules out BGSAVE (one save in the prealloc window, not aligned with the stalls) |
+| `r1600-top` | 3000 | 417.9 / 848 | same, with `top` sampled every second |
+
+Diagnosis (owner's data, assistant's analysis):
+1. Slow requests (> 200 ms) came in short bursts every ~23 s (5 per run), almost none between them. Server-side p99 matched k6 (341 ms) → the time was spent inside the server's request handling, not in k6.
+2. Not the API process: CPU ≤ 0.39 cores, event loop lag max 62–73 ms, no GC > 100 ms, total GC < 0.5 s per run. Not RDB (`nosave`). During a burst Redis replies exceeded 100 ms (226–839 cache errors) **and** the write pool queued 114 requests — two unrelated services slow at the same instant → a host-wide cause.
+3. `top` during the bursts (16 GB laptop): free RAM 66–137 MB, swap-in/out 13 433 / 21 648 pages per second (calm second: 940 / 0), `kernel_task` 255–273% CPU, idle 5–9%. Resident memory: **k6 3.6–3.8 GB**, Docker Desktop VM (observability stack) 7.5 GB, compressor ~7.9 GB.
+4. Cause: k6 gives every VU its own copy of `setup()` data (here 4000 cursors), so 3000 VUs ≈ 3.7 GB → memory pressure → swapping stalls every process. The 23 s period fits a k6 (Go) GC cycle touching swapped-out heap — hypothesis, not checked.
+5. With 600 VUs the same rate is green (p99 10.1 ms). **Rule for this laptop:** size `PRE_VUS`/`MAX_VUS` as rate × expected latency × 10–20 (1600 req/s × ~5 ms × 20 ≈ 160–600), never thousands; P2.1 used ≤ 160.
+
+Side result: under the bad runs the 100 ms Redis reply timeout fired (up to 839 times per run) and every such request was served from the replica with no 5xx — the fallback works, but the stalls came from the host, so this does not count as validating the timeout under load (P2.2c).
+
+### P2.1 cached, re-run with server side (2026-12-11)
+
+Runs labelled `redis-down-r800`/`-r1600` were meant for P2.2b, but Redis was **up** (launchd restarts a stopped Homebrew Redis in ~10 s): cache hit 99.99–100%, Redis 1581 / 3201 commands/s. Invalid for P2.2b; valid as cached reads with server-side numbers (300 pre / 600 max VUs).
+
+| Rate (req/s) | Achieved | p50 ms | p95 ms | p99 ms | Failed % | Dropped | Cache hit % | API CPU | EL lag p99 (max) | Pool waiting |
+|---|---|---|---|---|---|---|---|---|---|---|
+| 800 | 799.88 | 0.45 | 6.09 | 10.63 | 0 | 0 | 100.00 | 0.24 | 11.2 ms (22.3) | write 0 / read 0 |
+| 1600 | 1599.88 | 0.33 | 7.53 | 13.73 | 0 | 0 | 99.99 | 0.28 | 11.2 ms (21.8) | write 0 / read 0 |
+
+k6 vs server counts within 0.8%; RSS ~205 MiB, heap ≤ 62 MiB. p95/p99 are 5–8× higher than in P2.1 (2026-11-23: p99 1.78 / 1.59 ms) at the same rates — the laptop's state differs (Docker VM, compressor); hypothesis, not investigated. Cold (P2.2a) and cached paths now cost about the same at 1600 req/s on this machine.
 
 ### Findings
 
