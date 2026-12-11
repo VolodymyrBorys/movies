@@ -1,0 +1,12 @@
+mode=crash save='3600 1 300 100 60 10000' appendonly=no movie A=b8e7b4b1-7018-4e53-a59f-d2f504cf9a24
+[t=131 ms] list shows A v39; version key V1=eb8f911e-8216-4c6b-ad92-0edb515ef8ab; page P(V1) pttl=70948 ms
+[t=168 ms] SAVE → OK (lastsave 1796982983 → 1796983276)
+[t=2271 ms] PATCH → HTTP 200; primary A v40; list A v40; version key now e2dff747-a7ce-4800-9755-0fc55d167aa1
+[t=2659 ms] spent 5 rag_answer tokens; last POST: HTTP 200 remaining=5
+[t=2682 ms] kill -9 71481 (no save on exit)
+[t=3291 ms] Redis back after 593 ms (pid 74101); list codes while down: 200 
+[t=3553 ms] API reconnected to Redis 270 ms after it came back; version key right after the restart: 987bd9be-a8b8-40ed-8f02-6611f55edff3
+[t=3588 ms] version key after restart: 987bd9be-a8b8-40ed-8f02-6611f55edff3 → unknown; rag_answer buckets: 0
+[t=3629 ms] list A v40 (fresh, HTTP 200)
+[t=3636 ms] list fresh from the first read after the restart
+[t=3695 ms] POST after restart: HTTP 200 remaining=9  (crash: 9 if the spent tokens were refunded)

@@ -28,7 +28,13 @@ Code as of the start (2026-12-11):
 
 - **P4.4 done (owner chose A, 2026-12-11):** `noeviction` stays; alert `RedisRejectingWritesOOM` on `redis_errors_total{err="OOM"}` with a new-series clause (promtool + negative check). ElastiCache note: default `volatile-lru` would reset the limiter.
 
-**Next task:** P4.5 persistence — restart drill (design + prediction first).
+- **P4.5 (2026-12-11):** drill `scripts/p4-redis-restart-drill.sh` (`MODE=crash` = `kill -9`, `MODE=graceful` = `SHUTDOWN SAVE`; launchd `KeepAlive` restarts Redis) written; prediction in its header: crash restores the snapshot's version key + page → pre-write list after a successful PATCH for the rest of the page TTL, spent limiter tokens refunded; graceful → fresh.
+
+- **P4.5 drill (owner, 2026-12-11):** crash → version key + page restored from RDB → list stale **61.5 s** after a successful PATCH, limiter tokens refunded (Remaining 9); graceful → fresh, Remaining 4; Redis back in 0.6 s. **Fix (owner chose C):** new list version on every Redis `ready` (`redis.ts`, `redis-reconnect.test.ts` + negative check). Limiter refund accepted (bounded).
+
+- **P4.5 done (owner re-run, 2026-12-11):** crash → new version key already in place right after the restart, list fresh from the first read (was stale 61.5 s), Remaining 9 (refund accepted).
+
+**Next task:** owner decision: P4.6 (replica + Sentinel; new infra, separate approval) or close P4.
 
 ## Owner decisions (2026-12-11)
 

@@ -115,3 +115,25 @@ Options (owner decision pending):
 | C. limiter keys without TTL under `volatile-lru` | — | not evictable, but buckets never expire → one key per client IP forever (unbounded) | ✘ rejected |
 
 **Decision (owner, 2026-12-11): A** — one Redis, `noeviction` stays; alert `RedisRejectingWritesOOM` (`observability/prometheus/rules/redis.rules.yml`, runbook in `observability.md`). Metric check (owner, Prometheus): redis_exporter v1.67 exposes INFO errorstats as `redis_errors_total{err}` (not `redis_errorstat_total`); after the drill `err="OOM"` = 2, matching `errorstat_OOM:count=2`. The series only exists after the first OOM reply, so `increase()` alone misses the burst that creates it — the rule adds a "new series" clause (`unless … offset 5m`); promtool: 3 cases pass, and the same tests **fail** against an increase-only rule (negative check, assistant). Production note (P11.7 ElastiCache): its default `volatile-lru` would reset the limiter — set `noeviction` on the cluster or give the limiter its own instance (option B).
+
+## P4.5 — restart vs persistence (owner runs 2026-12-11, `scripts/p4-redis-restart-drill.sh`, outputs `docs/perf/runs/p4-5-crash.txt`, `p4-5-graceful.txt`)
+
+Local persistence: RDB `save 3600 1 300 100 60 10000`, AOF off. Per run: `SAVE` (snapshot S: version key V1 + page P(V1), no limiter bucket) → PATCH A → list shows the new version → 5 `rag_answer` tokens spent (Remaining 5) → stop Redis → launchd (`KeepAlive`) restarts it.
+
+| | crash (`kill -9`) | graceful (`SHUTDOWN SAVE`) | prediction |
+| --- | --- | --- | --- |
+| Redis back after | **600 ms** (launchd restarted at once, no 10 s throttle seen) | 611 ms | ~10 s ✘ (faster) |
+| list reads while down | 200 (1 read; Redis error → replica) | 200 | ✔ |
+| version key after restart | **V1 from S** (pre-write) | V3 (post-write) | ✔ |
+| list after restart | **A v37 while the primary has v38 — stale for 61.5 s**, until P(V1) expired (its PTTL at `SAVE` was 64.9 s) | fresh at once (v39) | ✔ (45–70 s) |
+| `RateLimit-Remaining` of the next POST | **9** (5 spent tokens refunded; bucket did not exist in S) | **4** (10 − 5 − 1) | ✔ |
+
+Findings:
+
+1. **A crash restores the cache to the snapshot, including the version key and pages with their absolute expiry → the list serves pre-write data after a successful write, for the rest of the page TTL, and nothing invalidates it** (the outbox row was already processed before the crash). Bounded by the TTL (≤ 75 s) but it breaks the "write → fresh list" behaviour P3.6e restored; If-Match from such a list → 412.
+2. The window is wider than "last second": anything written after the last RDB save is lost. With `save 3600 1 …` and our low write rate the last save can be up to an hour old — the drill's `SAVE` was 820 s after the previous one.
+3. **Limiter state rolls back too:** tokens spent after the snapshot are refunded (crash: Remaining 9). Bounded overspend: ≤ one bucket capacity per client (and per global bucket) per crash.
+4. The same shape will appear on a **failover to a lagging replica** (P4.6): the new primary has an older version key → stale pages.
+5. Graceful restart loses nothing (`SHUTDOWN SAVE`), and the downtime (~0.6 s) was invisible to list readers.
+
+**Decision (owner, 2026-12-11): C** — `src/infrastructure/redis.ts` starts a new list version on every `ready` (initial connect and each reconnect; fire-and-forget, never rejects; failure logged). Covers snapshot restore and a failover to a lagging replica (P4.6) without touching Redis persistence; limiter refund after a crash accepted as bounded (≤ one bucket per client per crash; AOF would be the only stricter fix). Every process with a Redis client bumps on start (API, worker, MCP server, ingest CLI): one miss per hot key each time. Test `src/infrastructure/redis-reconnect.test.ts` (mocked client: bump on connect and on reconnect with a new value; a failing `SET` is logged, `start()` succeeds, no unhandled rejection) — both cases fail with the call removed (negative check, assistant). **Live re-run (owner, 2026-12-11, `docs/perf/runs/p4-5-crash-after.txt`):** Redis back 593 ms after `kill -9`; the version key read right after `PING` was already a NEW value (neither V1 nor V3 — a client reconnected and bumped before the script looked; the restored V1 was not observed); API reconnected 270 ms after Redis was back; **list fresh from the first read** (A v40 = primary; run 1: stale 61.5 s); `RateLimit-Remaining` 9 (refund, as accepted).

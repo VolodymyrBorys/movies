@@ -66,6 +66,8 @@ class RedisService {
     });
     this.client.on("ready", () => {
       logger.info("Redis ready");
+      // Fire-and-forget: the handler must not block connect; the method never rejects.
+      void this.bumpListVersionAfterConnect();
     });
     this.client.on("reconnecting", () => {
       logger.warn("Redis reconnecting");
@@ -125,6 +127,29 @@ class RedisService {
     }
 
     return value;
+  }
+
+  /**
+   * P4.5 (docs/progress/redis.md → P4.5): after every (re)connect the cache must not trust the
+   * list version it finds. A crashed Redis restarts from its last RDB snapshot with an OLD
+   * version key and that version's pages (absolute expiry kept) → the list served pre-write
+   * data for 61 s after a successful PATCH, and no invalidation was coming (outbox already
+   * done). A failover to a lagging replica (P4.6) has the same shape. Every restart and
+   * failover drops client connections, so `ready` is the moment to start a new version.
+   * Cost: one miss per hot key per (re)connect, also on process start (P4.1: cheap).
+   * LAB: simplified — a request in the few ms between `ready` and this SET can still read
+   * a restored page; production could gate cache reads until the bump succeeded.
+   */
+  private async bumpListVersionAfterConnect(): Promise<void> {
+    try {
+      const version = await this.invalidateMoviesList();
+      logger.info({ version }, "Movies list version bumped after Redis (re)connect");
+    } catch (err) {
+      logger.error(
+        { err },
+        "Movies list version bump after Redis (re)connect failed; restored pages may be served until their TTL",
+      );
+    }
   }
 
   async invalidateMoviesList(): Promise<string> {

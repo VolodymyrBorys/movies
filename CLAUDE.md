@@ -45,7 +45,8 @@ General engineering, security and workflow rules live in `~/.claude/CLAUDE.md`; 
 ## Redis
 
 - Cache, plus the rate limiter of the billable endpoints (P7.5, `src/infrastructure/rate-limiter.ts`); PostgreSQL is the source of truth. The limiter is fail-closed (503 `RATE_LIMIT_UNAVAILABLE` when Redis fails) on `POST /v1/rag/answer` and the review POST only; cache paths and readiness still tolerate Redis being down.
-- List cache uses a version key `movies:list:version`; understand it before changing invalidation.
+- List cache uses a version key `movies:list:version`; understand it before changing invalidation. Every Redis `ready` (connect and reconnect) starts a new version (P4.5): a crashed Redis restores an old version key + its pages from RDB (stale list 61 s after a successful write in the drill); keep this when touching `redis.ts`.
+- One Redis serves the cache and the rate limiter: keep `maxmemory-policy noeviction` (P4.4) — any evicting policy silently resets limiter buckets (missing key = full bucket). Alert `RedisRejectingWritesOOM`.
 - Preserve command timeout and reconnect-with-jitter settings. Command timeout = 100 ms **with `rejectInFlight: true`** (P4.3, owner 2026-12-11): without it node-redis 6.x times out only the wait to be sent, so a stalled Redis (`CLIENT PAUSE`) held list reads, writes and the fail-closed limiter for the whole stall; `rejectInFlight` is experimental — re-check on node-redis upgrades (`src/infrastructure/redis.test.ts`). Drill: `scripts/p4-redis-pause-drill.sh` (`MODE=ALL|WRITE`).
 - Don't turn cache failures into silently successful stale responses.
 
