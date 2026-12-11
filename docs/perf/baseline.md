@@ -43,8 +43,18 @@ done
 ```
 Stop climbing when p99 > 250 ms, errors > 0.5% or `dropped_iterations > 0`; then bisect between the last good and the first bad rate. If k6 runs out of VUs: `-e MAX_VUS=<n>` (VUs needed ≈ rate × latency in seconds).
 
-### P2.2 cold reads
+### P2.2 cold reads (plan revised 2026-12-11)
 
+Since P3.6 the read target depends on Redis (`movies.service.ts`): a miss with a working Redis reads the **primary** (the page is cached); when Redis fails, every list read — not only misses — goes to the **replica** (nothing is cached). So P2.2 is three measurements:
+
+| Step | Path measured | Load | Redis |
+| --- | --- | --- | --- |
+| P2.2a | cold reads on the primary (+ `SET` of the page) | `read-cold.ts`, commands below | up |
+| P2.2b | Redis outage capacity: all list reads on the replica | `read-cached.ts`, stairs from 100 req/s | stopped for the run |
+| P2.2c | stalled Redis under load: 100 ms reply timeout + replica (P4 open item) | `read-cached.ts` at one P2.2b rate | `CLIENT PAUSE` during the run (`scripts/p4-redis-pause-drill.sh`) |
+| P2.2d | repeatability | 3 runs near the knee of a and b | as a / b |
+
+P2.2a:
 ```
 for r in 50 100 200 400; do
   k6 run -e RATE=$r -e DURATION=2m -e RUN_LABEL=r$r load/k6/read-cold.ts; sleep 90
@@ -123,6 +133,8 @@ Each rate near the knee: 3 runs (`RUN_LABEL=r400-1`, `-2`, `-3`). Agreed varianc
 
 ## Server-side queries (Prometheus, window = `measuredFrom .. finishedAt` of the run)
 
+`node scripts/perf-window.ts docs/perf/runs/<run>.json [...]` (read-only; `--dry-run` prints the queries) runs the equivalent of these over the run's window and prints a result-table row plus details: k6 vs server request count, server 5xx/p99, cache results, pool max by state, primary `pg_stat_activity`, Redis commands/s, RSS. App series are filtered to `job="movies-api",cluster=""` (host API; `PERF_APP_SELECTOR` to change). Run it after each run, while Prometheus still holds the window.
+
 | Signal | PromQL |
 |---|---|
 | Throughput | `sum(rate(http_requests_total{job="movies-api",route="/v1/movies"}[1m]))` |
@@ -155,11 +167,22 @@ _Machine:_ … · _k6:_ v2.4.0 · _Node:_ v26.13.1 (assistant's shell; confirm) 
 
 Owner, 2026-11-23 (runs `runs/2026-11-23T*-read-cached*.json`; r100 has no `RUN_LABEL`). k6 side only: server-side columns were not collected (`—`). Cache: `cache_requests_total{cache="movies_list",result="miss"}` = 92 at the end — a cumulative counter since API start (includes smoke/warm-up), so not attributable per run; vs ~372k stair requests the hit ratio was ≈ 99.98% (approximate). No knee up to 1600 req/s; max latency grew 36 → 80 ms while p99 stayed < 3 ms.
 
-### P2.2 cold
+### P2.2a cold (primary)
 
 | Rate (req/s) | Achieved | p50 ms | p95 ms | p99 ms | Failed % | Dropped | Cache hit % | API CPU | EL lag p99 | Pool waiting |
 |---|---|---|---|---|---|---|---|---|---|---|
-| | | | | | | | | | | |
+| 50 | 48.68 | 3.23 | 6.39 | 12.01 | 0 | 0 | 0.00 | 0.11 | 12.2 ms | write 0 / read 0 |
+| 100 | 98.12 | 2.22 | 5.26 | 10.45 | 0 | 0 | 0.00 | 0.13 | 11.9 ms | write 0 / read 0 |
+| 200 | 195.95 | 1.97 | 5.16 | 11.11 | 0 | 0 | 0.00 | 0.23 | 14.0 ms | write 0 / read 0 |
+| 400 | 392.73 | 1.42 | 4.32 | 10.90 | 0 | 0 | 0.00 | 0.32 | 12.8 ms | write 0 / read 0 |
+
+Owner, 2026-12-11 (runs `runs/2026-12-11T10-*-read-cold-r*.json`; server columns from `scripts/perf-window.ts`, API CPU = average cores over the window, peak ≈ average). All runs valid (hit 0, dropped 0) and green.
+- **No knee up to 400 req/s** on the cold path: API CPU ≤ 0.32 cores, pool waiting 0, primary `pg_stat_activity` active ≤ 2, server p99 ≤ 16.4 ms. The write pool reached `PG_POOL_MAX` 10 at r200/r400 (max of `total`; `idle` max also 10 — max-over-window of each state, not simultaneous) without waiting.
+- k6 vs server request counts agree within 0.8% (server counts include the window edges); every miss read the primary (read pool unused), except r50: 1 cache `error` → 1 replica read (read pool total 1). A Redis error at 50 req/s is unexplained (hypothesis: the 100 ms reply timeout fired once; not checked in the logs).
+- Redis commands/s ≈ 3 × rate (version `GET`, page `GET`, `SET`).
+- Latency again falls as the rate rises (p50 3.23 → 1.42 ms), as in P2.1.
+- "Achieved" is k6's count over the whole test incl. setup, so it reads ~2% low; the count itself is exact (rate × 120 s).
+- Next: continue the stairs (800, 1600) to find the knee, then P2.2b.
 
 ### Findings
 

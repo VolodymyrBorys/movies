@@ -1,5 +1,9 @@
 // P2.2 cold read path: every request asks for a page whose cache key was never used, so it
 // misses Redis and runs the keyset query on PostgreSQL (and then writes the page to Redis).
+// Since P3.6 a miss with a working Redis reads the PRIMARY (a page that will be cached must
+// not come from a lagging replica): this scenario measures cold reads on the primary. The
+// replica serves list reads only when Redis fails — measured with read-cached.ts and Redis
+// stopped/paused (docs/perf/baseline.md → P2.2b/c).
 //
 //   k6 run -e RATE=100 -e DURATION=2m -e RUN_LABEL=r100 load/k6/read-cold.ts
 //
