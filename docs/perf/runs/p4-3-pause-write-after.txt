@@ -1,0 +1,18 @@
+mode=WRITE pause=3000ms readers=4 movie A=b8e7b4b1-7018-4e53-a59f-d2f504cf9a24 status=published
+cache counters before: hit=436 miss=5 error=84
+[t=1024 ms] CLIENT PAUSE 3000 WRITE → OK
+
+=== probes (started ~200 ms into the pause; pause ends at t=4024 ms)
+  by-id       start t= 1251 ms  HTTP 200       3 ms  (ends -2769 ms vs pause end)
+  patch       start t= 1251 ms  HTTP 200     107 ms  (ends -2666 ms vs pause end)
+  readyz      start t= 1254 ms  HTTP 200       1 ms  (ends -2768 ms vs pause end)
+  rag-answer  start t= 1255 ms  HTTP 503     101 ms  (ends -2667 ms vs pause end)
+  readyz body: {"status":"ready","shuttingDown":false,"checks":{"postgres_write":"up","postgres_read":"up","redis":"up"}}
+
+=== list GETs by start time (before / during / after the pause)
+  before n=148  med     1.2 ms  max     2.3 ms  codes 200×148
+  during n=114  med   102.9 ms  max   123.8 ms  codes 200×114
+  after  n=288  med     1.2 ms  max     4.4 ms  codes 200×288
+
+cache counters delta: hit +470 miss +4 error +76
+raw timings: /var/folders/nt/cxmvsqk50ngf3wpdnpclzgj00000gn/T//p4-3.ukTDXy/timed

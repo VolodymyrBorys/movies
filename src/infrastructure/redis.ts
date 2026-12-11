@@ -17,7 +17,19 @@ export const REDIS_OPTIONS: RedisClientOptions = {
   // commandsQueueMaxLength: 1000,
   pingInterval: 30_000,
   commandOptions: {
-    timeout: 1000, // означає, що команда може чекати до секунди — для кешу це може бути надто довго, особливо якщо endpoint має жорсткий latency budget.
+    // P4.3 (docs/progress/redis.md → P4.3): in node-redis 6.x `timeout` alone covers only the
+    // wait to be SENT; with disableOfflineQueue and a live socket a command is sent at once,
+    // so it never fired — a stalled Redis (`CLIENT PAUSE`) held list reads, PATCH (after its
+    // commit) and the rate limiter for the whole stall. `rejectInFlight` also times out the
+    // wait for the reply (TimeoutReadError): cache paths fall back to PostgreSQL, the limiter
+    // fails closed (503), the immediate invalidation is left to the outbox.
+    // A timed-out command may still run on the server later; every command here tolerates
+    // that (SET page / SET version / limiter EVALSHA only spends a token).
+    // LAB: `rejectInFlight` is @experimental in node-redis 6.4 — re-check on upgrade
+    // (redis.test.ts covers the behaviour). 100 ms ≈ 100× a local GET p99: a guess;
+    // production would derive it from Redis latency under load.
+    timeout: 100,
+    rejectInFlight: true,
   },
   disableOfflineQueue: true, // true не дозволяє накопичувати команди, коли клієнт не підключений. Це допомагає не відкладати кеш-операції на невизначений час
   socket: {

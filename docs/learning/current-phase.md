@@ -18,7 +18,13 @@ Code as of the start (2026-12-11):
 
 - **P4.2 skipped (owner, 2026-12-11, option A):** no measured need — 0.07 duplicate queries per key per version. Revisit when PG p99 under load grows (duplicates ≈ per-key rate × miss window). `any` in `REDIS.get/set` stays as debt.
 
-**Next task:** P4.3 Redis slow / down (design + prediction first).
+- **P4.3 (2026-12-11) — finding before the drill:** node-redis 6.4.0 `commandOptions.timeout` applies only while a command waits to be **sent**; once written it has no timer unless `rejectInFlight: true` (experimental; `commands-queue.d.ts`). With `disableOfflineQueue` + a healthy socket every command is written at once → the 1 s timeout in `redis.ts` never fires against a slow Redis. Drill `scripts/p4-redis-pause-drill.sh` (`CLIENT PAUSE`, modes ALL/WRITE) written; prediction in its header.
+
+- **P4.3 drill (owner, 2026-12-11):** `CLIENT PAUSE 3000 ALL`: list reads 3 061 ms (from cache, no PG fallback), PATCH 2 807 ms after commit, rag/answer 3 770 ms → **200** (limiter waited, no 503), cache `error` +0; WRITE: misses, PATCH, rag/answer held. **Fix (owner chose A, 2026-12-11):** `rejectInFlight: true` + timeout 1000 → 100 ms in `redis.ts`; `redis.test.ts` (options + stalling fake server; the latter needs port binding → owner). Circuit breaker deferred until the re-run shows server-side pile-up harm.
+
+- **P4.3 done (owner, 2026-12-11):** `redis.test.ts` passed; drill re-run: list during a stall 3 061 → 103 ms (replica, cache `error` counted), PATCH 2 807 → 117 ms, rag/answer 200 after 3.8 s → **503 in 111 ms**. Finding: one node-redis connection for reads, writes and the limiter → a write-only stall (`CLIENT PAUSE WRITE`, what a failover does) blocks reads head-of-line; the fix bounds it, separate connections would isolate it (decide with P4.6). Details `redis.md` → P4.3.
+
+**Next task:** P4.4 memory + eviction (design + prediction first).
 
 ## Owner decisions (2026-12-11)
 

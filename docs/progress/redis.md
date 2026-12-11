@@ -41,3 +41,49 @@ Findings:
 2. **The bump window is not where latency goes:** `post` p99 7.06 ms < `steady` 10.15 ms. The worse tail of b400 vs base (p99 9.4 vs 5.7, max 380 vs 81) sits in the steady window; one 380 ms stall also caused **109 dropped iterations (0.15%) → b400 formally invalid** (VUs pile up during the stall). Cause unknown (hypotheses: GC pause in the API, macOS scheduling; Redis slowlog had one `GET` of 12 ms during the run). Not attributable to the bumps.
 3. **The real cost of a write is 2 versions, not 1:** the outbox's backstop bump doubles the misses (180 instead of 90) even when the immediate bump succeeded. Cheap at this rate; it is the price of at-least-once invalidation.
 4. **Orphaned pages:** ≈ 2.1 KB each, 10 versions × ≤ 5 pages alive at once (TTL 4–40 s left) → memory ≈ writes/s × 2 × hot keys × 2 KB × ~67 s ≈ 134 KB at 0.1 writes/s. Linear in write rate × hot keys; irrelevant here, a `maxmemory` input for P4.4.
+
+## P4.3 — slow Redis (owner runs 2026-12-11, `scripts/p4-redis-pause-drill.sh`, outputs `docs/perf/runs/p4-3-pause-all.txt`, `p4-3-pause-write.txt`)
+
+Mechanism found before the drill: node-redis 6.4.0 `commandOptions.timeout` applies only while a command waits to be **sent** (`commands-queue.d.ts`); after it is written there is no timer unless `rejectInFlight: true` (`@experimental`). With `disableOfflineQueue` and a live socket every command is written at once → the `timeout: 1000` in `redis.ts` never fires against a slow server. Redis **down** (socket closed) is handled (instant error → PG); Redis **unresponsive** is not.
+
+`CLIENT PAUSE 3000`, 4 sequential list readers, probes started ~230 ms into the pause. Probe durations are taken from the run's printf errors (decimal-comma locale; script fixed with `LC_ALL=C` afterwards); "ends vs pause end" computed by the script.
+
+| request | ALL | WRITE | prediction |
+| --- | --- | --- | --- |
+| list GET started during the pause | 4/4 × **3 061 ms**, 200, from cache | ~1 ms **until the PATCH**, then the next GET of all 4 readers × **2 785 ms** (raw timings; corrected 2026-12-11 — first read as "one miss") | ALL ✔; WRITE ✘ — reads were blocked too, see finding 5 |
+| `GET /v1/movies/:id` (control, no Redis) | 3.7 ms | 2.0 ms | ✔ |
+| `PATCH` | **2 807 ms**, 200 (ends +49 ms after the pause) | **2 786 ms**, 200 | ✔ committed at once, held by the invalidation `SET` |
+| `POST /v1/rag/answer` | **3 770 ms**, **200** (pause + ~1 s pipeline) | **2 846 ms**, 200 | ✔ limiter's `EVALSHA` waits; **no 503** — fail-closed needs an error, a stall passes |
+| `/readyz` | 805 ms, 200, `redis: down` | 1.4 ms, 200, `redis: up` (`PING` is not a write) | ✔ own timeout in `health.ts` |
+| `cache_requests_total{result="error"}` | +0 | +0 | ✔ |
+
+Findings:
+
+1. **A slow Redis is a latency outage of every Redis-touching path, invisible to error metrics:** list reads, writes (after the commit!), billable endpoints all wait for Redis; `error` +0 → `CacheErrors` does not fire, only latency alerts would. Nothing falls back to PostgreSQL.
+2. **The fail-closed limiter fails open-in-time:** under a stall the request is held and then allowed — the 503 path exists only for errors.
+3. **Writes:** the client waits ~pause after its row is committed; a client timeout shorter than the stall sees an error for a write that succeeded (retry → second write; PATCH with `If-Match` would get 412, without it a duplicate version bump).
+4. Readers were sequential, so only 4 list requests overlapped the pause; at the P2.1 rate (400 req/s) a 3 s stall holds ~1 200 requests in flight in the API (and in Envoy on kind) — not measured.
+5. **Head-of-line blocking on the single connection (WRITE mode).** Raw timings (`$TMPDIR/p4-3.*/timed` of the run): reads stayed at ~1 ms until the PATCH's invalidation `SET` (the first write) reached the paused server at t≈1.24 s; from then the next `GET` of every reader waited 2 785 ms. Redis executes one client's commands in order: a blocked write parks the whole connection, and the API multiplexes cache reads, invalidations and the limiter over **one** node-redis connection. A write-only stall is therefore a full stall for the API. Relevance: `CLIENT PAUSE WRITE` is what Redis itself does during a manual failover (`FAILOVER`, Sentinel/cluster switchover) → P4.6.
+
+### P4.3 fix — reply timeout (owner chose A, 2026-12-11)
+
+`src/infrastructure/redis.ts`: `commandOptions { timeout: 100, rejectInFlight: true }` (was `timeout: 1000` only). `src/infrastructure/redis.test.ts`: options pinned + a stalling fake RESP server → `GET` rejects with `TimeoutReadError` within 90–1000 ms and the connection stays open (passed, owner). node-redis 6.4 error classes do not set `name` (`"Error"`): match with `instanceof`.
+
+Re-run (owner, outputs `docs/perf/runs/p4-3-pause-all-after.txt`, `p4-3-pause-write-after.txt`), same drill:
+
+| request | ALL before → after | WRITE before → after |
+| --- | --- | --- |
+| list GET during the pause | 3 061 → **103 ms med / 124 max**, 82 requests (was 4), cache `error` +84 | 2 785 → **103 ms** (after the PATCH; ~1 ms before it), 114 requests, `error` +76 |
+| `PATCH` | 2 807 → **117 ms** | 2 786 → **107 ms** |
+| `POST /v1/rag/answer` | 3 770 ms 200 → **111 ms 503** `RATE_LIMIT_UNAVAILABLE` | 2 846 ms 200 → **101 ms 503** |
+| `GET /v1/movies/:id` | 3.7 → 31 ms | 2.0 → 3.0 ms |
+| `/readyz` | 805 → 111 ms, 200, `redis: down` | 1.4 → 1.1 ms, 200, `redis: up` |
+
+All predictions of the fix held. Observations:
+
+- **Every stalled-Redis cost is now bounded by one timeout** (list = version `GET` times out → cache skipped → replica read, ~3 ms). Throughput during the stall: 82–114 list requests instead of 4 (sequential readers).
+- **Fail-closed is real now:** the limiter answers 503 in ~100 ms instead of letting the request through after the stall.
+- **Head-of-line still applies:** after the PATCH every command on the connection waits behind the parked write and times out — the fix bounds the wait, it does not isolate reads from writes. Isolation would need separate connections (cache reads vs writes/limiter) — not done; decide with P4.6 (failover pauses writes).
+- **Timed-out commands still run on the server when the pause ends** (the PATCH's version `SET`, the limiter's `EVALSHA` spending a token): harmless by design here.
+- **New visibility:** a stall now shows up as `cache_requests_total{result="error"}` and `rate_limit_decisions_total` 503s → the existing `CacheErrors` / `RateLimiterUnavailable` alerts can see it (not drilled).
+- Circuit breaker not added: each request pays ≤ 100 ms and the API stayed healthy; the server-side backlog of timed-out commands during a long stall was not measured.

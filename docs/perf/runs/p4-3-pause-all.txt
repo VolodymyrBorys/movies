@@ -1,0 +1,22 @@
+mode=ALL pause=3000ms readers=4 movie A=b8e7b4b1-7018-4e53-a59f-d2f504cf9a24 status=published
+cache counters before: hit=143785 miss=232 error=0
+[t=1023 ms] CLIENT PAUSE 3000 ALL → OK
+
+=== probes (started ~200 ms into the pause; pause ends at t=4023 ms)
+scripts/p4-redis-pause-drill.sh: line 109: printf: 3769.874: invalid number
+  rag-answer  start t= 1265 ms  HTTP 200       0 ms  (ends +1011 ms vs pause end)
+scripts/p4-redis-pause-drill.sh: line 109: printf: 3.69: invalid number
+  by-id       start t= 1266 ms  HTTP 200       0 ms  (ends -2753 ms vs pause end)
+scripts/p4-redis-pause-drill.sh: line 109: printf: 2806.539: invalid number
+  patch       start t= 1266 ms  HTTP 200       0 ms  (ends +49 ms vs pause end)
+scripts/p4-redis-pause-drill.sh: line 109: printf: 805.062: invalid number
+  readyz      start t= 1268 ms  HTTP 200       0 ms  (ends -1949 ms vs pause end)
+  readyz body: {"status":"ready","shuttingDown":false,"checks":{"postgres_write":"up","postgres_read":"up","redis":"down"}}
+
+=== list GETs by start time (before / during / after the pause)
+  before n=153  med     1.0 ms  max     2.3 ms  codes 200×153
+  during n=4    med  3060.9 ms  max  3061.1 ms  codes 200×4
+  after  n=266  med     1.2 ms  max    17.4 ms  codes 200×266
+
+cache counters delta: hit +419 miss +4 error +0
+raw timings: /var/folders/nt/cxmvsqk50ngf3wpdnpclzgj00000gn/T//p4-3.DdKZ6V/timed

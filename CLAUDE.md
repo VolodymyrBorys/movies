@@ -46,7 +46,7 @@ General engineering, security and workflow rules live in `~/.claude/CLAUDE.md`; 
 
 - Cache, plus the rate limiter of the billable endpoints (P7.5, `src/infrastructure/rate-limiter.ts`); PostgreSQL is the source of truth. The limiter is fail-closed (503 `RATE_LIMIT_UNAVAILABLE` when Redis fails) on `POST /v1/rag/answer` and the review POST only; cache paths and readiness still tolerate Redis being down.
 - List cache uses a version key `movies:list:version`; understand it before changing invalidation.
-- Preserve command timeout and reconnect-with-jitter settings.
+- Preserve command timeout and reconnect-with-jitter settings. Command timeout = 100 ms **with `rejectInFlight: true`** (P4.3, owner 2026-12-11): without it node-redis 6.x times out only the wait to be sent, so a stalled Redis (`CLIENT PAUSE`) held list reads, writes and the fail-closed limiter for the whole stall; `rejectInFlight` is experimental — re-check on node-redis upgrades (`src/infrastructure/redis.test.ts`). Drill: `scripts/p4-redis-pause-drill.sh` (`MODE=ALL|WRITE`).
 - Don't turn cache failures into silently successful stale responses.
 
 ## RAG, Qdrant, Gemini
