@@ -44,6 +44,12 @@ PRIMARY_PORT="${PRIMARY_PORT:-5432}"
 REPLICA_PORT="${REPLICA_PORT:-5433}"
 PAUSE_S="${PAUSE_S:-5}"
 POLL_MAX_S="${POLL_MAX_S:-100}"
+# Replay is resumed inside the poll loop: a pause longer than the loop ends in the exit trap
+# instead (P3.6f run: PAUSE_S=240 became ~107 s). Give POLL_MAX_S room to see the catch-up.
+if (( PAUSE_S + 10 > POLL_MAX_S )); then
+  echo "POLL_MAX_S ($POLL_MAX_S) must exceed PAUSE_S ($PAUSE_S) by at least 10" >&2
+  exit 1
+fi
 
 if [[ ! -f scripts/p3-replica-lag-drill.sh ]]; then
   echo "run from the repo root" >&2

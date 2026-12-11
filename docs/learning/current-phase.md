@@ -30,7 +30,9 @@ Done earlier (block C, 2026-11-19): CRUD, `If-Match`/ETag → 412 (lost update r
 
 - **P3.6d/e (2026-12-09, owner chose B):** a list page that will be cached is read from the primary; replica only when Redis is down (nothing cached) and for the agent's `listMovieSummaries`. Unit tests pass (assistant); route tests pass (owner, 2026-12-11). **P3.6d/e done.** **Drill re-run (owner, 2026-12-11):** list fresh from the first poll during the pause (was stale 71 s after catch-up), If-Match from the list → 200 (was 412); after catch-up `replay_lag` still showed 5.1 s with 0 bytes behind. Details `postgres.md` → P3.6d/e.
 
-**Next task:** P3.6f lag alert (bytes): first check which replication metrics postgres_exporter v0.17.1 exposes (owner, Prometheus query).
+- **P3.6f (2026-12-11):** exporter already exposes byte lag (legacy server queries, no config change); `observability/prometheus/rules/postgres-replication.rules.yml` — replay stalled (frozen position while behind), lag high, slot inactive, slot retaining WAL, metrics missing; promtool tests pass (assistant). **Live (owner, 2026-12-11):** `PostgresReplicaReplayStalled` pending 14 s after the stalled write, firing after `for: 1m`, resolved one scrape after resume. **P3.6 done.** Details `postgres.md` → P3.6f.
+
+**Next task:** close P3 (move this section to `phases.md`, update roadmap + CLAUDE.md "Current state"), then P4 Redis.
 
 ## Owner decisions (2026-12-09)
 

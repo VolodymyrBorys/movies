@@ -1,0 +1,188 @@
+# Unit tests for observability/prometheus/rules/postgres-replication.rules.yml (P3.6f):
+#   cd observability/prometheus && promtool test rules tests/postgres-replication.rules.test.yml
+#
+# Series notation: 'a+bxN' = start at a, add b each interval, N more samples.
+# replay position = pg_stat_replication_pg_current_wal_lsn_bytes − pg_stat_replication_pg_wal_lsn_diff.
+
+rule_files:
+  - ../rules/postgres-replication.rules.yml
+
+evaluation_interval: 1m
+
+tests:
+  - name: ReplayStalled fires for the frozen standby only, under write load
+    interval: 1m
+    input_series:
+      # w1: replay stops at minute 1 while the primary keeps writing (lag grows).
+      - series: 'pg_stat_replication_pg_current_wal_lsn_bytes{job="postgres", slot_name="w1"}'
+        values: "1000+1000x10"
+      - series: 'pg_stat_replication_pg_wal_lsn_diff{job="postgres", slot_name="w1"}'
+        values: "0 0 1000+1000x8"
+      # w2: healthy async standby — always a little behind, but replay moves every scrape.
+      - series: 'pg_stat_replication_pg_current_wal_lsn_bytes{job="postgres", slot_name="w2"}'
+        values: "1000+1000x10"
+      - series: 'pg_stat_replication_pg_wal_lsn_diff{job="postgres", slot_name="w2"}'
+        values: "500x10"
+    alert_rule_test:
+      - eval_time: 1m
+        alertname: PostgresReplicaReplayStalled
+        exp_alerts: []
+      - eval_time: 5m
+        alertname: PostgresReplicaReplayStalled
+        exp_alerts:
+          - exp_labels:
+              severity: warning
+              job: postgres
+              slot_name: w1
+            exp_annotations:
+              summary: "A PostgreSQL standby stopped replaying WAL (3.906kiB behind, walsender w1)"
+              runbook_url: docs/progress/observability.md#postgresreplicareplaystalled
+      - eval_time: 5m
+        alertname: PostgresReplicaLagHigh
+        exp_alerts: []
+
+  - name: ReplayStalled on an idle primary — constant lag, nothing replayed (P3.6 drill shape)
+    interval: 1m
+    input_series:
+      - series: 'pg_stat_replication_pg_current_wal_lsn_bytes{job="postgres", slot_name="w1"}'
+        values: "20000x10"
+      - series: 'pg_stat_replication_pg_wal_lsn_diff{job="postgres", slot_name="w1"}'
+        values: "15776x10"
+    alert_rule_test:
+      - eval_time: 5m
+        alertname: PostgresReplicaReplayStalled
+        exp_alerts:
+          - exp_labels:
+              severity: warning
+              job: postgres
+              slot_name: w1
+            exp_annotations:
+              summary: "A PostgreSQL standby stopped replaying WAL (15.41kiB behind, walsender w1)"
+              runbook_url: docs/progress/observability.md#postgresreplicareplaystalled
+
+  - name: Idle primary, one write — behind for one scrape until the status reply, then caught up
+    interval: 1m
+    input_series:
+      # Position still before the write (condition true at once), so only `for: 1m` protects.
+      - series: 'pg_stat_replication_pg_current_wal_lsn_bytes{job="postgres", slot_name="w1"}'
+        values: "20000x3 20500x6"
+      - series: 'pg_stat_replication_pg_wal_lsn_diff{job="postgres", slot_name="w1"}'
+        values: "0x3 500 0x5"
+    alert_rule_test:
+      - eval_time: 5m
+        alertname: PostgresReplicaReplayStalled
+        exp_alerts: []
+
+  - name: Idle primary with caught-up standbys is silent (time-based lag would fire here)
+    interval: 1m
+    input_series:
+      - series: 'pg_stat_replication_pg_current_wal_lsn_bytes{job="postgres", slot_name="w1"}'
+        values: "20000x15"
+      - series: 'pg_stat_replication_pg_wal_lsn_diff{job="postgres", slot_name="w1"}'
+        values: "0x15"
+      - series: 'pg_replication_slots_active{job="postgres", slot_name="nebula_replica1"}'
+        values: "1x15"
+      - series: 'pg_replication_slots_pg_wal_lsn_diff{job="postgres", slot_name="nebula_replica1"}'
+        values: "0x15"
+      - series: 'up{job="postgres"}'
+        values: "1x15"
+      - series: 'pg_up{job="postgres"}'
+        values: "1x15"
+    alert_rule_test:
+      - eval_time: 15m
+        alertname: PostgresReplicaReplayStalled
+        exp_alerts: []
+      - eval_time: 15m
+        alertname: PostgresReplicaLagHigh
+        exp_alerts: []
+      - eval_time: 15m
+        alertname: PostgresReplicationSlotInactive
+        exp_alerts: []
+      - eval_time: 15m
+        alertname: PostgresReplicationSlotRetainingWal
+        exp_alerts: []
+      - eval_time: 15m
+        alertname: PostgresReplicationMetricsMissing
+        exp_alerts: []
+
+  - name: LagHigh fires on a standby that replays but stays > 64 MiB behind
+    interval: 1m
+    input_series:
+      - series: 'pg_stat_replication_pg_current_wal_lsn_bytes{job="postgres", slot_name="w1"}'
+        values: "200000000+1000000x10"
+      - series: 'pg_stat_replication_pg_wal_lsn_diff{job="postgres", slot_name="w1"}'
+        values: "100000000x10"
+    alert_rule_test:
+      - eval_time: 4m
+        alertname: PostgresReplicaLagHigh
+        exp_alerts: [] # pending (for: 5m)
+      - eval_time: 6m
+        alertname: PostgresReplicaLagHigh
+        exp_alerts:
+          - exp_labels:
+              severity: warning
+              job: postgres
+              slot_name: w1
+            exp_annotations:
+              summary: "A PostgreSQL standby is 95.37MiB behind the primary"
+              runbook_url: docs/progress/observability.md#postgresreplicalaghigh
+      - eval_time: 6m
+        alertname: PostgresReplicaReplayStalled
+        exp_alerts: []
+
+  - name: Standby gone — slot inactive, then retaining WAL
+    interval: 1m
+    input_series:
+      - series: 'pg_replication_slots_active{job="postgres", slot_name="nebula_replica1"}'
+        values: "1 0x12"
+      - series: 'pg_replication_slots_pg_wal_lsn_diff{job="postgres", slot_name="nebula_replica1"}'
+        values: "0 500000000+500000000x12"
+    alert_rule_test:
+      - eval_time: 5m
+        alertname: PostgresReplicationSlotInactive
+        exp_alerts: [] # pending (for: 5m)
+      - eval_time: 7m
+        alertname: PostgresReplicationSlotInactive
+        exp_alerts:
+          - exp_labels:
+              severity: warning
+              job: postgres
+              slot_name: nebula_replica1
+            exp_annotations:
+              summary: "Replication slot nebula_replica1 has no connected standby"
+              runbook_url: docs/progress/observability.md#postgresreplicationslotinactive
+      # > 1 GiB from minute 3 (1.5e9) → firing from minute 8.
+      - eval_time: 7m
+        alertname: PostgresReplicationSlotRetainingWal
+        exp_alerts: []
+      - eval_time: 8m
+        alertname: PostgresReplicationSlotRetainingWal
+        exp_alerts:
+          - exp_labels:
+              severity: warning
+              job: postgres
+              slot_name: nebula_replica1
+            exp_annotations:
+              summary: "Replication slot nebula_replica1 retains 3.725GiB of WAL on the primary"
+              runbook_url: docs/progress/observability.md#postgresreplicationslotretainingwal
+
+  - name: MetricsMissing fires only while the exporter and PostgreSQL are up
+    interval: 1m
+    input_series:
+      - series: 'up{job="postgres"}'
+        values: "1x12 0x12"
+      - series: 'pg_up{job="postgres"}'
+        values: "1x25"
+    alert_rule_test:
+      - eval_time: 11m
+        alertname: PostgresReplicationMetricsMissing
+        exp_alerts:
+          - exp_labels:
+              severity: warning
+              job: postgres
+            exp_annotations:
+              summary: postgres_exporter reports no replication slots — replication alerts are blind
+              runbook_url: docs/progress/observability.md#postgresreplicationmetricsmissing
+      - eval_time: 25m
+        alertname: PostgresReplicationMetricsMissing
+        exp_alerts: [] # exporter down → ExporterDown's job

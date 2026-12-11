@@ -447,3 +447,27 @@ Implementation (`src/modules/movies/movies.service.ts`): `getMovies` passes `con
 
 - R1 stayed on version 8 during the whole pause (`received_not_replayed_bytes` 15 776 → 17 576) and nobody noticed: no app read goes there while Redis is up. The drill script's labels "(R1, cache miss)" and its summary line "list fresh 60 ms after replay resumed" are from run 1's logic — the list was fresh before the resume.
 - Lag metrics, again (input for P3.6f): during the stall primary `replay_lag` showed 0.08 → 0.50 s, R1 `since_last_replayed_xact` 15 min (idle primary), and **after** R1 caught up (`replay_behind_bytes` 0) `replay_lag` still showed **5.1 s** — a stale value until the next replay. Byte lag was right in all three states.
+
+### P3.6f — byte-based replication alerts (2026-12-11)
+
+Recon (owner, Prometheus): postgres_exporter v0.17.1 already exposes byte metrics on the primary through its built-in legacy server queries (label `server`) — no custom query or compose change needed: `pg_stat_replication_pg_wal_lsn_diff` (current WAL − `replay_lsn`, per walsender), `pg_stat_replication_pg_current_wal_lsn_bytes`, `pg_replication_slots_active`, `pg_replication_slots_pg_wal_lsn_diff` (WAL retained by the slot). `pg_replication_lag_seconds` exists but is the standby-side time formula (0 on the primary) — not used. Label quirks: `slot_name` on `pg_stat_replication_*` is a number (most likely the walsender pid), `application_name` = `walreceiver` for both standbys.
+
+Rules `observability/prometheus/rules/postgres-replication.rules.yml` + `tests/postgres-replication.rules.test.yml` (runbooks in `observability.md`):
+
+| alert | expr | covers |
+| --- | --- | --- |
+| `PostgresReplicaReplayStalled` | lag bytes > 0 **and** replay position (`current − diff`) unchanged over 2m, for 1m | the drill: paused/broken replay; silent when idle (lag 0) and on a healthy standby under writes (position moves); 2m > `max_standby_streaming_delay` 30 s |
+| `PostgresReplicaLagHigh` | lag > 64 MiB for 5m (guess) | standby alive but not keeping up |
+| `PostgresReplicationSlotInactive` | slot `active == 0` for 5m | standby gone → slot retains WAL (`max_slot_wal_keep_size = -1`) |
+| `PostgresReplicationSlotRetainingWal` | slot retains > 1 GiB for 5m (guess) | disk risk on the primary |
+| `PostgresReplicationMetricsMissing` | `absent(pg_replication_slots_active)` unless exporter/PG down, for 10m | exporter upgrade drops the legacy queries → rules above go silent |
+
+A stall is a frozen position, not a lag threshold: in the drill the lag was 15–17 KB, below any sane threshold, and a healthy async standby under writes is also always a little behind.
+
+Verified (assistant): `promtool check rules` (34 rules) + `promtool test rules tests/*.test.yml` — 6/6 files pass (new file: stall under writes vs healthy, stall on an idle primary, idle silent, lag high, slot inactive → retaining, metrics missing vs exporter down). Added after the live run: idle primary, one write, behind for one scrape → silent.
+
+**Live run (owner, 2026-12-11, `docs/perf/runs/p3-6f-replay-stalled.txt` + `node scripts/watch-alerts.ts PostgresReplicaReplayStalled`):** R1 paused ~10:34:24, PATCH at +0.2 s → **pending 10:34:38** (first scrape with lag), **firing 10:35:40** (62 s, `for: 1m`), replay resumed by the exit trap at +107 s (~10:36:11) → **resolved 10:36:25**. Only R1's walsender (`slot_name=11611`) fired; R2 silent.
+
+- Prediction "~3–3.5 min" was wrong in mechanism: on an idle primary the replay position was already still before the stall, so `changes(...[2m:]) == 0` held from the first lagging scrape; the delay is `for: 1m` alone. Under writes it is up to 2m + 1m. Rule comment corrected; still above `max_standby_streaming_delay` 30 s.
+- **Replay-based confirmed indirectly:** during the pause `flush_behind_bytes` stayed 0 while R1's `replay_behind_bytes` was 18 192 → 16 777 312 (a WAL segment switch during the pause, cause not checked); the alert fired, so the exporter's `pg_wal_lsn_diff` cannot be flush-based. The Prometheus value was not compared with the drill's number directly.
+- Drill bug: replay is resumed inside the poll loop, so `PAUSE_S=240` with the default `POLL_MAX_S=100` ended in the trap after ~107 s ("list still stale after 100 polls" is that artefact — all 100 polls were fresh). Script now refuses `PAUSE_S + 10 > POLL_MAX_S`.

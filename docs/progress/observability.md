@@ -307,6 +307,31 @@ An event reached 20 attempts and will not be retried; that invalidation is lost.
 Prometheus cannot scrape an exporter container; `pg_up`/`redis_up` disappear instead of turning 0.
 1. `obs ps` and `obs logs <service>` (alias from "Start / stop").
 
+### PostgresReplicaReplayStalled
+
+A standby's replay position has not moved for 2 min while it is behind (`pg_stat_replication_pg_wal_lsn_diff > 0`). Rules: `observability/prometheus/rules/postgres-replication.rules.yml` (P3.6f; why bytes, not time: `docs/progress/postgres.md` → P3.6b/c).
+1. Which standby: the `slot_name` label of `pg_stat_replication_*` is a number, not the slot (most likely the walsender pid) — on the primary `SELECT pid, client_port, state, replay_lsn FROM pg_stat_replication;`. Local: R1 :5433, R2 :5434.
+2. On the standby: `SELECT pg_get_wal_replay_pause_state();` — `paused` → someone ran `pg_wal_replay_pause()` (the P3.6 drill does; its trap resumes): `SELECT pg_wal_replay_resume();`. Otherwise the startup process is blocked or failing: standby server log, `pg_stat_activity` on the standby for long queries (replay waits up to `max_standby_streaming_delay` = 30 s on conflicts, then cancels them).
+3. App impact: reads that go to this standby are stale — since P3.6e only when Redis is down, plus the agent's `listMovieSummaries`. To take it out of the read path: unset `PG_REPLICA_*` and restart the API. Primary WAL is **not** retained by a replay stall (slot follows flush, P3.6b).
+
+### PostgresReplicaLagHigh
+
+A standby replays but stays > 64 MiB behind for 5 min (threshold is a guess). Usually write burst vs standby I/O, or a standby busy with long queries. Same diagnostics as above; watch whether `pg_stat_replication_pg_wal_lsn_diff` is shrinking.
+
+### PostgresReplicationSlotInactive
+
+No walsender on a slot for 5 min: the standby is down or cannot connect. The slot keeps its `restart_lsn`, so the primary retains WAL (local `max_slot_wal_keep_size = -1`: unlimited).
+1. Is the standby running? `pg_isready -p 5433` / `-p 5434`; its log (`primary_conninfo`, auth).
+2. Gone for good: `SELECT pg_drop_replication_slot('<slot>');` on the primary (the standby must then be re-cloned). Don't drop a slot of a standby that is coming back.
+
+### PostgresReplicationSlotRetainingWal
+
+A slot holds > 1 GiB of WAL on the primary (`pg_replication_slots_pg_wal_lsn_diff`). Disk risk for the primary. Usually follows `PostgresReplicationSlotInactive`. Check free space of the primary's data directory; restore the standby or drop the slot (above). Production: set `max_slot_wal_keep_size` so the slot is invalidated instead of filling the disk.
+
+### PostgresReplicationMetricsMissing
+
+`pg_replication_slots_active` absent for 10 min while the exporter and PostgreSQL are up: slots were dropped, or an exporter upgrade renamed/removed the legacy server queries the replication alerts use (`pg_stat_replication_*`, `pg_replication_slots_*`). Query `{job="postgres", __name__=~"pg_replication.*|pg_stat_replication.*"}` and update the rules.
+
 ### WorkerDown
 
 `up{job="movies-worker"} == 0`: the worker process is gone (its metrics server starts first and closes last). Broker messages are not relayed and review jobs are not processed; the API keeps accepting reviews (rows pile up in `message_outbox`).

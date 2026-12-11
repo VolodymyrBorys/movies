@@ -1,0 +1,148 @@
+db=nebula primary=:5432 replica=:5433 pause=240s
+movie A=b8e7b4b1-7018-4e53-a59f-d2f504cf9a24 status=published version=11; movies-api read/health-read sessions on R1: 1
+out=/var/folders/nt/cxmvsqk50ngf3wpdnpclzgj00000gn/T//p3-6b.E0b3yq
+[t=204 ms] R1 replay state: paused
+
+=== b: read-your-writes across primary and replica
+[t=230 ms] PATCH A → 200, version 12
+[t=257 ms] GET /v1/movies/A (primary) → 200, version 12, ETag "12"
+[t=282 ms] GET /v1/movies?limit=64 (R1, cache miss) → 200, A version 12
+[t=304 ms] PATCH A with If-Match: "12" (version from the list) → 200 
+[t=323 ms] /readyz → 200 {"status":"ready","shuttingDown":false,"checks":{"postgres_write":"up","postgres_read":"up","redis":"up"}}
+[t=330 ms] lag snapshot:
+  primary (R1 = slot nebula_replica1):
+    slot_name    |   state   | replay_lsn | replay_behind_bytes | flush_behind_bytes |   replay_lag    | slot_wal_retained 
+-----------------+-----------+------------+---------------------+--------------------+-----------------+-------------------
+ nebula_replica1 | streaming | 3/AC000000 |               18192 |                  0 | 00:00:00.076207 | 0 bytes
+ nebula_replica2 | streaming | 3/AC004710 |                   0 |                  0 | 00:00:00.000185 | 0 bytes
+(2 рядки)
+
+  R1:
+ pause_state | received_not_replayed_bytes | since_last_replayed_xact | a_version_on_r1 
+-------------+-----------------------------+--------------------------+-----------------
+ paused      |                       18192 | 00:11:17.445             |              11
+(1 рядок)
+
+
+=== c: list cache filled from the paused replica
+[t=397 ms] PATCH A → 200, version 14
+[t=422 ms] poll 1: list → 200, A version 14 (fresh)
+[t=1489 ms] poll 2: list → 200, A version 14 (fresh)
+[t=2556 ms] poll 3: list → 200, A version 14 (fresh)
+[t=3615 ms] poll 4: list → 200, A version 14 (fresh)
+[t=4672 ms] poll 5: list → 200, A version 14 (fresh)
+[t=5731 ms] poll 6: list → 200, A version 14 (fresh)
+[t=6795 ms] poll 7: list → 200, A version 14 (fresh)
+[t=7862 ms] poll 8: list → 200, A version 14 (fresh)
+[t=8935 ms] poll 9: list → 200, A version 14 (fresh)
+[t=9999 ms] poll 10: list → 200, A version 14 (fresh)
+[t=11063 ms] poll 11: list → 200, A version 14 (fresh)
+[t=12124 ms] poll 12: list → 200, A version 14 (fresh)
+[t=13192 ms] poll 13: list → 200, A version 14 (fresh)
+[t=14259 ms] poll 14: list → 200, A version 14 (fresh)
+[t=15328 ms] poll 15: list → 200, A version 14 (fresh)
+[t=16398 ms] poll 16: list → 200, A version 14 (fresh)
+[t=17463 ms] poll 17: list → 200, A version 14 (fresh)
+[t=18535 ms] poll 18: list → 200, A version 14 (fresh)
+[t=19606 ms] poll 19: list → 200, A version 14 (fresh)
+[t=20677 ms] poll 20: list → 200, A version 14 (fresh)
+[t=21737 ms] poll 21: list → 200, A version 14 (fresh)
+[t=22806 ms] poll 22: list → 200, A version 14 (fresh)
+[t=23879 ms] poll 23: list → 200, A version 14 (fresh)
+[t=24948 ms] poll 24: list → 200, A version 14 (fresh)
+[t=25999 ms] poll 25: list → 200, A version 14 (fresh)
+[t=27063 ms] poll 26: list → 200, A version 14 (fresh)
+[t=28124 ms] poll 27: list → 200, A version 14 (fresh)
+[t=29189 ms] poll 28: list → 200, A version 14 (fresh)
+[t=30248 ms] poll 29: list → 200, A version 14 (fresh)
+[t=31319 ms] poll 30: list → 200, A version 14 (fresh)
+[t=32385 ms] poll 31: list → 200, A version 14 (fresh)
+[t=33455 ms] poll 32: list → 200, A version 14 (fresh)
+[t=34524 ms] poll 33: list → 200, A version 14 (fresh)
+[t=35589 ms] poll 34: list → 200, A version 14 (fresh)
+[t=36657 ms] poll 35: list → 200, A version 14 (fresh)
+[t=37709 ms] poll 36: list → 200, A version 14 (fresh)
+[t=38776 ms] poll 37: list → 200, A version 14 (fresh)
+[t=39847 ms] poll 38: list → 200, A version 14 (fresh)
+[t=40902 ms] poll 39: list → 200, A version 14 (fresh)
+[t=41967 ms] poll 40: list → 200, A version 14 (fresh)
+[t=43033 ms] poll 41: list → 200, A version 14 (fresh)
+[t=44105 ms] poll 42: list → 200, A version 14 (fresh)
+[t=45171 ms] poll 43: list → 200, A version 14 (fresh)
+[t=46235 ms] poll 44: list → 200, A version 14 (fresh)
+[t=47303 ms] poll 45: list → 200, A version 14 (fresh)
+[t=48359 ms] poll 46: list → 200, A version 14 (fresh)
+[t=49433 ms] poll 47: list → 200, A version 14 (fresh)
+[t=50485 ms] poll 48: list → 200, A version 14 (fresh)
+[t=51561 ms] poll 49: list → 200, A version 14 (fresh)
+[t=52630 ms] poll 50: list → 200, A version 14 (fresh)
+[t=53698 ms] poll 51: list → 200, A version 14 (fresh)
+[t=54769 ms] poll 52: list → 200, A version 14 (fresh)
+[t=55827 ms] poll 53: list → 200, A version 14 (fresh)
+[t=56896 ms] poll 54: list → 200, A version 14 (fresh)
+[t=57974 ms] poll 55: list → 200, A version 14 (fresh)
+[t=59038 ms] poll 56: list → 200, A version 14 (fresh)
+[t=60104 ms] poll 57: list → 200, A version 14 (fresh)
+[t=61171 ms] poll 58: list → 200, A version 14 (fresh)
+[t=62244 ms] poll 59: list → 200, A version 14 (fresh)
+[t=63311 ms] poll 60: list → 200, A version 14 (fresh)
+[t=64382 ms] poll 61: list → 200, A version 14 (fresh)
+[t=65458 ms] poll 62: list → 200, A version 14 (fresh)
+[t=66521 ms] poll 63: list → 200, A version 14 (fresh)
+[t=67586 ms] poll 64: list → 200, A version 14 (fresh)
+[t=68659 ms] poll 65: list → 200, A version 14 (fresh)
+[t=69731 ms] poll 66: list → 200, A version 14 (fresh)
+[t=70787 ms] poll 67: list → 200, A version 14 (fresh)
+[t=71854 ms] poll 68: list → 200, A version 14 (fresh)
+[t=72908 ms] poll 69: list → 200, A version 14 (fresh)
+[t=73971 ms] poll 70: list → 200, A version 14 (fresh)
+[t=75046 ms] poll 71: list → 200, A version 14 (fresh)
+[t=76119 ms] poll 72: list → 200, A version 14 (fresh)
+[t=77189 ms] poll 73: list → 200, A version 14 (fresh)
+[t=78260 ms] poll 74: list → 200, A version 14 (fresh)
+[t=79331 ms] poll 75: list → 200, A version 14 (fresh)
+[t=80404 ms] poll 76: list → 200, A version 14 (fresh)
+[t=81469 ms] poll 77: list → 200, A version 14 (fresh)
+[t=82538 ms] poll 78: list → 200, A version 14 (fresh)
+[t=83601 ms] poll 79: list → 200, A version 14 (fresh)
+[t=84670 ms] poll 80: list → 200, A version 14 (fresh)
+[t=85721 ms] poll 81: list → 200, A version 14 (fresh)
+[t=86790 ms] poll 82: list → 200, A version 14 (fresh)
+[t=87849 ms] poll 83: list → 200, A version 14 (fresh)
+[t=88922 ms] poll 84: list → 200, A version 14 (fresh)
+[t=89992 ms] poll 85: list → 200, A version 14 (fresh)
+[t=91053 ms] poll 86: list → 200, A version 14 (fresh)
+[t=92122 ms] poll 87: list → 200, A version 14 (fresh)
+[t=93188 ms] poll 88: list → 200, A version 14 (fresh)
+[t=94255 ms] poll 89: list → 200, A version 14 (fresh)
+[t=95323 ms] poll 90: list → 200, A version 14 (fresh)
+[t=96392 ms] poll 91: list → 200, A version 14 (fresh)
+[t=97456 ms] poll 92: list → 200, A version 14 (fresh)
+[t=98515 ms] poll 93: list → 200, A version 14 (fresh)
+[t=99578 ms] poll 94: list → 200, A version 14 (fresh)
+[t=100641 ms] poll 95: list → 200, A version 14 (fresh)
+[t=101704 ms] poll 96: list → 200, A version 14 (fresh)
+[t=102770 ms] poll 97: list → 200, A version 14 (fresh)
+[t=103835 ms] poll 98: list → 200, A version 14 (fresh)
+[t=104892 ms] poll 99: list → 200, A version 14 (fresh)
+[t=105959 ms] poll 100: list → 200, A version 14 (fresh)
+
+=== summary
+versions: before=11 after b PATCH=12 list showed=12 after c PATCH=14 primary now=14
+list still stale after 100 polls
+R1 after the drill:
+  primary (R1 = slot nebula_replica1):
+    slot_name    |   state   | replay_lsn | replay_behind_bytes | flush_behind_bytes |   replay_lag    | slot_wal_retained 
+-----------------+-----------+------------+---------------------+--------------------+-----------------+-------------------
+ nebula_replica1 | streaming | 3/AC000000 |            16777312 |                  0 | 00:01:46.487868 | 0 bytes
+ nebula_replica2 | streaming | 3/AD000060 |                   0 |                  0 |                 | 0 bytes
+(2 рядки)
+
+  R1:
+ pause_state | received_not_replayed_bytes | since_last_replayed_xact | a_version_on_r1 
+-------------+-----------------------------+--------------------------+-----------------
+ paused      |                    16777312 | 00:13:04.152             |              11
+(1 рядок)
+
+bodies/headers: /var/folders/nt/cxmvsqk50ngf3wpdnpclzgj00000gn/T//p3-6b.E0b3yq
+[t=107101 ms] R1 replay resumed (trap)
