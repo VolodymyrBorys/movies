@@ -7,8 +7,9 @@
 #   bash scripts/p3-replica-lag-drill.sh 2>&1 | tee docs/perf/runs/p3-6b-replica-lag.txt
 #
 # Steps:
-#   0. preflight: API ready, R1 is a standby and not paused, the API's read pool really
-#      connects to R1 (movies-api:read in R1's pg_stat_activity); movie A = newest movie
+#   0. preflight: API ready, R1 is a standby and not paused, the API's read target is R1
+#      (movies-api:read or, since P3.6e, movies-api:health-read in R1's pg_stat_activity —
+#      with Redis up the read pool may never connect); movie A = newest movie
 #      (first item of the list with sort=desc).
 #   1. pause replay on R1 (trap: always resumed on exit, incl. Ctrl+C / error).
 #   b. PATCH A (status unchanged → version +1); GET /v1/movies/A (primary) vs GET list with
@@ -106,9 +107,12 @@ if [[ "$code" != 200 || "$(version_in "$OUT/pre.body")" != "$V0" ]]; then
   echo "preflight list: HTTP $code, A version $(version_in "$OUT/pre.body") (expected $V0)" >&2
   exit 1
 fi
-READ_SESSIONS="$(qr -c "SELECT count(*) FROM pg_stat_activity WHERE application_name = 'movies-api:read'")"
+# Since P3.6e a list read with Redis up goes to the primary, so the lazy read pool may have no
+# connection to R1 at all. The readiness ping above opened movies-api:health-read on the read
+# target: on R1 it proves PG_REPLICA_* points here and the API runs the P3.5+ code.
+READ_SESSIONS="$(qr -c "SELECT count(*) FROM pg_stat_activity WHERE application_name IN ('movies-api:read', 'movies-api:health-read')")"
 if [[ "$READ_SESSIONS" == 0 ]]; then
-  echo "no movies-api:read session on :$REPLICA_PORT — is the API running with PG_REPLICA_* and the P3.5 code?" >&2
+  echo "no movies-api:read / movies-api:health-read session on :$REPLICA_PORT — is the API running with PG_REPLICA_* and the P3.5 code?" >&2
   for port in "$PRIMARY_PORT" "$REPLICA_PORT"; do
     echo "app sessions on :$port: $(psql -X -q -At -p "$port" -d "$DB" -c "
       SELECT coalesce(string_agg(application_name || '=' || n, ', '), 'none')
@@ -119,7 +123,7 @@ if [[ "$READ_SESSIONS" == 0 ]]; then
 fi
 
 echo "db=$DB primary=:$PRIMARY_PORT replica=:$REPLICA_PORT pause=${PAUSE_S}s"
-echo "movie A=$A status=$STATUS version=$V0; movies-api:read sessions on R1: $READ_SESSIONS"
+echo "movie A=$A status=$STATUS version=$V0; movies-api read/health-read sessions on R1: $READ_SESSIONS"
 echo "out=$OUT"
 
 lag_snapshot() {

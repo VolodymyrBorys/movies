@@ -28,9 +28,9 @@ Done earlier (block C, 2026-11-19): CRUD, `If-Match`/ETag → 412 (lost update r
 
 - **P3.6b/c done (owner, 2026-12-09):** config bug found by the preflight (empty `PG_REPLICA_PASSWORD` silently disabled the replica; fixed in `env.ts` + tests). Drill on R1: list from R1 stale while by-id is fresh, If-Match with the list's version → 412, `/readyz` 200, slot retains 0 bytes; cached list stale **71 s after R1 caught up in 50 ms** (lag + TTL). Only byte lag reflects a stall. Details `postgres.md` → P3.6b/c.
 
-- **P3.6d/e (2026-12-09, owner chose B):** a list page that will be cached is read from the primary; replica only when Redis is down (nothing cached) and for the agent's `listMovieSummaries`. Unit tests pass (assistant); route tests + drill re-run pending (owner).
+- **P3.6d/e (2026-12-09, owner chose B):** a list page that will be cached is read from the primary; replica only when Redis is down (nothing cached) and for the agent's `listMovieSummaries`. Unit tests pass (assistant); route tests pass (owner, 2026-12-11). **P3.6d/e done.** **Drill re-run (owner, 2026-12-11):** list fresh from the first poll during the pause (was stale 71 s after catch-up), If-Match from the list → 200 (was 412); after catch-up `replay_lag` still showed 5.1 s with 0 bytes behind. Details `postgres.md` → P3.6d/e.
 
-**Next task:** owner: route tests (`npx vitest run src/routes/movies.test.ts`) + drill re-run (`docs/perf/runs/p3-6e-replica-lag-after.txt`); then P3.6f lag alert (bytes).
+**Next task:** P3.6f lag alert (bytes): first check which replication metrics postgres_exporter v0.17.1 exposes (owner, Prometheus query).
 
 ## Owner decisions (2026-12-09)
 

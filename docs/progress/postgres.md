@@ -432,4 +432,18 @@ Findings:
 
 Options compared (session answer): A keep eventual (stale up to lag + TTL), **B cache-filling miss reads the primary**, C LSN-gated replica read (store the commit LSN in Redis, read the replica only if `pg_last_wal_replay_lsn()` ≥ it), D shorter TTL. B chosen: the list is ≈ 99.98% cache hits (P2.1), so the replica offloads almost nothing for it; C solves a problem this endpoint does not have.
 
-Implementation (`src/modules/movies/movies.service.ts`): `getMovies` passes `consistency = "strong"` when the page will be cached, `"eventual"` (replica) when Redis failed (nothing cached → staleness bounded by the lag; offload matters most during a Redis outage). The agent tool `listMovieSummaries` stays on the replica (uncached; lag only). Tests: `movies.service.test.ts` (miss → `writeQuery`, not `readQuery`; Redis down → `readQuery`, no cache write), `src/routes/movies.test.ts` list tests now mock the primary for misses (route tests run by the owner). Remaining risk: the miss burst after each version bump now lands on the primary (P2.5, not measured). Drill re-run pending.
+Implementation (`src/modules/movies/movies.service.ts`): `getMovies` passes `consistency = "strong"` when the page will be cached, `"eventual"` (replica) when Redis failed (nothing cached → staleness bounded by the lag; offload matters most during a Redis outage). The agent tool `listMovieSummaries` stays on the replica (uncached; lag only). Tests: `movies.service.test.ts` (miss → `writeQuery`, not `readQuery`; Redis down → `readQuery`, no cache write), `src/routes/movies.test.ts` list tests now mock the primary for misses (route tests passed, owner 2026-12-11). Remaining risk: the miss burst after each version bump now lands on the primary (P2.5, not measured).
+
+**Re-run after B (owner run 2026-12-11, output `docs/perf/runs/p3-6e-replica-lag-after.txt`).** Same drill, R1 paused ~5.7 s, movie A version 8. Preflight fixed first: with Redis up the lazy read pool never connects to R1, so the check now accepts `movies-api:health-read` (opened by `/readyz` on the read target) — the run had exactly that one session on R1.
+
+| step | run 1 (before B) | re-run (after B) | prediction |
+| --- | --- | --- | --- |
+| list on a miss after `PATCH` (R1 paused) | old version | **new version 9** | new ✔ |
+| `PATCH` with `If-Match` from the list | 412 | **200** (version 10) | 200 ✔ |
+| list polls during the pause (after `PATCH` → 11) | stale every poll | **fresh from poll 1, 26 ms after the PATCH** (6/6 fresh) | fresh ✔ |
+| stale after replay resumed | 71.2 s | **0** | ✔ |
+| R1 catch-up after resume | 50 ms | 45 ms | — |
+| `/readyz` | 200 | 200 | ✔ |
+
+- R1 stayed on version 8 during the whole pause (`received_not_replayed_bytes` 15 776 → 17 576) and nobody noticed: no app read goes there while Redis is up. The drill script's labels "(R1, cache miss)" and its summary line "list fresh 60 ms after replay resumed" are from run 1's logic — the list was fresh before the resume.
+- Lag metrics, again (input for P3.6f): during the stall primary `replay_lag` showed 0.08 → 0.50 s, R1 `since_last_replayed_xact` 15 min (idle primary), and **after** R1 caught up (`replay_behind_bytes` 0) `replay_lag` still showed **5.1 s** — a stale value until the next replay. Byte lag was right in all three states.
