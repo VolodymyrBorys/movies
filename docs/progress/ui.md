@@ -1,6 +1,6 @@
 # UI (P13) — Angular app on the same origin as the API
 
-_Technical source of truth for the browser UI (`web/`). Phase plan and checklist: `docs/learning/current-phase.md` (while P13 is active). Conventions for code: `web/README.md`. Status (2026-12-12): P13.0–P13.6 done (code + owner's e2e run), P13.7 done (owner, 2026-12-12), P13.8 written, not applied._
+_Technical source of truth for the browser UI (`web/`). Phase plan and checklist: `docs/learning/current-phase.md` (while P13 is active). Conventions for code: `web/README.md`. Status (2026-12-12): P13.0–P13.6 done (code + owner's e2e run), P13.7 done (owner, 2026-12-12), P13.8 done (owner, 2026-12-12: applied on kind, edge drill + e2e green)._
 
 ## Decisions (owner, 2026-12-12)
 
@@ -24,7 +24,7 @@ _Technical source of truth for the browser UI (`web/`). Phase plan and checklist
 - **Review:** POST only on click (billable; every POST counts against the limit, incl. a 200 replay). 200 = existing review, no polling; 202 → GET polling: backoff ×1.5 from 1 s, cap 8 s, ±20 % jitter (`review-poll.ts`, `REVIEW_POLL_CONFIG`); transient GET failures (0/5xx) retried up to 3 in a row; 404/4xx stop at once; give up after 120 s ("keeps running on the server"; "Check again" = GET only). Polling stops on destroy / movie change. "Generated for version N" when the movie changed since.
 - **Styling/a11y:** semantic color tokens in `@theme` (`web/src/styles.css`); status as text, not color only; `aria-live` for async status, `role="alert"` for errors; template a11y lint rules are errors. Angular 22: OnPush is the default (lint forbids opting out to `Eager`).
 
-## Serving in kind (P13.8 — written, not applied)
+## Serving in kind (P13.8 — applied 2026-12-12)
 
 | # | Decision (owner-approved 2026-12-12) | Detail |
 |---|---|---|
@@ -47,9 +47,9 @@ CI (`.github/workflows/ci.yml`): job `web` (`npm ci --ignore-scripts` → lint �
 | Proxy drill (owner) | `scripts/p13-ui-drill.sh` | 2026-12-12 (owner, dev server :4200): **0 failed**, U1–U6 all PASS (SPA fallback, anonymous `/me` `{user:null}` + `no-store`, login + `__Host-sid` attributes, `/me` with session, CSRF: UI origin passes / foreign + missing `Origin` → 403 `CSRF_REJECTED`, foreign logout rejected + session survives, logout clears cookie + old token is no session). Earlier run: U3 401 `INVALID_CREDENTIALS` — `AUTH_PASSWORD` not set in the drill's shell (user `you@example.io` exists; not a placeholder); script fixed for macOS bash 3.2 (`71ae748`) |
 | API changes Q2/Q4 | `npx vitest run src/routes/{auth,movies}.test.ts`, `npm run test:integration -- src/routes/movies.int.test.ts` | passed (owner, 2026-12-12; counts not recorded) |
 | P13.8 gateway apply under load (owner) | `npm run k6:rollout` (100 req/s, 3 m, via `https://127.0.0.1:8443`) while `kubectl apply -k deploy/k8s/gateway` adds `movies-web` | 2026-12-12: 18001 requests, **0 failed** (`docs/perf/runs/2026-12-12T12-27-24-205Z-rollout.json`) — the P10 "5xx at a cluster-adding route apply" did not reproduce (one run) |
-| P13.8 edge drill / e2e (owner) | `UI_URL=https://127.0.0.1:8443 INSECURE=1 bash scripts/p13-ui-drill.sh`, `UI_URL=… npm run e2e` | run 1: U1 + U7 (CSP, cache headers, hashed assets, 404 for missing asset, `/v1` + `/readyz` reach the API) PASS; U2/U3 404 `ROUTE_NOT_FOUND`, e2e 1 failed (`/v1/auth/me` 404) — kind ran API image `movies:p9.5` (pre-P12, no auth router; the P13.8 sequence rebuilt only `movies-web`). Fix: `newTag: p13.8` in `deploy/k8s/shared/kustomization.yaml`; re-run pending |
+| P13.8 edge drill / e2e (owner) | `UI_URL=https://127.0.0.1:8443 INSECURE=1 bash scripts/p13-ui-drill.sh`, `UI_URL=… npm run e2e` | run 1: U1 + U7 (CSP, cache headers, hashed assets, 404 for missing asset, `/v1` + `/readyz` reach the API) PASS; U2/U3 404 `ROUTE_NOT_FOUND`, e2e 1 failed (`/v1/auth/me` 404) — kind ran API image `movies:p9.5` (pre-P12, no auth router; the P13.8 sequence rebuilt only `movies-web`). Fix: `newTag: p13.8` in `deploy/k8s/shared/kustomization.yaml`. Run 2 (API `movies:p13.8`, owner 2026-12-12): drill and e2e reported all passed (per-check output not recorded); e2e run in between failed only on missing `AUTH_*` in the shell → `afterAll` no longer masks that error (`0c80ec3`) |
 
 ## Open items
 
-- P13.8: edge drill + e2e re-run with API image `movies:p13.8`; canary (`deploy/k8s/canary/`, same tag, applied separately) still on `p9.5` until re-applied; web pod resources unmeasured; rebuilding `movies-web` with the same tag needs `rollout restart`.
+- P13.8: canary (`deploy/k8s/canary/`, same tag, applied separately) still on `p9.5` until re-applied; web pod resources unmeasured; rebuilding `movies-web` with the same tag needs `rollout restart`.
 - RAG answer / agent screens (U1 later iteration); `web/README.md` documents conventions only.
