@@ -5,7 +5,7 @@ Last session only; rewritten on each save. Previous checkpoints: `docs/sessions/
 
 ## 2026-12-12 (session 35) · P13 Angular UI: P13.0–P13.6 done, P13.7 open, P13.8 written
 
-Branch `p3-session-27-save`. **No commits this session** — everything is uncommitted: `web/` (new), `scripts/p13-ui-drill.sh`, `deploy/k8s/app/web.yaml`, `deploy/k8s/gateway/web-route.yaml` (new); modified API (`movies.repository.ts`, `movies.service.ts`, `auth.controller.ts`), route/int tests, P4/P12 drill scripts, `deploy/k8s/{app,gateway}/kustomization.yaml`, `http-route.yaml`, `network-policies.yaml`, `deploy.sh`, `ci.yml`, root `tsconfig.json`, docs. `.env.example` shows as modified in git (owner's change; unreadable in the sandbox, untouched).
+Branch `p3-session-27-save`. Committed and pushed to `origin`: `ec79a83` (API changes Q2/Q4), `58bfaae` (P13.0–P13.7 `web/`), `cebe3fd` (P13.8 image/manifests/HTTPRoute), `b3f4b75` (docs). `.env.example` is the owner's uncommitted change (unreadable in the sandbox, untouched). CLAUDE.md "Current state" update applied in session 36.
 
 ### Completed
 - P13.0 plan (U1–U8); P13.1 scaffold `web/` (Angular 22.3 zoneless, Tailwind 4, CDK, angular-eslint, Vitest); P13.2 API layer; P13.3 auth screens/guards; P13.4 list + details; P13.5 admin edit with 412 flow; P13.6 review polling; P13.7 Playwright e2e + proxy drill (drill not green yet); P13.8 kind serving written (not applied). Details: `docs/progress/ui.md`.
@@ -28,7 +28,7 @@ Branch `p3-session-27-save`. **No commits this session** — everything is uncom
 - Owner runs commands with `!` → each in a separate shell: `export`/`read -rs` don't carry over — run drills/e2e in one terminal window.
 - Carried: P12 open items (`auth.md`), P1–P11 open items (`phases.md`), P10 unexplained 5xx at a cluster-adding route apply (relevant for P13.8), `*.tfplan` to delete (owner).
 
-### CLAUDE.md "Current state" — proposed update (pending owner approval)
+### CLAUDE.md "Current state" — update (applied in session 36, owner-approved)
 - Movies API bullet: "`GET /v1/movies` items `{id, title, status, version}` (P13 Q2); list cache key `movies:v2:list:*`".
 - P12 bullet: "`GET /v1/auth/me` → 200 `{user}` or 200 `{user:null}` (P13 Q4); protected routes 401".
 - New P13 bullet: "`web/` Angular 22 UI (own lockfile, `cd web && npm test|run lint|run e2e`; root `tsconfig.json` excludes `web`); dev server :4200 proxies `/v1`; kind: nginx image `movies-web` + HTTPRoute `movies-web` (P13.8, not applied); details `docs/progress/ui.md`".
