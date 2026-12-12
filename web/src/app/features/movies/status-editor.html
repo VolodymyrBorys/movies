@@ -1,0 +1,56 @@
+<form
+  class="border-border bg-surface mt-6 rounded-lg border p-6"
+  (submit)="$event.preventDefault(); submit()"
+>
+  <fieldset [disabled]="busy()">
+    <legend class="mb-3 text-lg font-semibold">
+      Status <span class="text-muted text-sm font-normal">(admin)</span>
+    </legend>
+
+    @if (conflict(); as c) {
+      <div role="alert" class="mb-4 rounded-md bg-amber-50 px-4 py-3 text-sm text-amber-900">
+        <p class="font-medium">Someone else changed this movie while you were editing.</p>
+        <p>
+          It is now <strong>{{ current() }}</strong> (version {{ version() }}). Your change to
+          <strong>{{ c.wanted }}</strong> was not saved.
+        </p>
+        <p class="mt-1">Save again to apply it to the latest version, or discard it.</p>
+      </div>
+    }
+
+    <div class="mb-4 flex flex-wrap gap-4">
+      @for (status of statuses; track status) {
+        <label class="flex cursor-pointer items-center gap-2">
+          <input
+            type="radio"
+            name="status"
+            [value]="status"
+            [checked]="selected() === status"
+            (change)="select(status)"
+            class="accent-primary"
+          />
+          {{ status }}
+        </label>
+      }
+    </div>
+
+    <div class="flex gap-3">
+      <button
+        type="submit"
+        [disabled]="busy() || unchanged()"
+        class="bg-primary hover:bg-primary-hover focus-visible:ring-primary rounded-md px-4 py-2 text-sm font-medium text-white focus-visible:ring-2 focus-visible:ring-offset-2 focus-visible:outline-none disabled:cursor-not-allowed disabled:opacity-60"
+      >
+        {{ busy() ? 'Saving…' : 'Save' }}
+      </button>
+      @if (conflict()) {
+        <button
+          type="button"
+          (click)="discard.emit()"
+          class="border-border hover:bg-surface-muted rounded-md border px-4 py-2 text-sm"
+        >
+          Discard my change
+        </button>
+      }
+    </div>
+  </fieldset>
+</form>

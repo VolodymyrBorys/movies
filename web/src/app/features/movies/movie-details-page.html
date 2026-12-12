@@ -1,0 +1,81 @@
+<a routerLink="/movies" class="text-primary mb-4 inline-block text-sm hover:underline"
+  >← All movies</a
+>
+
+@switch (state().kind) {
+  @case ('loading') {
+    <p class="text-muted" aria-live="polite">Loading…</p>
+  }
+  @case ('not-found') {
+    <div class="border-border bg-surface rounded-lg border px-6 py-8 text-center">
+      <h1 class="mb-2 text-xl font-semibold">Movie not found</h1>
+      <p class="text-muted">It may have been deleted, or the link is wrong.</p>
+    </div>
+  }
+}
+
+@if (state(); as s) {
+  @if (s.kind === 'error') {
+    <div
+      role="alert"
+      class="text-danger flex items-center gap-3 rounded-md bg-red-50 px-4 py-2 text-sm"
+    >
+      <span>The movie could not be loaded: {{ s.message }}</span>
+      <button
+        type="button"
+        (click)="reload()"
+        class="border-danger rounded border px-2 py-0.5 font-medium hover:bg-red-100"
+      >
+        Retry
+      </button>
+    </div>
+  }
+  @if (s.kind === 'loaded') {
+    <article class="border-border bg-surface rounded-lg border p-6">
+      <header class="mb-4 flex flex-wrap items-start justify-between gap-3">
+        <h1 class="text-2xl font-semibold">{{ s.movie.title }}</h1>
+        <app-status-badge [status]="s.movie.status" />
+      </header>
+
+      @if (s.movie.description) {
+        <p class="mb-6 whitespace-pre-line">{{ s.movie.description }}</p>
+      } @else {
+        <p class="text-muted mb-6 italic">No description.</p>
+      }
+
+      <dl class="grid grid-cols-[10rem_1fr] gap-x-4 gap-y-2 text-sm">
+        <dt class="text-muted">Release year</dt>
+        <dd>{{ s.movie.release_year }}</dd>
+        <dt class="text-muted">Duration</dt>
+        <dd>{{ s.movie.duration_minutes }} min</dd>
+        <dt class="text-muted">Added</dt>
+        <dd>
+          <time [attr.datetime]="s.movie.created_at">{{ formatDate(s.movie.created_at) }}</time>
+        </dd>
+        <dt class="text-muted">Version</dt>
+        <dd>{{ s.movie.version }}</dd>
+      </dl>
+    </article>
+
+    @if (canEdit()) {
+      <app-status-editor
+        [current]="s.movie.status"
+        [version]="s.movie.version"
+        [busy]="saving()"
+        [conflict]="conflict()"
+        (save)="save($event)"
+        (discard)="discardConflict()"
+      />
+    }
+
+    <div aria-live="polite" class="mt-3 text-sm">
+      @if (saveError(); as message) {
+        <p role="alert" class="text-danger rounded-md bg-red-50 px-4 py-2">{{ message }}</p>
+      } @else if (saved()) {
+        <p class="text-emerald-800">Saved — version {{ s.movie.version }}.</p>
+      }
+    </div>
+
+    <app-review-panel [movieId]="s.movie.id" [movieVersion]="s.movie.version" />
+  }
+}

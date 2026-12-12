@@ -1,0 +1,56 @@
+<section class="mx-auto max-w-sm">
+  <h1 class="mb-6 text-2xl font-semibold">Log in</h1>
+
+  <form
+    [formGroup]="form"
+    (ngSubmit)="submit()"
+    class="border-border bg-surface space-y-4 rounded-lg border p-6 shadow-sm"
+    novalidate
+  >
+    <div>
+      <label for="email" class="mb-1 block text-sm font-medium">Email</label>
+      <input
+        id="email"
+        type="email"
+        formControlName="email"
+        autocomplete="username"
+        class="border-border focus-visible:ring-primary w-full rounded-md border px-3 py-2 focus-visible:ring-2 focus-visible:outline-none"
+        [attr.aria-invalid]="form.controls.email.touched && form.controls.email.invalid"
+        aria-describedby="email-error"
+      />
+      @if (form.controls.email.touched && form.controls.email.invalid) {
+        <p id="email-error" class="text-danger mt-1 text-sm">Enter a valid email.</p>
+      }
+    </div>
+
+    <div>
+      <label for="password" class="mb-1 block text-sm font-medium">Password</label>
+      <input
+        id="password"
+        type="password"
+        formControlName="password"
+        autocomplete="current-password"
+        class="border-border focus-visible:ring-primary w-full rounded-md border px-3 py-2 focus-visible:ring-2 focus-visible:outline-none"
+        [attr.aria-invalid]="form.controls.password.touched && form.controls.password.invalid"
+        aria-describedby="password-error"
+      />
+      @if (form.controls.password.touched && form.controls.password.invalid) {
+        <p id="password-error" class="text-danger mt-1 text-sm">Enter your password.</p>
+      }
+    </div>
+
+    <div aria-live="polite">
+      @if (error(); as message) {
+        <p role="alert" class="text-danger rounded-md bg-red-50 px-3 py-2 text-sm">{{ message }}</p>
+      }
+    </div>
+
+    <button
+      type="submit"
+      class="bg-primary hover:bg-primary-hover focus-visible:ring-primary w-full rounded-md px-4 py-2 font-medium text-white focus-visible:ring-2 focus-visible:ring-offset-2 focus-visible:outline-none disabled:cursor-not-allowed disabled:opacity-60"
+      [disabled]="submitting() || throttled()"
+    >
+      {{ submitting() ? 'Logging in…' : 'Log in' }}
+    </button>
+  </form>
+</section>

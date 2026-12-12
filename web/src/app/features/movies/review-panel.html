@@ -1,0 +1,89 @@
+<section
+  class="border-border bg-surface mt-6 rounded-lg border p-6"
+  aria-labelledby="review-heading"
+>
+  <h2 id="review-heading" class="mb-3 text-lg font-semibold">AI review</h2>
+
+  @if (!canRequest()) {
+    <p class="text-muted text-sm">
+      <a
+        routerLink="/login"
+        [queryParams]="{ returnUrl: router.url }"
+        class="text-primary underline"
+        >Log in</a
+      >
+      to request a review.
+    </p>
+  } @else {
+    <div aria-live="polite">
+      @switch (state().kind) {
+        @case ('requesting') {
+          <p class="text-muted text-sm">Requesting a review…</p>
+        }
+      }
+
+      @if (state(); as s) {
+        @if (s.kind === 'waiting') {
+          <p class="text-muted text-sm">
+            Generating…
+            <span class="text-xs">(job {{ s.job.status }}, attempt {{ s.job.attempts }})</span>
+          </p>
+        }
+        @if (s.kind === 'done') {
+          @if (s.job.status === 'succeeded') {
+            @if (isOutdated(s.job)) {
+              <p class="mb-2 rounded-md bg-amber-50 px-3 py-2 text-sm text-amber-900">
+                Generated for version {{ s.job.movieVersion }}; the movie is now at version
+                {{ movieVersion() }}.
+              </p>
+            }
+            <blockquote class="border-primary border-l-4 pl-4 whitespace-pre-line">
+              {{ s.job.review }}
+            </blockquote>
+            @if (s.job.model) {
+              <p class="text-muted mt-2 text-xs">Model: {{ s.job.model }}</p>
+            }
+          } @else if (s.job.status === 'superseded') {
+            <p role="alert" class="text-sm text-amber-900">
+              The movie changed before the review was generated. Request a review of the current
+              version.
+            </p>
+          } @else {
+            <p role="alert" class="text-danger text-sm">
+              Review generation failed after {{ s.job.attempts }} attempts.
+            </p>
+          }
+        }
+        @if (s.kind === 'stalled') {
+          <div
+            role="alert"
+            class="flex flex-wrap items-center gap-3 rounded-md bg-amber-50 px-3 py-2 text-sm text-amber-900"
+          >
+            <span>{{ s.reason }}</span>
+            <button
+              type="button"
+              (click)="resume()"
+              class="rounded border border-amber-400 px-2 py-0.5 font-medium"
+            >
+              Check again
+            </button>
+          </div>
+        }
+        @if (s.kind === 'error') {
+          <p role="alert" class="text-danger rounded-md bg-red-50 px-3 py-2 text-sm">
+            {{ s.message }}
+          </p>
+        }
+      }
+    </div>
+
+    <button
+      type="button"
+      (click)="requestReview()"
+      [disabled]="busy() || throttled()"
+      class="bg-primary hover:bg-primary-hover focus-visible:ring-primary mt-4 rounded-md px-4 py-2 text-sm font-medium text-white focus-visible:ring-2 focus-visible:ring-offset-2 focus-visible:outline-none disabled:cursor-not-allowed disabled:opacity-60"
+    >
+      {{ state().kind === 'done' ? 'Request again' : 'Request review' }}
+    </button>
+  }
+</section>

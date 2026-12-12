@@ -1,0 +1,39 @@
+<div class="bg-surface-muted text-text min-h-screen">
+  <header class="border-border bg-surface border-b">
+    <nav class="mx-auto flex max-w-5xl items-center justify-between px-4 py-3" aria-label="Main">
+      <a routerLink="/" class="text-lg font-semibold">Movies</a>
+
+      <div class="flex items-center gap-4 text-sm" aria-live="polite">
+        @if (!auth.resolved()) {
+          <span class="text-muted">…</span>
+        } @else if (auth.user(); as user) {
+          <a routerLink="/account" class="hover:underline">
+            {{ user.email }} <span class="text-muted">({{ user.role }})</span>
+          </a>
+          <button
+            type="button"
+            (click)="logout()"
+            class="border-border hover:bg-surface-muted focus-visible:ring-primary rounded-md border px-3 py-1.5 focus-visible:ring-2 focus-visible:outline-none"
+          >
+            Log out
+          </button>
+        } @else {
+          <a
+            routerLink="/login"
+            class="bg-primary hover:bg-primary-hover rounded-md px-3 py-1.5 font-medium text-white"
+            >Log in</a
+          >
+        }
+      </div>
+    </nav>
+    @if (auth.loadError() || logoutError()) {
+      <p role="alert" class="text-danger mx-auto max-w-5xl px-4 pb-2 text-sm">
+        {{ logoutError() ?? 'Session status unavailable: ' + auth.loadError() }}
+      </p>
+    }
+  </header>
+
+  <main class="mx-auto max-w-5xl px-4 py-6">
+    <router-outlet />
+  </main>
+</div>

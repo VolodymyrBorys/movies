@@ -1,0 +1,96 @@
+// DTOs of the Movies API (/v1). They mirror the server contract — source of truth:
+// src/modules/{auth,movies,reviews}/*.controller.ts and src/models/movies.ts in the repo root.
+// Dates are RFC 3339 UTC strings with microseconds: kept as strings (a JS Date drops microseconds).
+
+export type UserRole = 'admin' | 'viewer';
+
+export interface SessionUser {
+  id: string;
+  email: string;
+  role: UserRole;
+}
+
+export interface AuthUserResponse {
+  data: { user: SessionUser };
+}
+
+/** GET /v1/auth/me: `user: null` = nobody is logged in (200 since P13 Q4, was 401). */
+export interface MeResponse {
+  data: { user: SessionUser | null };
+}
+
+/** Same values as the API's MOVIE_STATUSES / DB CHECK movies_status_valid. */
+export const MOVIE_STATUSES = ['draft', 'published', 'archived'] as const;
+export type MovieStatus = (typeof MOVIE_STATUSES)[number];
+export type MovieSort = 'asc' | 'desc';
+
+/** One row of GET /v1/movies (`title` added to the API in P13.4). */
+export interface MovieListItem {
+  id: string;
+  title: string;
+  status: MovieStatus;
+  version: number;
+}
+
+export interface MoviePage {
+  data: MovieListItem[];
+  hasMore: boolean;
+  /** Opaque keyset cursor; pass it back unchanged. */
+  nextCursor: string | null;
+}
+
+export interface MovieDetails {
+  id: string;
+  title: string;
+  description: string | null;
+  release_year: number;
+  duration_minutes: number;
+  created_at: string;
+  status: MovieStatus;
+  /** Same value as the ETag. */
+  version: number;
+}
+
+export interface MovieResponse {
+  data: MovieDetails;
+}
+
+export interface UpdateMovieBody {
+  status: MovieStatus;
+}
+
+/** PATCH /v1/movies/:id returns only the changed columns (UPDATE ... RETURNING id, status, version). */
+export interface MovieStatusUpdate {
+  id: string;
+  status: MovieStatus;
+  version: number;
+}
+
+export interface MovieStatusUpdateResponse {
+  data: MovieStatusUpdate;
+}
+
+export type ReviewJobStatus = 'queued' | 'running' | 'succeeded' | 'failed' | 'superseded';
+
+export interface ReviewJob {
+  id: string;
+  movieId: string;
+  movieVersion: number;
+  status: ReviewJobStatus;
+  attempts: number;
+  /** Non-null only when status is "succeeded". */
+  review: string | null;
+  model: string | null;
+  createdAt: string;
+  startedAt: string | null;
+  finishedAt: string | null;
+}
+
+export interface ReviewJobResponse {
+  data: ReviewJob;
+}
+
+/** Error body of every /v1 error response (src/utils/errors.ts). */
+export interface ApiErrorBody {
+  error: { code: string; message: string };
+}
