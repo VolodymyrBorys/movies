@@ -918,7 +918,7 @@ Known risks: losing the MinIO bucket = losing state (Tofu forgets resources) →
 
 ---
 
-### Phase 12 — Auth: own sessions, roles admin/viewer (**closed 2026-12-12**, owner; moved back from `current-phase.md`)
+### Phase 12 — Auth: own sessions, roles admin/viewer (**closed with open items 2026-12-12**, owner; moved back from `current-phase.md`)
 
 _Not in the original roadmap: added by the owner 2026-12-12 as the prerequisite for P13 (Angular UI). Decisions, threat model T1–T14, mechanism, verification table and open items: `docs/progress/auth.md`._
 
