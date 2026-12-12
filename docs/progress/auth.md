@@ -1,0 +1,90 @@
+# Auth (P12) — sessions, roles, threat model
+
+_Technical source of truth for authentication and authorization. Phase plan and checklist: `docs/learning/current-phase.md` (while P12 is active). Status: **P12.0 threat model + schema approved (owner, 2026-12-12); P12.1 migration `migrations/1797064918370_app_users_app_sessions.sql` applied by the owner (2026-12-12, `nebula`); P12.2 password module + CLI written, unit tests green, integration test written (run: owner).**_
+
+## Decisions (owner, 2026-12-12)
+
+| # | Decision | Alternatives rejected |
+|---|---|---|
+| A1 | Own server-side sessions (cookie → `app_sessions` row), not an IdP | OIDC/Keycloak (possible later: replaces only the credential check; session/CSRF/RBAC layer stays), self-issued JWT (revocation, tokens in the browser) |
+| A5 | **No BFF** (owner, 2026-12-12): no separate backend-for-frontend service; the Movies API itself issues and checks the session cookie, the Angular UI (P13) calls `/v1/*` directly on the same origin (Envoy in kind, dev-server proxy on the host) | BFF service between UI and API (extra hop and deployable without a need: there are no third-party tokens to hide from the browser) |
+| A2 | Roles `admin` / `viewer`; reads stay public | everything behind login (breaks k6/MCP, needs machine auth); per-resource ownership (not needed yet) |
+| A3 | Users created by CLI (`npm run users:*`), no public registration | open registration (enumeration, account spam, email verification) |
+| A4 | Sessions in PostgreSQL (primary) | Redis (crash/RDB restore loses or resurrects sessions — the P4.5 class; Redis is cache + limiter); PG + Redis cache (no measured need) |
+
+## Access matrix (target)
+
+| Access | Endpoints |
+|---|---|
+| public | `GET /v1/movies`, `GET /v1/movies/:id`, `GET /v1/review-jobs/:id`, `POST /v1/knowledge-base/search`, `/healthz`, `/readyz`, `/v1/metrics`, `POST /v1/auth/login` |
+| `viewer` or `admin` | `POST /v1/movies/:id/review`, `POST /v1/rag/answer`, `POST /v1/agent/ask`, `POST /v1/auth/logout`, `GET /v1/auth/me` |
+| `admin` | `POST /v1/movies`, `PATCH /v1/movies/:id`, `DELETE /v1/movies/:id` |
+
+Unchanged: MCP server (stdio, in-process, read-only tools) and CLIs (`ingest:documents`, `agent-ask`) do not go through HTTP — trust = local shell access. `/v1/metrics` stays public on the API port (`LAB:` production would scrape on a separate port or behind a NetworkPolicy — in kind only `prometheus-agent` and Envoy reach the api pods, P10.1).
+
+## Threat model
+
+### Assets
+1. Write access to `movies` (data integrity; every write bumps `version`/ETag and invalidates the cache).
+2. Billable / expensive endpoints (review generation, RAG answer, agent) — cost and capacity; today bounded only by the per-IP limiter (P7.5).
+3. Credentials (password hashes) and live sessions.
+4. Availability of the API event loop and the libuv threadpool (scrypt runs there).
+
+### Actors
+- **Anonymous internet client** — can reach every public route, can send arbitrary headers.
+- **Malicious website** visited by a logged-in user (cross-site requests carrying the user's cookie).
+- **Authenticated `viewer`** trying to act as `admin`.
+- **Read access to a DB dump / backup** (not write access).
+- **Operator with shell access** — trusted (runs the CLI, reads logs).
+
+### Threats → mitigations
+
+| # | Threat | Mitigation | Proof (P12.7) |
+|---|---|---|---|
+| T1 | Online password guessing / credential stuffing | `rateLimit("auth_login")` per-IP + global (existing Lua token bucket, fail-closed); slow hash | k6 / curl burst → 429 + `Retry-After` |
+| T2 | Account lockout as DoS | no per-account lockout (deliberate); per-IP + global only | — (decision) |
+| T3 | User enumeration (response body/status, timing) | same 401 `INVALID_CREDENTIALS` for unknown email, wrong password, disabled user; unknown email still runs scrypt against a dummy hash | timing measured: known vs unknown email, p50/p95 within noise |
+| T4 | Offline cracking after a DB dump | scrypt (memory-hard), per-user random salt, params in the hash string (upgradable on login) | unit test: format, verify, param upgrade |
+| T5 | Session theft from a DB dump | DB stores `sha256(token)` only; the 256-bit token exists only in the cookie | test: row holds 32-byte hash ≠ token |
+| T6 | Session theft via XSS (future Angular UI) | cookie `HttpOnly`; token never in JS-readable storage; CSP from `helmet` | header test |
+| T7 | Session theft on the wire | `Secure`; HTTPS at Envoy (P10.3). `LAB:` host dev is plain HTTP — browsers accept `Secure` on `localhost`, curl/k6 ignore it | — |
+| T8 | Session fixation | new token on every login; a token presented at login is never reused | test: old cookie → 401 after re-login |
+| T9 | CSRF (malicious site triggers POST/PATCH/DELETE with the user's cookie) | `SameSite=Strict` + `Origin` check on state-changing methods (allow-list `AUTH_ALLOWED_ORIGINS`; missing `Origin` on a cookie-authenticated unsafe request → reject) | test: foreign/missing `Origin` → 403 `CSRF_REJECTED` |
+| T10 | Privilege escalation viewer → admin | role read from the DB on every request (not from the cookie); `requireRole` on each protected route; route tests per matrix row | route tests: viewer → 403 on movie writes |
+| T11 | Stolen/abandoned session stays valid | idle timeout + absolute timeout; logout deletes the row; `users:disable` / `users:set-password` delete all the user's sessions in the same transaction; auth query also checks `disabled_at IS NULL` | test: disable → next request 401 |
+| T12 | Login storm exhausts the threadpool / memory (scrypt) | login limiter bounds rate; scrypt memory chosen to fit the pod limit (see below) | k6 login storm: latency of other routes, RSS |
+| T13 | Secrets in logs | `cookie` / `set-cookie` already redacted (`logger.ts`); passwords never logged; logs carry `userId`, never email or token | log assertion test |
+| T14 | Cookie scope abuse (subdomain sets/overrides cookie) | `__Host-` prefix (requires `Secure`, `Path=/`, no `Domain`) | header test |
+
+### Out of scope (stated, not mitigated)
+- MFA, password reset by email, account self-service, OAuth/OIDC (possible later step, A1).
+- Per-account anomaly detection, IP reputation, CAPTCHA.
+- Breached-password check (HIBP) — `LAB:` production would add it at `users:create`/`set-password`.
+- Compromised operator / DB write access.
+- Behind Envoy (kind) `req.ip` is Envoy's address (no `trust proxy`): per-IP login bucket degenerates to one shared bucket there. Open item, not fixed in P12.
+- Multi-replica session cache: none needed (PG is the shared store).
+
+## Mechanism (password hashing implemented in P12.2; the rest planned)
+
+- **Password hash (P12.2, `src/modules/auth/password.ts`):** `crypto.scrypt` (`node:crypto`, no dependency), string `$scrypt$ln=15,r=8,p=3$<salt>$<key>` (base64url, no padding; 16-byte salt, 32-byte key); verify with `crypto.timingSafeEqual` using the params stored in the hash; `needsRehash` → upgrade on login (P12.3). Passwords NFKC-normalized before hashing. Policy for new passwords only: 12–256 code points (`LAB:` minimum is a policy value from memory of NIST SP 800-63B, not re-checked). Params read from the DB are bounded (ln ≤ 20, r ≤ 32, p ≤ 16) so a tampered row cannot make one login allocate gigabytes.
+  - Params: OWASP Password Storage Cheat Sheet (checked 2026-12-12) lists N=2^17 r=8 p=1 (128 MiB) and equivalents N=2^16/p=2, **N=2^15/p=3 (32 MiB)**, N=2^14/p=5, N=2^13/p=10 ("similar minimal level of defense", trade-off parallelism vs RAM). Chosen 2^15/p=3: × 4 libuv threads = 128 MiB vs 512 MiB for 2^17 (api pod limit 256 Mi). OWASP prefers Argon2id; scrypt chosen because it is in `node:crypto` (Argon2 needs a native dependency).
+  - Finding: Node's default `maxmem` (32 MiB) rejects N=2^15, r=8 (`ERR_CRYPTO_INVALID_SCRYPT_PARAMS`, OpenSSL needs 128·r·(N+p+2) bytes) — `maxmem` set explicitly to 2× the requirement; a unit test fails without it.
+  - Measured (assistant, laptop, sandbox, 2026-12-12): one hash ≈ 195 ms (p50 of 10, max 202 ms); 8 concurrent → 405 ms wall, i.e. two waves of 4 on the libuv threadpool (`UV_THREADPOOL_SIZE` default 4); RSS 142 MiB in a bare process. Consequence for P12.3/P12.7: login throughput per process ≈ 4 / 0.195 s ≈ 20 logins/s, and logins queue other threadpool users (`dns.lookup`, `fs`, other crypto) — the login limiter must stay well below that.
+- **Users CLI (P12.2, `scripts/users.ts`):** `npm run users:create -- <email> [--role admin|viewer]`, `users:set-password -- <email>`, `users:disable -- <email>`; password never an argument — prompted twice without echo on a TTY, else read from stdin; validation and hashing before connecting to PG. `set-password` and `disable` delete all of the user's sessions in the same transaction (`users.repository.ts`); `disable` is idempotent (first `disabled_at` kept).
+  - Race for P12.3: `UPDATE app_users` takes FOR NO KEY UPDATE, which does not conflict with the FOR KEY SHARE lock of the FK check when a session is inserted → a login that read the user before `disable` commits could insert a session after its DELETE. P12.3: the login INSERT locks the user row `FOR SHARE` and re-checks `disabled_at IS NULL` (and the password hash), and every authenticated request re-checks `disabled_at`.
+- **Session token:** `crypto.randomBytes(32)` → base64url in cookie `__Host-sid`; DB key `sha256(token)`.
+- **Cookie:** `HttpOnly; Secure; SameSite=Strict; Path=/; Max-Age=<absolute TTL>`; parsed from the `Cookie` header by hand (no `cookie-parser`).
+- **Expiry:** absolute = `expires_at` (stored); idle = `last_seen_at + SESSION_IDLE_TTL` (config, checked in the query); `last_seen_at` touched at most once per `SESSION_TOUCH_INTERVAL` (avoids one write per request).
+- **Reads of sessions:** primary only (read-after-write right after login; replica lag would yield a 401).
+- **Cleanup:** worker deletes rows with `expires_at < now()` in batches (like outbox retention). Idle-expired rows are already rejected and linger until `expires_at` (bounded by the absolute TTL; no second index).
+
+## Schema (P12.1, approved 2026-12-12)
+
+Source of truth: `migrations/1797064918370_app_users_app_sessions.sql` — tables `app_users` (id uuid, normalized unique `email`, `password_hash` `$scrypt$…`, `role` admin|viewer, `created_at`, `disabled_at`) and `app_sessions` (PK `token_hash` = 32-byte sha256, FK `user_id` → `app_users` ON DELETE CASCADE, `created_at`, `last_seen_at`, `expires_at`; indexes on `user_id` and `expires_at`). New tables only: no lock on existing tables, deploy-compatible; rollback = Down (destroys users/sessions; revert the P12 code first).
+
+**Naming (2026-12-12):** first attempt `users`/`sessions` failed on `migrate:up` (`relation "users" already exists`; rolled back, nothing applied): the local DB `nebula` holds an unrelated `users` table (integer id, `username`, 6 rows, FKs from `comments`/`photos` with ON DELETE CASCADE — not part of this project, left untouched). Owner deleted that migration file; tables prefixed `app_`. Below, "users"/"sessions" in prose mean `app_users`/`app_sessions`.
+
+Open questions on the schema:
+- No `updated_at` / `password_changed_at` / login audit table: login events go to logs + metric. Add only with a concrete need.
+- `lower()` uses the DB collation; fine for ASCII emails. `LAB:` internationalized emails (IDN, Unicode local parts) are not normalized.
+- Disabled users keep their row (no delete) so job/audit references stay meaningful later.

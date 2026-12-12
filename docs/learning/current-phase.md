@@ -1,22 +1,25 @@
-# Current phase: P5 live drills (RabbitMQ messaging and workers — open items)
+# Current phase: P12 Auth — own sessions, roles (admin/viewer)
 
-_Read at session start. Chosen by the owner 2026-12-12. P5 implementation, guarantees, failure modes and open items: `docs/progress/messaging.md` (record drill results there); P5 steps: `docs/learning/phases.md` → Phase 5. Previous: P1 open-items round closed with open items 2026-12-12 (`phases.md` → Phase 1)._
+_Read at session start. Chosen by the owner 2026-12-12. Decisions, threat model, mechanism and schema: `docs/progress/auth.md`. Previous: P5 live drills round paused before any drill ran (plan kept in `phases.md` → Phase 5 → "Live drills round"). Next after P12: P13 Angular UI (not planned yet)._
 
-**Goal:** turn the P5 "not verified" list into recorded live evidence: graceful shutdown (P5.6), worker/broker outages with their alerts (5.5f) and real inhibition (P1.1), redelivery after a crash (P5.7a), superseded jobs and the DLQ path (P5.4 live run, P5.7b). Short drills first; the ~8 min DLQ drill is optional.
+**Goal:** protect movie writes (admin) and billable endpoints (viewer+) with server-side sessions in PostgreSQL, without new dependencies, and prove each threat-model mitigation (T1–T14) with a test or a drill.
 
-**Prerequisite:** kind workload stopped (its `movies-worker` is a second consumer on `reviews.generate` — found 2026-12-12). Check: `rabbitmqctl list_queues -p / name consumers | grep reviews.generate` → 1 while the host worker runs. Host: `npm run dev`, Prometheus/Alertmanager up, `node scripts/watch-alerts.ts` for the alert drills.
+**Owner decisions (2026-12-12):** A1 own sessions (OIDC possible later, replaces only the credential check); A2 roles admin/viewer, reads public; A3 users via CLI only; A4 sessions in PostgreSQL (primary).
 
-No code changes planned; findings become separate approved tasks.
+**Approvals needed (asked 2026-12-12):** API contract change (writes/billable → 401/403), schema (2 new tables), new env (`SESSION_IDLE_TTL`, `SESSION_ABSOLUTE_TTL`, `SESSION_TOUCH_INTERVAL`, `AUTH_ALLOWED_ORIGINS`, `RATE_LIMIT_LOGIN_*`; owner adds names to `.env.example`), new npm scripts `users:*`. No new dependencies.
 
-**Next task (2026-12-12):** D1 — owner runs A and B (commands: `docs/progress/messaging.md` → P5.6 "Live exercise"; pick two movie ids with `select id from movies order by random() limit 2`), pastes worker log lines (`draining`/`drained`/`Review*`) + `select id, status, attempts from review_jobs order by created_at desc limit 2`; assistant records the result in `messaging.md`.
+**Next task (2026-12-12):** owner runs `npm run test:integration` and `npm run users:create -- <email> --role admin`; then P12.3 (sessions + login/logout/me).
 
-## Drills
+**Order after P12 (owner, 2026-12-12):** P13 Angular UI; open items to revisit: P8 live re-run of the adversarial set, P9 HPA timeline, P10 app-level write idempotency, P11 destroy runbook + trivy gate; **all live drills (P5 D1–D5 and other phases') at the very end.**
 
-- [ ] **D1 SIGTERM drain (P5.6)** — A: `REVIEW_GENERATOR=fake REVIEW_FAKE_LATENCY_MS=10000`, POST review, Ctrl+C within ~5 s → drained, `aborted false`, job `succeeded`. B: latency 60000, Ctrl+C after ~3 s → after 25 s `shutdown_released`, `aborted true`, job `queued` with attempts 0; restart (stub) → `succeeded`, attempts 1. ~2 min.
-- [ ] **D2 worker stopped + superseded (5.5f, P5.4)** — stop the worker; POST review for movie X, then PATCH X (new version); POST review for movie Y. Expect `WorkerDown` (~75 s), `ReviewConsumersMissing` firing in Prometheus but suppressed by `WorkerDown` in Alertmanager (first real inhibition proof). Start the worker → X's job `superseded` (no generation), Y's `succeeded`; alerts resolve. ~3 min.
-- [ ] **D3 broker stopped (5.5f, P5.7c)** — stop RabbitMQ; POST 3 reviews → API answers 202 (never touches the broker), rows wait in `message_outbox`; `RabbitMqDown` (~75 s); worker stays up and reconnects. Start RabbitMQ → all 3 published and `succeeded`, no lost or duplicate jobs. ~3 min.
-- [ ] **D4 crash before ack (P5.7a)** — latency 30000, POST review, `kill -9` the worker mid-generation; restart (stub) → redelivery, `lease_busy` until the 120 s lease expires, then takeover → `succeeded`, attempts 2 (accepted billable duplicate). ~3 min.
-- [ ] **D5 (optional) poison → DLQ (P5.7b, P5.4)** — `REVIEW_FAKE_FAILURE_RATE=1`: retry tiers 10s/30s/2m/5m → after 5 attempts job `failed`, message in `reviews.generate.dlq`, `ReviewDeadLetterQueueNotEmpty` fires. ~8 min passive.
-- [ ] **Closure** — `messaging.md` (Verified vs not, Status, Open items), `phases.md` Phase 5, roadmap, `implementation-status.md`, `CLAUDE.md` if needed.
+## Steps
 
-Not in this round: P5.4b reconciliation (code, plan first), P5.7d/e prefetch and throughput (perf runs), pre-Gemini items.
+- [x] **P12.0** threat model + access matrix + schema proposal — `docs/progress/auth.md` (approved by the owner 2026-12-12)
+- [x] **P12.1** migration `migrations/1797064918370_app_users_app_sessions.sql` (tables prefixed `app_` after a clash with an unrelated local `users` table — `auth.md` → Schema; applied by the owner 2026-12-12)
+- [ ] **P12.2** password module (`crypto.scrypt` N=2^15 r=8 p=3, OWASP-checked, ≈195 ms/hash measured) + CLI `users:create` / `users:set-password` / `users:disable` — code + unit tests done 2026-12-12 (assistant); open: owner runs `npm run test:integration` (new `users.repository.int.test.ts`) and creates a first admin with the CLI
+- [ ] **P12.3** sessions + `POST /v1/auth/login`, `POST /v1/auth/logout`, `GET /v1/auth/me`; login limiter `auth_login`; dummy hash for unknown emails; integration tests (expiry idle/absolute, rotation, revoke)
+- [ ] **P12.4** middleware `authenticate` / `requireRole` / CSRF `Origin` check, wired per the access matrix; rate-limit client bucket by `userId`; route tests (owner)
+- [ ] **P12.5** update HTTP clients broken by 401: k6 scenarios with writes/billable calls, `verify:trace`, drill scripts, integration/route tests (list by grep at this step)
+- [ ] **P12.6** metric `auth_logins_total{outcome}` (pre-created at 0), worker cleanup of expired sessions
+- [ ] **P12.7** proof (owner drills): fixation, CSRF 403, timing known vs unknown email, login 429, disable → 401, k6 login storm (threadpool/RSS)
+- [ ] **Closure** — `auth.md` (verified vs not, open items), `phases.md`, roadmap, `implementation-status.md`, `CLAUDE.md` "Current state"

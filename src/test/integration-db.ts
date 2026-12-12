@@ -29,7 +29,7 @@ export async function resetState(): Promise<void> {
   }
 
   await PG.writeQuery(
-    "TRUNCATE movies, cache_invalidation_outbox, review_jobs, message_outbox, documents RESTART IDENTITY",
+    "TRUNCATE movies, cache_invalidation_outbox, review_jobs, message_outbox, documents, app_users, app_sessions RESTART IDENTITY",
   );
   await REDIS.client.flushDb();
 }

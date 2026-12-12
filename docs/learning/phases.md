@@ -360,6 +360,21 @@ _Implementation, guarantees, failure modes, verification and open items: `docs/p
 - [ ] P5.7 exercises — skipped by the owner 2026-11-27 (open item)
 - [x] P5.8 `docs/progress/messaging.md` (summary, guarantees, failure modes, verified vs not, open items)
 
+#### Live drills round (opened 2026-12-12, **paused by the owner 2026-12-12** before any drill ran; P12 auth took priority — moved back from `current-phase.md`)
+
+Goal: turn the P5 "not verified" list into recorded live evidence. Record results in `docs/progress/messaging.md`. No code changes planned; findings become separate approved tasks.
+
+Prerequisite: kind workload stopped (its `movies-worker` is a second consumer on `reviews.generate`). Check: `rabbitmqctl list_queues -p / name consumers | grep reviews.generate` → 1 while the host worker runs. Host: `npm run dev`, Prometheus/Alertmanager up, `node scripts/watch-alerts.ts` for the alert drills. **After P12:** review POST needs a session (viewer) and movie PATCH an admin session — log in first.
+
+- [ ] **D1 SIGTERM drain (P5.6)** — A: `REVIEW_GENERATOR=fake REVIEW_FAKE_LATENCY_MS=10000`, POST review, Ctrl+C within ~5 s → drained, `aborted false`, job `succeeded`. B: latency 60000, Ctrl+C after ~3 s → after 25 s `shutdown_released`, `aborted true`, job `queued` with attempts 0; restart (stub) → `succeeded`, attempts 1. Commands: `messaging.md` → P5.6 "Live exercise". ~2 min.
+- [ ] **D2 worker stopped + superseded (5.5f, P5.4)** — stop the worker; POST review for movie X, then PATCH X; POST review for movie Y. Expect `WorkerDown` (~75 s), `ReviewConsumersMissing` firing in Prometheus but suppressed by `WorkerDown` in Alertmanager (first real inhibition proof). Start the worker → X's job `superseded`, Y's `succeeded`; alerts resolve. ~3 min.
+- [ ] **D3 broker stopped (5.5f, P5.7c)** — stop RabbitMQ; POST 3 reviews → 202, rows wait in `message_outbox`; `RabbitMqDown` (~75 s); worker reconnects. Start RabbitMQ → all 3 published and `succeeded`, no lost or duplicate jobs. ~3 min.
+- [ ] **D4 crash before ack (P5.7a)** — latency 30000, POST review, `kill -9` the worker mid-generation; restart (stub) → redelivery, `lease_busy` until the 120 s lease expires, then takeover → `succeeded`, attempts 2. ~3 min.
+- [ ] **D5 (optional) poison → DLQ (P5.7b, P5.4)** — `REVIEW_FAKE_FAILURE_RATE=1`: retry tiers 10s/30s/2m/5m → after 5 attempts job `failed`, message in `reviews.generate.dlq`, `ReviewDeadLetterQueueNotEmpty` fires. ~8 min passive.
+- [ ] **Closure** — `messaging.md`, this section, roadmap, `implementation-status.md`, `CLAUDE.md` if needed.
+
+Not in this round: P5.4b reconciliation (code, plan first), P5.7d/e prefetch and throughput, pre-Gemini items.
+
 #### Phase plan (moved verbatim from `docs/learning-roadmap.md`, 2026-11-23)
 
 
