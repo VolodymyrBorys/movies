@@ -85,7 +85,7 @@ Record outcomes (time to fire, time to resolve, surprises) at the bottom of this
 ## Known limitations
 
 - Single Prometheus, local volume, 7d retention; no remote storage, no HA.
-- Alertmanager has only a `null` receiver: alerts are visible in its UI, nothing is sent.
+- Alertmanager has a `null` receiver for every alert except `Watchdog` (webhook to the local `scripts/deadman.ts`, P1.3): alerts are visible in its UI, nothing is sent out. Inhibit rules since P1.1.
 - `/v1/metrics` is unauthenticated and on the same port as the API.
 - Thresholds (5% errors, 500 ms p99, 120 s outbox age) are guesses until P2 load tests.
 - Node.js default metrics carry a double prefix (`nodejs_nodejs_*`) because the app registers them with `prefix: "nodejs_"`. Renaming would change metric names; left as is.
@@ -457,6 +457,7 @@ Which alerts have been **seen firing live** (Prometheus/Alertmanager, not promto
 
 | Alert | Live evidence | Status |
 | --- | --- | --- |
+| `Watchdog` (P1.3) | always firing; heartbeat loss detected live with Alertmanager stopped 2026-12-12 (ALARM 55 s after stop with a 60 s timeout) | ✅ (Prometheus-stopped case not run) |
 | `MoviesApiDown` | drill 2026-11-19 (fire 62 s pending, resolve ~10 s); ALERTS 7d | ✅ fired + resolved |
 | `RedisDown` | drill 2026-11-17 (62 s, resolve 20 s); ALERTS 7d | ✅ |
 | `CacheErrors` | drill 2026-11-17 (300 s, resolves after the 5m window); ALERTS 7d | ✅ |
@@ -541,4 +542,18 @@ _(date · drill · fired after · resolved after · notes)_
   checked before the Stale alerts fired: only `PostgresDown`), resolve timings (watcher
   summary not captured). After `brew services start` the launchd label is
   `sh.brew.postgresql@17` (was `homebrew.mxcl.…`) — check `launchctl list | grep postgres`
-  before the next bootout.
+  before the next bootout. Fix: refused/lost PG connections → 503 (`fromDatabaseError`,
+  unit-tested; not re-checked live — run 2 skipped by the owner).
+- 2026-12-12 · P1.1 inhibition, synthetic (owner) · posted `PostgresDown`,
+  `OutboxBacklogStale`, `HighErrorRatio` (label `drill=p1-1`) to `/api/v2/alerts` →
+  `OutboxBacklogStale suppressed inhibitedBy=1`, `PostgresDown` and `HighErrorRatio` active
+  (symptoms are never inhibited). Proves the Alertmanager config, not the timing in a real
+  outage.
+- 2026-12-12 · P1.3 Watchdog, Alertmanager stopped (owner, receiver with
+  `DEADMAN_TIMEOUT_S=60`) · first heartbeat 11 s after the receiver started (bound to
+  127.0.0.1 → `host.docker.internal` from the container reaches the host loopback on Docker
+  Desktop: hypothesis confirmed) · last beat 08:08:24, Alertmanager stopped 08:08:33 →
+  `ALARM` 08:09:28 (64 s after the last beat, 55 s after the stop) · started 08:09:32 →
+  `RECOVERED` 08:10:25 (53 s: Prometheus re-sends the firing Watchdog within its 1m resend
+  delay, `group_wait: 0s`). Not run: Prometheus-stopped case (expected ~4 min `endsAt` +
+  timeout; skipped by the owner).

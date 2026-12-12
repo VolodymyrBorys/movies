@@ -32,7 +32,26 @@ _Reference, not read at session start. Moved verbatim from `docs/learning-roadma
 
 ---
 
-### Phase 1 — Metrics, dashboards and alerting (**in progress — current phase**)
+### Phase 1 — Metrics, dashboards and alerting (**closed with open items 2026-12-12**, owner decision; open-items round moved back from `current-phase.md`)
+
+**Closure (owner, 2026-12-12).** Open-items round P1.0–P1.6 (plan approved 2026-12-12; drill log, inventory, runbooks: `docs/progress/observability.md`):
+
+- [x] **P1.0 alert inventory** — `observability.md` → "Alert inventory": seen firing live with a record: `MoviesApiDown`, `RedisDown`, `CacheErrors`, `PostgresReplicaReplayStalled`, `Watchdog`; ALERTS 7d only: `WorkerDown`, `RateLimiterUnavailable`; `PostgresDown` live (run 1) — everything else promtool-only.
+- [x] **P1.1 inhibition** — `observability/alertmanager/alertmanager.yml`: `PostgresDown` → `PgPoolWaiting`, `(Message)OutboxBacklogTooOld/Stale`; `RabbitMqDown` → `MessageOutboxBacklogTooOld`, `ReviewConsumersMissing`, `ReviewQueueBacklog`; `WorkerDown` → `MessageOutbox*`, `ReviewConsumersMissing`, `ReviewQueueBacklog`; `RedisDown` → `CacheErrors`. Owner-approved deviations: user-facing symptoms (`HighErrorRatio`, SLO burn, `HighLatencyP99`, `RateLimiterUnavailable`) are never inhibited (a false-positive `PostgresDown` from a broken exporter, 2026-11-17, must not hide user impact); no `MoviesApiDown` rule. `amtool check-config` SUCCESS; proven with synthetic alerts (`OutboxBacklogStale` suppressed by `PostgresDown`, `HighErrorRatio` active), not in a real outage.
+- [~] **P1.2 PostgreSQL stopped — run 1 only (partial).** Clean stop = `launchctl bootout` + `pg_ctl stop -m fast` (launchd `keepalive`); `PostgresDown` fired (16 s pending + 62 s), `OutboxBacklogStale`/`MessageOutboxBacklogStale` fired (~3.2 min), app survived, `/readyz` 503. **Finding fixed:** GET returned 500 while PG was down → `fromDatabaseError` maps refused connections (`ECONNREFUSED` incl. `AggregateError`, `57P03`, `08001/08004`) → 503 `DEPENDENCY_UNAVAILABLE` + `Retry-After`, lost connections (`57P01/57P02`, `08000/08003/08006`, `ECONNRESET`) → 503 without it (unit + route tests). Run 2 skipped (owner).
+- [x] **P1.3 watchdog** — rule `Watchdog` (`vector(1)`) → Alertmanager webhook every 1m → `node scripts/deadman.ts` (logic `src/utils/heartbeat-monitor.ts`, unit-tested; `LAB:` local receiver, nobody watches it). Live: Alertmanager stopped → ALARM after 55 s (timeout 60 s), RECOVERED 53 s after start; `host.docker.internal` → host loopback confirmed.
+- [ ] P1.4 Redis stopped + PATCH (`OutboxBacklogTooOld`), P1.5 errors/latency on `GET /v1/movies` (lock drill) — deferred (owner: drill waits).
+
+Open at closure (pick up as separate tasks):
+
+1. Not proven live: `HighErrorRatio`, `HighLatencyP99`, SLO fast/slow burn for the list, `OutboxBacklogTooOld`, `PgPoolWaiting`, `ExporterDown`; resolve timings of `PostgresDown`/Stale alerts; inhibition in a real outage; the new 503 mapping against a stopped PG. Deferred drills: P1.2 run 2 (PG down ≥ 8 min; check Alertmanager after the Stale alerts fire; `curl -i` a GET by id → 503 + `Retry-After`); P1.4 (Redis stopped + PATCH → `OutboxBacklogTooOld` after 120 s + `for: 2m`); P1.5 (low-rate k6 on `GET /v1/movies` + `LOCK TABLE movies IN ACCESS EXCLUSIVE MODE` 5–7 min → reads hit `lock_timeout` → 503 `RESOURCE_LOCKED`: which of `HighErrorRatio`, `HighLatencyP99`, SLO fast burn, `PgPoolWaiting` fire).
+2. Watchdog with Prometheus stopped not run (expected ~4 min `endsAt` + receiver timeout ≈ 7 min).
+3. pg's code-less `Connection terminated unexpectedly` (socket closed without a server message) still maps to 500 — add a message match only if seen live.
+4. Overlap `HighErrorRatio`/`HighLatencyP99` vs SLO alerts still undecided (`observability.md` → Known limitations).
+5. Alerts of other phases never seen firing live (P3 replication, P4 OOM, P5 messaging, P7 RAG, P10 Envoy) — listed in the inventory, owned by those phases' open items.
+6. Kind workload must be stopped during host drills (found 2026-12-12: kind worker competes for `reviews.generate`/`documents.ingest`).
+
+#### Status history (before the 2026-12-12 round)
 
 **Status (2026-11-17).** Details, runbooks and drill log: `docs/progress/observability.md`.
 
