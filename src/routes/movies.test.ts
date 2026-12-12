@@ -28,7 +28,16 @@ vi.mock("../infrastructure/redis.ts", () => ({
   },
 }));
 
+// P12.4: protected routes need a session; the mocked AuthService maps the test cookie to an
+// admin (401/403/CSRF per route: route-protection.test.ts).
+vi.mock("../modules/auth/auth.service.ts", async () => {
+  const { TEST_ADMIN } = await import("../test/http-auth.ts");
+  return { authService: { authenticate: async () => TEST_ADMIN } };
+});
+
 const { app } = await import("../app.ts");
+const { signedIn } = await import("../test/http-auth.ts");
+const api = signedIn(app);
 const { PG } = await import("../infrastructure/postgres.ts");
 const { REDIS } = await import("../infrastructure/redis.ts");
 const { encodeMovieCursor } = await import("../modules/movies/cursor.ts");
@@ -225,7 +234,7 @@ describe("PATCH /v1/movies/:id", () => {
   }
 
   it("rejects a non-uuid id with 400 and does not hit storage", async () => {
-    const res = await request(app).patch("/v1/movies/42").send({ status: "published" });
+    const res = await api.patch("/v1/movies/42").send({ status: "published" });
 
     expect(res.status).toBe(400);
     expect(res.body.error.code).toBe("VALIDATION_ERROR");
@@ -235,7 +244,7 @@ describe("PATCH /v1/movies/:id", () => {
   it.each([["deleted"], [""], ["Published"]])(
     "rejects status %j outside the enum with 400 and does not hit storage",
     async (status) => {
-      const res = await request(app).patch(`/v1/movies/${ID1}`).send({ status });
+      const res = await api.patch(`/v1/movies/${ID1}`).send({ status });
 
       expect(res.status).toBe(400);
       expect(res.body.error.code).toBe("VALIDATION_ERROR");
@@ -246,7 +255,7 @@ describe("PATCH /v1/movies/:id", () => {
   it("updates the movie and enqueues invalidation in the same transaction", async () => {
     const query = fakeTransaction([{ id: ID1, status: "published", version: 2 }]);
 
-    const res = await request(app)
+    const res = await api
       .patch(`/v1/movies/${ID1}`)
       .send({ status: "published" });
 
@@ -272,7 +281,7 @@ describe("PATCH /v1/movies/:id", () => {
   it("returns 404 and enqueues nothing when the movie does not exist", async () => {
     const query = fakeTransaction([]);
 
-    const res = await request(app)
+    const res = await api
       .patch(`/v1/movies/${ID1}`)
       .send({ status: "published" });
 
@@ -285,7 +294,7 @@ describe("PATCH /v1/movies/:id", () => {
     it("applies the update when If-Match carries the current version", async () => {
       const query = fakeTransaction([{ id: ID1, status: "published", version: 3 }]);
 
-      const res = await request(app)
+      const res = await api
         .patch(`/v1/movies/${ID1}`)
         .set("If-Match", '"2"')
         .send({ status: "published" });
@@ -303,7 +312,7 @@ describe("PATCH /v1/movies/:id", () => {
     it("returns 412, writes no outbox event and skips invalidation on a version mismatch", async () => {
       const query = fakeTransaction([], true);
 
-      const res = await request(app)
+      const res = await api
         .patch(`/v1/movies/${ID1}`)
         .set("If-Match", '"1"')
         .send({ status: "published" });
@@ -323,7 +332,7 @@ describe("PATCH /v1/movies/:id", () => {
     it("returns 404 (not 412) when the movie does not exist", async () => {
       fakeTransaction([], false);
 
-      const res = await request(app)
+      const res = await api
         .patch(`/v1/movies/${ID1}`)
         .set("If-Match", '"1"')
         .send({ status: "published" });
@@ -335,7 +344,7 @@ describe("PATCH /v1/movies/:id", () => {
     it('treats "*" as "must exist" (no version check)', async () => {
       const query = fakeTransaction([{ id: ID1, status: "published", version: 5 }]);
 
-      const res = await request(app)
+      const res = await api
         .patch(`/v1/movies/${ID1}`)
         .set("If-Match", "*")
         .send({ status: "published" });
@@ -347,7 +356,7 @@ describe("PATCH /v1/movies/:id", () => {
     it("returns 412 for a weak tag (never matches under strong comparison)", async () => {
       const query = fakeTransaction([], true);
 
-      const res = await request(app)
+      const res = await api
         .patch(`/v1/movies/${ID1}`)
         .set("If-Match", 'W/"2"')
         .send({ status: "published" });
@@ -357,7 +366,7 @@ describe("PATCH /v1/movies/:id", () => {
     });
 
     it("rejects a malformed If-Match with 400 before touching storage", async () => {
-      const res = await request(app)
+      const res = await api
         .patch(`/v1/movies/${ID1}`)
         .set("If-Match", "2")
         .send({ status: "published" });
@@ -480,7 +489,7 @@ describe("POST /v1/movies", () => {
   it("creates a movie with defaults, enqueues invalidation in the same transaction, returns 201", async () => {
     const query = fakeTransaction();
 
-    const res = await request(app).post("/v1/movies").send(valid);
+    const res = await api.post("/v1/movies").send(valid);
 
     expect(res.status).toBe(201);
     expect(res.headers.location).toBe(`/v1/movies/${ID1}`);
@@ -514,7 +523,7 @@ describe("POST /v1/movies", () => {
   it("passes description and an explicit status through", async () => {
     const query = fakeTransaction();
 
-    const res = await request(app)
+    const res = await api
       .post("/v1/movies")
       .send({ ...valid, description: "Linguist meets heptapods", status: "published" });
 
@@ -532,7 +541,7 @@ describe("POST /v1/movies", () => {
     fakeTransaction();
     invalidate.mockRejectedValue(new Error("redis down"));
 
-    const res = await request(app).post("/v1/movies").send(valid);
+    const res = await api.post("/v1/movies").send(valid);
 
     expect(res.status).toBe(201);
   });
@@ -550,7 +559,7 @@ describe("POST /v1/movies", () => {
     ["client-supplied id", { ...valid, id: ID2 }],
     ["client-supplied version", { ...valid, version: 7 }],
   ])("rejects %s with 400 and does not hit storage", async (_name, body) => {
-    const res = await request(app).post("/v1/movies").send(body);
+    const res = await api.post("/v1/movies").send(body);
 
     expect(res.status).toBe(400);
     expect(res.body.error.code).toBe("VALIDATION_ERROR");
@@ -571,7 +580,7 @@ describe("DELETE /v1/movies/:id", () => {
   }
 
   it("rejects a non-uuid id with 400 and does not hit storage", async () => {
-    const res = await request(app).delete("/v1/movies/42");
+    const res = await api.delete("/v1/movies/42");
 
     expect(res.status).toBe(400);
     expect(res.body.error.code).toBe("VALIDATION_ERROR");
@@ -581,7 +590,7 @@ describe("DELETE /v1/movies/:id", () => {
   it("deletes the movie, enqueues invalidation in the same transaction, returns 204", async () => {
     const query = fakeTransaction([{ id: ID1 }]);
 
-    const res = await request(app).delete(`/v1/movies/${ID1}`);
+    const res = await api.delete(`/v1/movies/${ID1}`);
 
     expect(res.status).toBe(204);
     expect(res.text).toBe("");
@@ -604,7 +613,7 @@ describe("DELETE /v1/movies/:id", () => {
     fakeTransaction([{ id: ID1 }]);
     invalidate.mockRejectedValue(new Error("redis down"));
 
-    const res = await request(app).delete(`/v1/movies/${ID1}`);
+    const res = await api.delete(`/v1/movies/${ID1}`);
 
     expect(res.status).toBe(204);
   });
@@ -612,7 +621,7 @@ describe("DELETE /v1/movies/:id", () => {
   it("returns 404 and enqueues nothing when the movie does not exist", async () => {
     const query = fakeTransaction([]);
 
-    const res = await request(app).delete(`/v1/movies/${ID1}`);
+    const res = await api.delete(`/v1/movies/${ID1}`);
 
     expect(res.status).toBe(404);
     expect(res.body.error.code).toBe("MOVIE_NOT_FOUND");
@@ -643,7 +652,7 @@ describe("HTTP metrics route label", () => {
       const res =
         method === "GET"
           ? await request(app).get(url)
-          : await request(app).patch(url).send({ status: "published" });
+          : await api.patch(url).send({ status: "published" });
 
       expect(String(res.status)).toBe(status);
       expect(

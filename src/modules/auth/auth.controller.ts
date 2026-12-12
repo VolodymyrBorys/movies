@@ -1,5 +1,6 @@
 import type { Request, Response } from "express";
 import { AppError } from "../../utils/errors.ts";
+import { unauthenticated } from "./auth.middleware.ts";
 import { authService } from "./auth.service.ts";
 import { clearSessionCookieHeader, readSessionCookie, sessionCookieHeader } from "./session-token.ts";
 import type { SessionUser } from "./sessions.repository.ts";
@@ -10,10 +11,6 @@ import type { LoginBody } from "./validation/login.ts";
 
 export interface AuthUserResponse {
   data: { user: SessionUser };
-}
-
-export function unauthenticated(): AppError {
-  return new AppError("Authentication required", { code: "UNAUTHENTICATED", statusCode: 401 });
 }
 
 /** POST /v1/auth/login → 200 + Set-Cookie, or 401 INVALID_CREDENTIALS (same for every failure). */

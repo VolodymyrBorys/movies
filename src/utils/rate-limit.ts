@@ -22,9 +22,10 @@ import { AppError } from "./errors.ts";
 // Owner decisions (2026-12-02):
 // - Redis unavailable → fail-CLOSED: 503 RATE_LIMIT_UNAVAILABLE. Unbounded spend is worse
 //   than an unavailable optional feature. Only these routes; readiness ignores Redis.
-// - Client = req.ip. LAB: simplified — no auth, so an IP is the only identity; behind a
-//   proxy (P10) Express needs `trust proxy`, otherwise every client shares the proxy's
-//   bucket. Production would key on an authenticated principal / API key.
+// - Client = the signed-in user (`user:<id>`, P12.4: every billable route requires a session)
+//   or, without one (login), req.ip. LAB: behind a proxy (P10) Express needs `trust proxy`,
+//   otherwise every IP-keyed client shares the proxy's bucket. The env names still say
+//   PER_IP; they mean per client.
 // - Mounted after request validation: an invalid request (400) spends no token.
 
 export const apiRateLimiter = new RateLimiter((args) => REDIS.client.sendCommand([...args]));
@@ -38,7 +39,7 @@ export function rateLimit(
 
   return async (req: Request, res: Response, next: NextFunction): Promise<void> => {
     const checks: BucketCheck[] = [
-      { key: rateLimitKey(route, `ip:${req.ip ?? "unknown"}`), policy: limits.perClient, cost: 1 },
+      { key: rateLimitKey(route, clientScope(req, res)), policy: limits.perClient, cost: 1 },
       { key: rateLimitKey(route, "global"), policy: limits.global, cost: 1 },
     ];
 
@@ -81,6 +82,11 @@ export function rateLimit(
       }),
     );
   };
+}
+
+function clientScope(req: Request, res: Response): string {
+  const userId = res.locals?.authUser?.id;
+  return userId !== undefined ? `user:${userId}` : `ip:${req.ip ?? "unknown"}`;
 }
 
 function record(route: RateLimitedRoute, outcome: RateLimitOutcome): void {

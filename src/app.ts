@@ -36,10 +36,10 @@ app.use(
       if (res.statusCode >= 400) return "warn";
       return "info";
     },
-    customProps(req) {
-      return {
-        requestId: req.id,
-      };
+    customProps(req, res) {
+      // userId (P12.4) is set by requireRole on protected routes; logged at response time.
+      const userId = (res as express.Response).locals?.authUser?.id;
+      return userId === undefined ? { requestId: req.id } : { requestId: req.id, userId };
     },
   }),
 );

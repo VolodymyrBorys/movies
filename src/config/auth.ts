@@ -51,3 +51,39 @@ export function loadSessionConfig(source: NodeJS.ProcessEnv): SessionConfig {
 }
 
 export const sessionConfig: SessionConfig = loadSessionConfig(process.env);
+
+// CSRF allow-list (P12.4, threat T9): origins whose pages may send state-changing requests
+// with the session cookie. Comma-separated; each entry is normalized to scheme://host[:port]
+// the way browsers serialize the `Origin` header (lower-case, default port dropped).
+// Defaults: the host API (3000), the Angular dev server (4200, P13), the kind edge (8443).
+// LAB: production sets this explicitly to the one public origin.
+export const DEFAULT_ALLOWED_ORIGINS =
+  "http://localhost:3000,http://127.0.0.1:3000,http://localhost:4200,https://localhost:8443,https://127.0.0.1:8443";
+
+export function loadAllowedOrigins(source: NodeJS.ProcessEnv): ReadonlySet<string> {
+  const raw = source.AUTH_ALLOWED_ORIGINS ?? DEFAULT_ALLOWED_ORIGINS;
+  const origins = new Set<string>();
+
+  for (const entry of raw.split(",").map((value) => value.trim()).filter((value) => value !== "")) {
+    let url: URL;
+    try {
+      url = new URL(entry);
+    } catch {
+      throw new Error(`Invalid session configuration: AUTH_ALLOWED_ORIGINS: "${entry}" is not a URL`);
+    }
+    const originOnly = url.pathname === "/" && url.search === "" && url.hash === "" && url.username === "" && !entry.includes("*");
+    if ((url.protocol !== "http:" && url.protocol !== "https:") || !originOnly) {
+      throw new Error(
+        `Invalid session configuration: AUTH_ALLOWED_ORIGINS: "${entry}" must be an origin (scheme://host[:port], no path)`,
+      );
+    }
+    origins.add(url.origin);
+  }
+
+  if (origins.size === 0) {
+    throw new Error("Invalid session configuration: AUTH_ALLOWED_ORIGINS: at least one origin is required");
+  }
+  return origins;
+}
+
+export const allowedOrigins: ReadonlySet<string> = loadAllowedOrigins(process.env);

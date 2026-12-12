@@ -35,7 +35,16 @@ vi.mock("../modules/agent/agent-loop.ts", async (importOriginal) => ({
   runAgent,
 }));
 
+// P12.4: protected routes need a session; the mocked AuthService maps the test cookie to an
+// admin (401/403/CSRF per route: route-protection.test.ts).
+vi.mock("../modules/auth/auth.service.ts", async () => {
+  const { TEST_ADMIN } = await import("../test/http-auth.ts");
+  return { authService: { authenticate: async () => TEST_ADMIN } };
+});
+
 const { app } = await import("../app.ts");
+const { signedIn } = await import("../test/http-auth.ts");
+const api = signedIn(app);
 const { metricValue } = await import("../test/metric-value.ts");
 const { agentBusyRejectionsTotal, rateLimitDecisionsTotal } = await import("../infrastructure/metrics.ts");
 
@@ -71,7 +80,7 @@ beforeEach(() => {
 
 describe("POST /v1/agent/ask", () => {
   it("answers 200 with the public shape; the loop gets the trimmed question and a signal", async () => {
-    const response = await request(app).post(PATH).send({ question: "  Show the newest movie  " });
+    const response = await api.post(PATH).send({ question: "  Show the newest movie  " });
 
     expect(response.status).toBe(200);
     expect(response.headers["x-request-id"]).toBeDefined();
@@ -95,7 +104,7 @@ describe("POST /v1/agent/ask", () => {
   it("answers 200 with answer null when the run stopped on a limit", async () => {
     runAgent.mockResolvedValue({ ...answered, stopReason: "budget", answer: null });
 
-    const response = await request(app).post(PATH).send({ question: "q" });
+    const response = await api.post(PATH).send({ question: "q" });
 
     expect(response.status).toBe(200);
     expect(response.body.data).toMatchObject({ answer: null, stopReason: "budget" });
@@ -107,7 +116,7 @@ describe("POST /v1/agent/ask", () => {
     ["unknown field (limits are server config)", { question: "q", maxSteps: 10 }],
     ["too long", { question: "x".repeat(2_001) }],
   ])("400 for %s, without running the agent or the limiter", async (_name, body) => {
-    const response = await request(app).post(PATH).send(body);
+    const response = await api.post(PATH).send(body);
 
     expect(response.status).toBe(400);
     expect(runAgent).not.toHaveBeenCalled();
@@ -121,7 +130,7 @@ describe("POST /v1/agent/ask", () => {
   ] as const)("maps %j to %i", async (overrides, status, code) => {
     runAgent.mockResolvedValue({ ...answered, answer: null, ...overrides });
 
-    const response = await request(app).post(PATH).send({ question: "q" });
+    const response = await api.post(PATH).send({ question: "q" });
 
     expect(response.status).toBe(status);
     expect(response.body.error).toMatchObject({ code });
@@ -132,7 +141,7 @@ describe("POST /v1/agent/ask", () => {
     const before = await metricValue(rateLimitDecisionsTotal, { route: "agent_ask", outcome: "limited_client" });
     sendCommand.mockResolvedValue([0, 7_000, 0, 10]);
 
-    const response = await request(app).post(PATH).send({ question: "q" });
+    const response = await api.post(PATH).send({ question: "q" });
 
     expect(response.status).toBe(429);
     expect(response.headers["retry-after"]).toBe("7");
@@ -145,11 +154,11 @@ describe("POST /v1/agent/ask", () => {
     runAgent.mockImplementationOnce(() => new Promise<RunResult>((resolve) => (finish = resolve)));
     const before = await metricValue(agentBusyRejectionsTotal);
 
-    const first = request(app).post(PATH).send({ question: "first" }).then((r) => r);
+    const first = api.post(PATH).send({ question: "first" }).then((r) => r);
     // Wait until the first request holds the slot.
     await vi.waitFor(() => expect(runAgent).toHaveBeenCalledTimes(1));
 
-    const second = await request(app).post(PATH).send({ question: "second" });
+    const second = await api.post(PATH).send({ question: "second" });
     expect(second.status).toBe(503);
     expect(second.body.error).toMatchObject({ code: "AGENT_BUSY" });
     expect(second.headers["retry-after"]).toBe("15");
@@ -159,14 +168,14 @@ describe("POST /v1/agent/ask", () => {
     expect((await first).status).toBe(200);
 
     // The slot is free again.
-    const third = await request(app).post(PATH).send({ question: "third" });
+    const third = await api.post(PATH).send({ question: "third" });
     expect(third.status).toBe(200);
   });
 
   it("frees the slot when the run throws (500)", async () => {
     runAgent.mockRejectedValueOnce(new RangeError("bug"));
 
-    expect((await request(app).post(PATH).send({ question: "q" })).status).toBe(500);
-    expect((await request(app).post(PATH).send({ question: "q" })).status).toBe(200);
+    expect((await api.post(PATH).send({ question: "q" })).status).toBe(500);
+    expect((await api.post(PATH).send({ question: "q" })).status).toBe(200);
   });
 });

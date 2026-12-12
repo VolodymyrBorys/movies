@@ -31,10 +31,11 @@ const config = {
   },
 };
 
-function fakeRes() {
+function fakeRes(authUserId?: string) {
   const headers = new Map<string, string>();
   const res = {
     setHeader: (name: string, value: string) => headers.set(name, value),
+    locals: authUserId === undefined ? {} : { authUser: { id: authUserId, email: "u@test.io", role: "viewer" } },
   } as unknown as Response;
   return { res, headers };
 }
@@ -42,9 +43,10 @@ function fakeRes() {
 async function run(
   consume: (checks: readonly BucketCheck[]) => Promise<RateLimitDecision>,
   req: { ip: string | undefined } = { ip: "10.0.0.1" },
+  authUserId?: string,
 ) {
   const limiter = { consume: vi.fn(consume) };
-  const { res, headers } = fakeRes();
+  const { res, headers } = fakeRes(authUserId);
   const next = vi.fn<(error?: unknown) => void>();
   await rateLimit("rag_answer", limiter, config)(
     req as Request,
@@ -131,6 +133,19 @@ describe("rateLimit middleware", () => {
     });
     expect(headers.size).toBe(0);
     expect(await delta("error")).toBe(1);
+  });
+
+  it("keys the client bucket on the signed-in user, not the IP (P12.4)", async () => {
+    const { limiter } = await run(
+      async () => ({ allowed: true, retryAfterMs: 0, remaining: [9, 59] }),
+      { ip: "10.0.0.1" },
+      "user-42",
+    );
+
+    expect(limiter.consume.mock.calls[0]?.[0]?.map((check) => check.key)).toEqual([
+      "rl:{rag_answer}:user:user-42",
+      "rl:{rag_answer}:global",
+    ]);
   });
 
   it("uses one shared bucket when the IP is unknown", async () => {

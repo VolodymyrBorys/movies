@@ -36,7 +36,16 @@ vi.mock("../modules/rag/generation/movie-review-generation.service.ts", () => ({
   movieReviewGenerationService: { generate },
 }));
 
+// P12.4: protected routes need a session; the mocked AuthService maps the test cookie to an
+// admin (401/403/CSRF per route: route-protection.test.ts).
+vi.mock("../modules/auth/auth.service.ts", async () => {
+  const { TEST_ADMIN } = await import("../test/http-auth.ts");
+  return { authService: { authenticate: async () => TEST_ADMIN } };
+});
+
 const { app } = await import("../app.ts");
+const { signedIn } = await import("../test/http-auth.ts");
+const api = signedIn(app);
 const { PG } = await import("../infrastructure/postgres.ts");
 
 const readQuery = vi.mocked(PG.readQuery);
@@ -99,7 +108,7 @@ describe("POST /v1/movies/:id/review (async job)", () => {
   it("is rate limited: 429 + Retry-After before any database work (P7.5)", async () => {
     sendCommand.mockResolvedValue([0, 1_000, 0, 100]);
 
-    const res = await request(app).post(PATH);
+    const res = await api.post(PATH);
 
     expect(res.status).toBe(429);
     expect(res.headers["retry-after"]).toBe("1");
@@ -111,11 +120,12 @@ describe("POST /v1/movies/:id/review (async job)", () => {
   it("checks the review route's own buckets", async () => {
     fakeTransaction({ inserted: [jobRow()] });
 
-    await request(app).post(PATH);
+    await api.post(PATH);
 
     const args = sendCommand.mock.calls[0]?.[0] as string[] | undefined;
     expect(args?.slice(3, 5)).toEqual([
-      expect.stringMatching(/^rl:\{movie_review\}:ip:/),
+      // P12.4: the client bucket is the signed-in user, not the IP.
+      "rl:{movie_review}:user:00000000-0000-4000-8000-00000000000a",
       "rl:{movie_review}:global",
     ]);
   });
@@ -123,7 +133,7 @@ describe("POST /v1/movies/:id/review (async job)", () => {
   it("creates a job for the current movie version: 202 + Location, camelCase body", async () => {
     fakeTransaction({ inserted: [jobRow()] });
 
-    const res = await request(app).post(PATH);
+    const res = await api.post(PATH);
 
     expect(res.status).toBe(202);
     expect(res.headers.location).toBe(`/v1/review-jobs/${JOB_ID}`);
@@ -146,7 +156,7 @@ describe("POST /v1/movies/:id/review (async job)", () => {
   it("inserts the job for the version it read and review.requested in the same transaction", async () => {
     const query = fakeTransaction({ inserted: [jobRow()] });
 
-    await request(app).post(PATH);
+    await api.post(PATH);
 
     expect(transaction).toHaveBeenCalledTimes(1);
     expect(calls(query, /INSERT INTO review_jobs/)[0]?.[1]).toEqual([MOVIE_ID, 3]);
@@ -170,7 +180,7 @@ describe("POST /v1/movies/:id/review (async job)", () => {
   it("never calls the review generator (the worker does, P5.4)", async () => {
     fakeTransaction({ inserted: [jobRow()] });
 
-    await request(app).post(PATH);
+    await api.post(PATH);
 
     expect(generate).not.toHaveBeenCalled();
   });
@@ -180,7 +190,7 @@ describe("POST /v1/movies/:id/review (async job)", () => {
     async (status) => {
       const query = fakeTransaction({ inserted: [], existing: [jobRow({ status })] });
 
-      const res = await request(app).post(PATH);
+      const res = await api.post(PATH);
 
       expect(res.status).toBe(202);
       expect(res.headers.location).toBe(`/v1/review-jobs/${JOB_ID}`);
@@ -200,7 +210,7 @@ describe("POST /v1/movies/:id/review (async job)", () => {
     });
     const query = fakeTransaction({ inserted: [], existing: [succeeded] });
 
-    const res = await request(app).post(PATH);
+    const res = await api.post(PATH);
 
     expect(res.status).toBe(200);
     expect(res.headers.location).toBe(`/v1/review-jobs/${JOB_ID}`);
@@ -227,7 +237,7 @@ describe("POST /v1/movies/:id/review (async job)", () => {
     });
     transaction.mockImplementation(async (callback) => callback({ query } as never));
 
-    const res = await request(app).post(PATH);
+    const res = await api.post(PATH);
 
     expect(res.status).toBe(202);
     expect(insertRound).toBe(2);
@@ -237,7 +247,7 @@ describe("POST /v1/movies/:id/review (async job)", () => {
   it("gives up after 2 rounds with a 500 (bounded, no endless loop)", async () => {
     const query = fakeTransaction({ inserted: [], existing: [] });
 
-    const res = await request(app).post(PATH);
+    const res = await api.post(PATH);
 
     expect(res.status).toBe(500);
     expect(res.body.error.code).toBe("INTERNAL_ERROR");
@@ -247,7 +257,7 @@ describe("POST /v1/movies/:id/review (async job)", () => {
   it("returns 404 without inserting anything when the movie doesn't exist", async () => {
     const query = fakeTransaction({ movie: [] });
 
-    const res = await request(app).post(PATH);
+    const res = await api.post(PATH);
 
     expect(res.status).toBe(404);
     expect(res.body.error.code).toBe("MOVIE_NOT_FOUND");
@@ -262,7 +272,7 @@ describe("POST /v1/movies/:id/review (async job)", () => {
       }),
     });
 
-    const res = await request(app).post(PATH);
+    const res = await api.post(PATH);
 
     expect(res.status).toBe(404);
     expect(res.body.error.code).toBe("MOVIE_NOT_FOUND");
@@ -273,14 +283,14 @@ describe("POST /v1/movies/:id/review (async job)", () => {
       insertError: Object.assign(new Error("fk"), { code: "23503", constraint: "other_fk" }),
     });
 
-    const res = await request(app).post(PATH);
+    const res = await api.post(PATH);
 
     expect(res.status).toBe(500);
     expect(res.body.error.code).toBe("INTERNAL_ERROR");
   });
 
   it("returns 400 for a non-uuid id without touching PG", async () => {
-    const res = await request(app).post("/v1/movies/not-a-uuid/review");
+    const res = await api.post("/v1/movies/not-a-uuid/review");
 
     expect(res.status).toBe(400);
     expect(res.body.error.code).toBe("VALIDATION_ERROR");

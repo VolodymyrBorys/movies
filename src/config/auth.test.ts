@@ -1,5 +1,28 @@
 import { describe, expect, it } from "vitest";
-import { loadSessionConfig } from "./auth.ts";
+import { DEFAULT_ALLOWED_ORIGINS, loadAllowedOrigins, loadSessionConfig } from "./auth.ts";
+
+describe("loadAllowedOrigins", () => {
+  it("defaults to the host API, the Angular dev server and the kind edge", () => {
+    expect([...loadAllowedOrigins({})]).toEqual(DEFAULT_ALLOWED_ORIGINS.split(","));
+  });
+
+  it("normalizes entries the way browsers serialize Origin", () => {
+    expect([...loadAllowedOrigins({ AUTH_ALLOWED_ORIGINS: " HTTPS://App.Example:443/ , http://localhost:4200" })]).toEqual([
+      "https://app.example",
+      "http://localhost:4200",
+    ]);
+  });
+
+  it.each([
+    ["a path", "https://app.example/ui"],
+    ["not a URL", "app.example"],
+    ["a wildcard", "*"],
+    ["another scheme", "ftp://app.example"],
+    ["nothing", " , "],
+  ])("fails fast on %s", (_name, value) => {
+    expect(() => loadAllowedOrigins({ AUTH_ALLOWED_ORIGINS: value })).toThrow(/AUTH_ALLOWED_ORIGINS/);
+  });
+});
 
 describe("loadSessionConfig", () => {
   it("uses defaults: idle 30 min, absolute 12 h, touch 60 s", () => {
