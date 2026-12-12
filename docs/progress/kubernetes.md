@@ -355,3 +355,7 @@ Rules (Gateway API precedence: exact path > longest prefix > method > most heade
 Findings (P10.6, beyond the table): a policy can be `Accepted` and do nothing (verify with `config_dump` + counters); a route change that adds clusters is not hitless (1 × 5xx); Envoy 429 and app 429 are two different client contracts; `x-canary` bypasses the edge rate limit.
 
 Open (P10.6): app-level idempotency for writes (`Idempotency-Key`) — not implemented; edge access log not captured in b (5xx code at apply); per-match bucket semantics vs one bucket per rule (EG has no shared-bucket option checked); `x-canary` should be stripped/restricted for external clients; retry budget / circuit breaker not tuned; agent 503 under k6 not investigated; k6 `rollout.ts` counts 429 as "other" failures (no separate counter).
+
+## P13.8 UI behind Envoy (written 2026-12-12, not applied)
+
+Changes to this platform for the Angular UI — details, decisions and verification in `docs/progress/ui.md` → "Serving in kind": second image `movies-web` (nginx, `web/Dockerfile`; `kind load docker-image movies-web --name movies`), `deploy/k8s/app/web.yaml` (rolled out by `deploy.sh`), NetworkPolicy `web-ingress` (Envoy → :8080 only), own HTTPRoute `movies-web` (PathPrefix `/`), and **`movies-api` rule `default` narrowed to PathPrefix `/v1` + Exact `/healthz`, `/readyz`** (rule indices and Envoy cluster names `rule/0…3` unchanged). Apply the gateway kustomization under `npm run k6:rollout` (P10 open item: 5xx at a cluster-adding route apply).
