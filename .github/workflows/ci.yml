@@ -39,6 +39,34 @@ jobs:
       - run: npm test
       - run: npm run k6:typecheck
 
+  # P13.8a: the Angular UI has its own package.json / lockfile / toolchain (web/).
+  web:
+    name: web UI (lint + unit tests + build)
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    defaults:
+      run:
+        working-directory: web
+    env:
+      NG_CLI_ANALYTICS: "false"
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: 26.13.1
+          cache: npm
+          cache-dependency-path: web/package-lock.json
+      # --ignore-scripts as everywhere else; the build and tests don't need install scripts
+      # (verified locally, P13.1). Fails if package.json and the lockfile disagree.
+      - run: npm ci --ignore-scripts --no-audit --no-fund
+      - run: npm run lint
+      - run: npm test -- --watch=false
+      - run: npm run build
+      # e2e needs a running stack (owner); CI only typechecks it.
+      - run: npm run e2e:typecheck
+
   promtool:
     name: alert rules (promtool)
     runs-on: ubuntu-24.04
@@ -99,6 +127,13 @@ jobs:
         run: |
           docker run --rm -v /var/run/docker.sock:/var/run/docker.sock:ro "$TRIVY_IMAGE" \
             image --scanners vuln,secret --severity HIGH,CRITICAL --exit-code 0 --no-progress movies:ci
+      # P13.8b: the UI image (nginx + static files). `nginx -t` runs inside the build.
+      - name: build UI image (no push)
+        run: docker build -t movies-web:ci web
+      - name: trivy UI image (HIGH, CRITICAL)
+        run: |
+          docker run --rm -v /var/run/docker.sock:/var/run/docker.sock:ro "$TRIVY_IMAGE" \
+            image --scanners vuln,secret --severity HIGH,CRITICAL --exit-code 0 --no-progress movies-web:ci
 
   tofu:
     name: tofu fmt + validate

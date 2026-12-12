@@ -1,4 +1,5 @@
-# App-owned route: everything on the Gateway's `https` listener → Service movies-api:3000.
+# App-owned route: /v1 on the Gateway's `https` listener → Service movies-api:3000 (P13.8: was
+# everything; the rest now goes to the UI, web-route.yaml).
 # P10.3: step b attached it to both listeners (HTTPS verified with no gap on :8080); step c
 # detached it from `http`, which now only redirects (gateway/http-to-https).
 # No matches = PathPrefix "/". Envoy sends to the Service's endpoints (pod IPs, via EDS), not
@@ -6,7 +7,9 @@
 #
 # P10.6 — rules split by request class so the edge can treat them differently (names are the
 # `sectionName` a BackendTrafficPolicy targets):
-#   default        everything not matched below, incl. all writes — short timeout, NEVER retried
+#   default        every /v1 request not matched below, incl. all writes — short timeout, NEVER
+#                  retried. P13.8: PathPrefix /v1 + Exact /healthz, /readyz (was no match = "/");
+#                  everything else on the listener belongs to the UI (HTTPRoute movies-web)
 #   canary-header  `x-canary: always` → canary only (P10.5 b)
 #   reads          GET /v1/movies*, /v1/review-jobs* — idempotent, the only class retries may cover
 #   slow           POST /v1/rag/answer, /v1/agent/ask — long timeout, no retries (billable/GPU)
@@ -50,6 +53,12 @@ spec:
     - name: default
       timeouts:
         request: 10s
+      matches:
+        - path: { type: PathPrefix, value: /v1 }
+        # Probes stay with the API through the edge, as before P13.8: drills check
+        # `$BASE_URL/readyz` (p3-*, p4-*, p12-*); via the UI route it would answer index.html, 200.
+        - path: { type: Exact, value: /healthz }
+        - path: { type: Exact, value: /readyz }
       backendRefs:
         - name: movies-api
           port: 3000

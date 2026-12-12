@@ -170,3 +170,32 @@ spec:
       ports:
         - protocol: TCP
           port: 3002
+---
+# P13.8: the UI (nginx) is reached only by the Envoy proxy of gateway/movies, on 8080. No egress
+# policy: default-deny + allow-dns leave it DNS only — static files need nothing else (a new
+# outbound dependency would time out, by design). No prometheus-agent rule: the UI exposes no
+# metrics; its traffic is measured at the edge (Envoy route `ui`).
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: web-ingress
+spec:
+  podSelector:
+    matchLabels:
+      app.kubernetes.io/name: movies
+      app.kubernetes.io/component: web
+  policyTypes: [Ingress]
+  ingress:
+    - from:
+        - namespaceSelector:
+            matchLabels:
+              kubernetes.io/metadata.name: envoy-gateway-system
+          podSelector:
+            matchLabels:
+              app.kubernetes.io/name: envoy
+              app.kubernetes.io/component: proxy
+              gateway.envoyproxy.io/owning-gateway-name: movies
+              gateway.envoyproxy.io/owning-gateway-namespace: gateway
+      ports:
+        - protocol: TCP
+          port: 8080

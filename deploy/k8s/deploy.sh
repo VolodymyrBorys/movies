@@ -10,7 +10,10 @@
 #   2. apply deploy/k8s/migrate (namespace, external Services, ConfigMap, Job);
 #   3. wait until the Job is Complete — or stop on Failed / timeout: the app is NOT rolled out
 #      on a failed migration, the old pods keep serving the old schema;
-#   4. apply deploy/k8s/app and wait for both rollouts.
+#   4. apply deploy/k8s/app and wait for the rollouts (api, worker, web — P13.8 UI).
+# Images (kind, no registry; imagePullPolicy Never):
+#   docker build -t movies . && kind load docker-image movies --name movies
+#   docker build -t movies-web web && kind load docker-image movies-web --name movies   # P13.8
 # Migrations run while the old pods serve traffic → expand/contract only (migrate/job.yaml).
 #
 # One-time setup — Secret `movies-secrets` is NOT in git; create it in the cluster:
@@ -116,4 +119,5 @@ echo "==> 4/4 apply app overlay and wait for rollouts"
 kubectl apply -k "$K8S_DIR/app"
 kubectl -n "$NS" rollout status deploy/movies-api --timeout="$ROLLOUT_TIMEOUT"
 kubectl -n "$NS" rollout status deploy/movies-worker --timeout="$ROLLOUT_TIMEOUT"
+kubectl -n "$NS" rollout status deploy/movies-web --timeout="$ROLLOUT_TIMEOUT"
 echo "deployed"
