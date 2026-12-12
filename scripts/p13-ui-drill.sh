@@ -41,7 +41,7 @@ CURL_TLS=()
 for bin in curl node; do command -v "$bin" >/dev/null || { echo "$bin not found" >&2; exit 1; }; done
 : "${AUTH_EMAIL:?set AUTH_EMAIL (an existing user)}"
 : "${AUTH_PASSWORD:?export AUTH_PASSWORD first (read -rs, never as an argument)}"
-curl -fsS -o /dev/null --max-time 5 "${CURL_TLS[@]}" "$UI_URL/" || { echo "UI dev server not reachable at $UI_URL (cd web && npm start)" >&2; exit 1; }
+curl -fsS -o /dev/null --max-time 5 ${CURL_TLS[@]+"${CURL_TLS[@]}"} "$UI_URL/" || { echo "UI dev server not reachable at $UI_URL (cd web && npm start)" >&2; exit 1; }
 
 OUT="$(mktemp -d "${TMPDIR:-/tmp}/p13-7.XXXXXX")"
 chmod 700 "$OUT"
@@ -57,7 +57,7 @@ body_has() { grep -q -- "$1" "$OUT/last.body"; }
 # req <method> <path> [curl args] → status in $OUT/last.code, body $OUT/last.body, headers $OUT/last.h
 req() {
   local method="$1" path="$2"; shift 2
-  curl -s -o "$OUT/last.body" -D "$OUT/last.h" -w '%{http_code}' --max-time 10 "${CURL_TLS[@]}" -X "$method" "$@" "$UI_URL$path" > "$OUT/last.code"
+  curl -s -o "$OUT/last.body" -D "$OUT/last.h" -w '%{http_code}' --max-time 10 ${CURL_TLS[@]+"${CURL_TLS[@]}"} -X "$method" "$@" "$UI_URL$path" > "$OUT/last.code"
 }
 
 echo "UI $UI_URL (origin $ORIGIN), user $AUTH_EMAIL"
