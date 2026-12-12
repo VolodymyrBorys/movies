@@ -70,7 +70,7 @@ Details and the full tables: P5.0 (connection), P5.3 (relay), P5.4 (consumer), P
 2. **P5.7 exercises, not run** — most valuable first: (a) crash the consumer before ack → redelivery, handler idempotent; (b) poison message → DLQ after N attempts, alert fires (= the 5.5f DLQ drill); (c) kill the broker mid-publish → no lost events; (d) prefetch 1 vs 50; (e) throughput vs queue type / payload size.
 3. Re-queue the outbox rows dead-lettered during P5.3 (SQL in P5.4 → Verification).
 4. Before real Gemini: collapse the double retry layers; decide `Retry-After` on 202.
-5. `message_outbox` retention: published rows are never deleted; the backlog query scans the table every 10 s (P3 topic).
+5. ~~`message_outbox` retention: published rows are never deleted; the backlog query scans the table every 10 s (P3 topic).~~ Resolved by P3.1c (`src/workers/outbox-retention.ts`: done rows of both outbox tables older than 7 days deleted every 10 min) — noted 2026-12-12.
 6. `retryDelayMs` effective cap 256 s (the 5 min cap is dead code); `ReviewQueueBacklog` threshold (50) is a guess; `FOR UPDATE` int-test mutation not reported.
 
 ## Status
