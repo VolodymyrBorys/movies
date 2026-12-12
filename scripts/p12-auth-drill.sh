@@ -13,12 +13,13 @@
 #
 # main (each line PASS/FAIL):
 #   T8  fixation: a login presenting an attacker-chosen cookie gets a different token; the
-#       attacker's token stays invalid (401 on /me).
+#       attacker's token stays invalid (/me answers user null).
 #   T9  CSRF: admin PATCH with a foreign Origin → 403 CSRF_REJECTED, without Origin → 403;
 #       login with a foreign Origin → 403.
 #   T10 roles: anonymous PATCH → 401, viewer PATCH → 403 FORBIDDEN, admin PATCH → 200.
 #   T6/T14 cookie attributes on the real response (__Host-, Secure, HttpOnly, SameSite=Strict).
-#   T11 logout → /me 401; `users:disable` → the viewer's live session is 401 at once.
+#   T11 logout → /me user null; `users:disable` → the viewer's live session is gone at once.
+#   /me answers 200 for everyone since P13 Q4: `{user:{…}}` → "user", `{user:null}` → "anon".
 #   T3  timing: TIMING_N logins each for "known email, wrong password" and "unknown email",
 #       interleaved; medians must differ by < TIMING_TOLERANCE_PCT % (one scrypt on both paths).
 #   P12.6 metric: auth_logins_total{outcome} deltas = the drill's own logins (no other traffic).
@@ -75,7 +76,16 @@ hdr() {
   chmod 600 "$file"
   printf '%s' "$file"
 }
-me() { curl -s -o /dev/null -w '%{http_code}' -H "@$1" "$BASE_URL/v1/auth/me"; }
+me() { # me <header file> → user | anon | unexpected:<code> (P13 Q4: anonymous = 200 {user:null})
+  local out code
+  out="$(curl -s -w '\n%{http_code}' -H "@$1" "$BASE_URL/v1/auth/me")"
+  code="${out##*$'\n'}"
+  case "$code:${out%$'\n'*}" in
+    200:*'"user":null'*) echo anon ;;
+    200:*'"user":{'*) echo user ;;
+    *) echo "unexpected:$code" ;;
+  esac
+}
 
 metric() { # metric <outcome> → current auth_logins_total value
   curl -s "$BASE_URL/v1/metrics" | perl -ne 'print $1 + 0 if /^auth_logins_total\{[^}]*outcome="'"$1"'"[^}]*\}\s+(\S+)/'
@@ -113,9 +123,9 @@ run_main() {
   token="$(token_from_login)"
   expect "T8 login with a planted cookie answers 200" 200 "$code"
   if [[ -n "$token" && "$token" != "$planted" ]]; then pass "T8 new token issued (not the planted one)"; else fail "T8 token reuse or missing"; fi
-  expect "T8 planted token is not a session (/me)" 401 "$(me "$(hdr planted "$planted")")"
+  expect "T8 planted token is not a session (/me)" anon "$(me "$(hdr planted "$planted")")"
   admin_h="$(hdr admin "$token")"
-  expect "admin /me" 200 "$(me "$admin_h")"
+  expect "admin /me" user "$(me "$admin_h")"
 
   # --- T6/T14 cookie attributes as sent by the real server
   local set_cookie
@@ -181,10 +191,10 @@ run_main() {
 
   # --- T11 logout and disable
   curl -s -o /dev/null -X POST -H "@$admin_h" "$BASE_URL/v1/auth/logout"
-  expect "T11 admin /me after logout" 401 "$(me "$admin_h")"
-  expect "T11 viewer /me before disable" 200 "$(me "$viewer_h")"
+  expect "T11 admin /me after logout" anon "$(me "$admin_h")"
+  expect "T11 viewer /me before disable" user "$(me "$viewer_h")"
   npm run -s users:disable -- "$viewer" > "$OUT/cli-disable-viewer.log" 2>&1 || fail "users:disable viewer"
-  expect "T11 viewer /me right after users:disable" 401 "$(me "$viewer_h")"
+  expect "T11 viewer /me right after users:disable" anon "$(me "$viewer_h")"
   npm run -s users:disable -- "$admin" > "$OUT/cli-disable-admin.log" 2>&1 || fail "users:disable admin"
   read -r code t < <(login "$viewer" "$viewer_pw" -H "Origin: $ORIGIN")
   expect "T11 disabled user cannot log in (same 401 as a wrong password)" 401 "$code"

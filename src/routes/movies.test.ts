@@ -68,6 +68,7 @@ function listRows(...rows: [id: string, ts: string][]) {
   return {
     rows: rows.map(([id, ts]) => ({
       id,
+      title: `Movie ${id.slice(-1)}`,
       status: "draft",
       version: 1,
       cursor_created_at: ts,
@@ -97,9 +98,9 @@ describe("GET /v1/movies", () => {
     // Response shape unchanged: cursor helper column is not exposed.
     expect(res.body).toEqual({
       data: [
-        { id: ID3, status: "draft", version: 1 },
-        { id: ID2, status: "draft", version: 1 },
-        { id: ID1, status: "draft", version: 1 },
+        { id: ID3, title: `Movie ${ID3.slice(-1)}`, status: "draft", version: 1 },
+        { id: ID2, title: `Movie ${ID2.slice(-1)}`, status: "draft", version: 1 },
+        { id: ID1, title: `Movie ${ID1.slice(-1)}`, status: "draft", version: 1 },
       ],
       hasMore: false,
       nextCursor: null,
@@ -108,6 +109,7 @@ describe("GET /v1/movies", () => {
     expect(listQuery).toHaveBeenCalledTimes(1);
     const [sql, params] = listQuery.mock.calls[0]!;
     expect(sql).toMatch(/FROM movies\b/);
+    expect(sql).toMatch(/SELECT id, title, status, version,/);
     expect(sql).toMatch(/ORDER BY created_at DESC, id DESC/);
     expect(sql).not.toMatch(/WHERE/);
     expect(params).toEqual([21]);
@@ -196,7 +198,7 @@ describe("GET /v1/movies", () => {
     expect(res.status).toBe(200);
     expect(res.body).toEqual(cached);
     expect(redisGet).toHaveBeenCalledWith(
-      "movies:v1:list:vv1:limit:5:sort:desc:cursor:first",
+      "movies:v2:list:vv1:limit:5:sort:desc:cursor:first",
     );
     expect(listQuery).not.toHaveBeenCalled();
     expect(readQuery).not.toHaveBeenCalled();

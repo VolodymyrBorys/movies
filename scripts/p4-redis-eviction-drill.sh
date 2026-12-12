@@ -99,7 +99,7 @@ app_keys() {
   printf 'buckets=%s version=%s pages=%s' \
     "$(rc --scan --pattern 'rl:{rag_answer}:*' | wc -l | tr -d ' ')" \
     "$(rc EXISTS movies:list:version)" \
-    "$(rc --scan --pattern 'movies:v1:list:*' | wc -l | tr -d ' ')"
+    "$(rc --scan --pattern 'movies:v2:list:*' | wc -l | tr -d ' ')"
 }
 
 # --- preflight

@@ -1,7 +1,6 @@
 import type { Request, Response } from "express";
 import { authLoginsTotal } from "../../infrastructure/metrics.ts";
 import { AppError } from "../../utils/errors.ts";
-import { unauthenticated } from "./auth.middleware.ts";
 import { authService } from "./auth.service.ts";
 import { clearSessionCookieHeader, readSessionCookie, sessionCookieHeader } from "./session-token.ts";
 import type { SessionUser } from "./sessions.repository.ts";
@@ -12,6 +11,11 @@ import type { LoginBody } from "./validation/login.ts";
 
 export interface AuthUserResponse {
   data: { user: SessionUser };
+}
+
+/** GET /v1/auth/me: `user: null` = nobody is logged in (P13 Q4: an answer, not an error). */
+export interface MeResponse {
+  data: { user: SessionUser | null };
 }
 
 /** POST /v1/auth/login → 200 + Set-Cookie, or 401 INVALID_CREDENTIALS (same for every failure). */
@@ -44,17 +48,21 @@ export const logout = async (req: Request, res: Response) => {
   res.status(204).end();
 };
 
-/** GET /v1/auth/me → the session's user, or 401 (stale cookie cleared). */
+/**
+ * GET /v1/auth/me → 200 with the session's user, or 200 `{ user: null }` when there is no valid
+ * session (stale cookie cleared). "Who am I?" has an answer for an anonymous caller too; a 401
+ * here made every anonymous page view log a network error in the browser (P13 Q4, owner
+ * 2026-12-12). Protected routes still answer 401.
+ */
 export const me = async (req: Request, res: Response) => {
   res.setHeader("Cache-Control", "no-store");
   const token = readSessionCookie(req.headers.cookie);
   const user = token === null ? null : await authService.authenticate(token);
 
-  if (user === null) {
-    if (req.headers.cookie !== undefined) res.setHeader("Set-Cookie", clearSessionCookieHeader());
-    throw unauthenticated();
+  if (user === null && req.headers.cookie !== undefined) {
+    res.setHeader("Set-Cookie", clearSessionCookieHeader());
   }
 
-  const body: AuthUserResponse = { data: { user } };
+  const body: MeResponse = { data: { user } };
   res.status(200).json(body);
 };

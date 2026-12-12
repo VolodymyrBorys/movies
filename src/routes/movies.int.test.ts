@@ -29,7 +29,7 @@ beforeEach(async () => {
 });
 
 type Page = {
-  data: { id: string; status: string | null; version: number | null }[];
+  data: { id: string; title: string; status: string | null; version: number | null }[];
   hasMore: boolean;
   nextCursor: string | null;
 };
@@ -112,6 +112,13 @@ describe("GET /v1/movies keyset pagination (real PostgreSQL)", () => {
       .query({ sort: "asc", limit: "2", cursor: first.body.nextCursor });
 
     expect(second.body.data.map((m: { id: string }) => m.id)).toEqual([C.id, D.id]);
+  });
+
+  it("returns exactly id, title, status and version per item (P13.4 list shape)", async () => {
+    const res = await request(app).get("/v1/movies").query({ sort: "asc", limit: "1" });
+
+    expect(res.status).toBe(200);
+    expect(res.body.data).toEqual([{ id: A.id, title: "Test movie", status: "draft", version: 1 }]);
   });
 });
 

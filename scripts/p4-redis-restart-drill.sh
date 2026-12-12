@@ -92,7 +92,7 @@ echo "mode=$MODE save='$(rc CONFIG GET save | sed -n 2p)' appendonly=$(rc CONFIG
 # --- 1. snapshot S
 V_LIST0="$(list_version)"
 VK1="$(rc GET movies:list:version)"
-PAGE_TTL="$(rc PTTL "movies:v1:list:v$VK1:limit:20:sort:desc:cursor:first")"   # -2 = no such page
+PAGE_TTL="$(rc PTTL "movies:v2:list:v$VK1:limit:20:sort:desc:cursor:first")"   # -2 = no such page
 log "list shows A v$V_LIST0; version key V1=$VK1; page P(V1) pttl=${PAGE_TTL:-?} ms"
 L0="$(rc LASTSAVE)"
 log "SAVE → $(rc SAVE) (lastsave $L0 → $(rc LASTSAVE))"

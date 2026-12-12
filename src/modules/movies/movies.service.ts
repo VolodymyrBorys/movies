@@ -54,7 +54,10 @@ export class MovieService {
 
     try {
       const listVersion = await REDIS.getMoviesListVersion();
-      cacheKey = `movies:v1:list:v${listVersion}:limit:${limit}:sort:${sort}:cursor:${cursor === null ? "first" : encodeMovieCursor(cursor)}`;
+      // Key schema `v2` (P13.4): the cached page shape gained `title`. A new prefix keeps old and
+      // new pods apart during a rolling deploy — an old pod would otherwise fill the current list
+      // version with title-less pages that new pods serve for a whole TTL. Old keys expire (≤ 75 s).
+      cacheKey = `movies:v2:list:v${listVersion}:limit:${limit}:sort:${sort}:cursor:${cursor === null ? "first" : encodeMovieCursor(cursor)}`;
       const cached = await REDIS.get(cacheKey);
       if (cached !== null) {
         cacheRequestsTotal.inc({ cache: "movies_list", result: "hit" });

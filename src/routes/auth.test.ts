@@ -132,28 +132,32 @@ describe("GET /v1/auth/me", () => {
     expect(res.headers["cache-control"]).toBe("no-store");
   });
 
-  it("401 without a cookie; the DB is not asked", async () => {
+  // P13 Q4: anonymous = 200 { user: null }, not 401.
+  it("200 { user: null } without a cookie; the DB is not asked", async () => {
     const res = await request(app).get("/v1/auth/me");
 
-    expect(res.status).toBe(401);
-    expect(res.body.error.code).toBe("UNAUTHENTICATED");
+    expect(res.status).toBe(200);
+    expect(res.body).toEqual({ data: { user: null } });
     expect(authenticate).not.toHaveBeenCalled();
     expect(res.headers["set-cookie"]).toBeUndefined();
+    expect(res.headers["cache-control"]).toBe("no-store");
   });
 
-  it("401 and the stale cookie cleared for an expired/revoked session", async () => {
+  it("200 { user: null } and the stale cookie cleared for an expired/revoked session", async () => {
     authenticate.mockResolvedValue(null);
 
     const res = await request(app).get("/v1/auth/me").set("Cookie", `${SESSION_COOKIE}=${TOKEN}`);
 
-    expect(res.status).toBe(401);
+    expect(res.status).toBe(200);
+    expect(res.body).toEqual({ data: { user: null } });
     expect(res.headers["set-cookie"]?.[0]).toMatch(new RegExp(`^${SESSION_COOKIE}=; Max-Age=0`));
   });
 
-  it("401 for a malformed cookie value without a DB lookup", async () => {
+  it("200 { user: null } for a malformed cookie value without a DB lookup", async () => {
     const res = await request(app).get("/v1/auth/me").set("Cookie", `${SESSION_COOKIE}=garbage`);
 
-    expect(res.status).toBe(401);
+    expect(res.status).toBe(200);
+    expect(res.body).toEqual({ data: { user: null } });
     expect(authenticate).not.toHaveBeenCalled();
   });
 });

@@ -311,7 +311,7 @@ Prometheus cannot scrape an exporter container; `pg_up`/`redis_up` disappear ins
 
 Redis answered `OOM` (at `maxmemory` with `noeviction`, `observability/prometheus/rules/redis.rules.yml`, P4.4). `noeviction` is deliberate: any evicting policy silently resets the rate limiter (`docs/progress/redis.md` → P4.4). Effects: `rag/answer`, review POST, `agent/ask` → 503 `RATE_LIMIT_UNAVAILABLE` (`RateLimiterUnavailable` fires too); list pages are not cached any more → uncached pages hit the PostgreSQL primary on every read (`Movies cache write failed` in API logs; `cache_requests_total` does not show it).
 1. `redis-cli INFO memory` (`used_memory_human`, `maxmemory_human`) and `redis-cli --bigkeys` / the census of `scripts/p4-redis-recon.sh`: what fills memory — list pages of many versions (write bursts), limiter buckets (many client IPs), foreign keys?
-2. Relief: raise `maxmemory` (`CONFIG SET`, then persist in `redis.conf`), or delete orphaned list pages of old versions (`SCAN` `movies:v1:list:v<old>:*` + `UNLINK`; they expire within 75 s anyway). Never switch to an evicting policy as a fix — it turns 503s into an unlimited billable endpoint.
+2. Relief: raise `maxmemory` (`CONFIG SET`, then persist in `redis.conf`), or delete orphaned list pages of old versions (`SCAN` `movies:v2:list:v<old>:*` + `UNLINK`; they expire within 75 s anyway). Never switch to an evicting policy as a fix — it turns 503s into an unlimited billable endpoint.
 3. Local Redis has `maxmemory 0` — this fires only if someone set a limit (e.g. a killed P4.4 drill: `CONFIG GET maxmemory`).
 
 ### PostgresReplicaReplayStalled
