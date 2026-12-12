@@ -3,38 +3,25 @@
 Last session only; rewritten on each save. Previous checkpoints: `docs/sessions/archive/` (history, not read at session start).
 "owner" = verified by the repository owner outside the assistant sandbox. Plan: `docs/learning-roadmap.md`, active phase: `docs/learning/current-phase.md`; per-topic details: `docs/progress/`.
 
-## 2026-12-12 (session 35) · P13 Angular UI: P13.0–P13.6 done, P13.7 open, P13.8 written
+## 2026-12-12 (session 36) · P13.7 + P13.8 done, P13 Angular UI closed with open items
 
-Branch `p3-session-27-save`. Committed and pushed to `origin`: `ec79a83` (API changes Q2/Q4), `58bfaae` (P13.0–P13.7 `web/`), `cebe3fd` (P13.8 image/manifests/HTTPRoute), `b3f4b75` (docs). `.env.example` is the owner's uncommitted change (unreadable in the sandbox, untouched). CLAUDE.md "Current state" update applied in session 36.
+Branch `p3-session-27-save`. Commits this session: `18d9023` (CLAUDE.md P13 state + `web` lockfile re-sync with `@playwright/test`, owner ran `npm install`), `71ae748` (`p13-ui-drill.sh` under macOS bash 3.2), `8772438` (API image tag `p13.8`, P13.7 docs, k6 rollout summary), `0c80ec3` (e2e `afterAll`), `a600221` (P13.8 docs), plus the closure commit. Not pushed. `.env.example` is the owner's uncommitted change (unreadable in the sandbox, untouched).
 
 ### Completed
-- P13.0 plan (U1–U8); P13.1 scaffold `web/` (Angular 22.3 zoneless, Tailwind 4, CDK, angular-eslint, Vitest); P13.2 API layer; P13.3 auth screens/guards; P13.4 list + details; P13.5 admin edit with 412 flow; P13.6 review polling; P13.7 Playwright e2e + proxy drill (drill not green yet); P13.8 kind serving written (not applied). Details: `docs/progress/ui.md`.
-- API changes for the UI (owner-approved): list items gained `title` + cache key `movies:v2:list:*` (Q2); `/v1/auth/me` anonymous → `200 {user:null}` (Q4).
+- P13.7 (owner): route tests `src/routes/{auth,movies}.test.ts` + `movies.int.test.ts` passed; proxy drill `scripts/p13-ui-drill.sh` 0 failed (U1–U6).
+- P13.8 (owner): `movies-web` built + loaded, `deploy.sh`, gateway apply under `npm run k6:rollout` (18001 req, 0 failed); edge drill (U1–U7) + e2e green after the API image fix.
+- P13 closed with open items: `phases.md` → Phase 13, roadmap, `implementation-status.md`, `ui.md`, `CLAUDE.md`; `current-phase.md` now lists candidates for the next phase.
 
-### Decisions (reasons in `docs/progress/ui.md`)
-- PrimeNG dropped: commercial license key required for every Angular-22-compatible version (Q1 → option C, Tailwind + CDK).
-- Strict CSP without `unsafe-inline` via `inlineCritical: false`; nginx image; own HTTPRoute `movies-web`; `/healthz`/`/readyz` stay with the API (D4a revised: drills check `$BASE_URL/readyz`).
-- UI never auto-retries writes; 412 → reload + user decides; review POST only on click, GET polling with backoff + jitter.
-- Playwright traces off (would record password/token); e2e uses one login (login limit 10/min per IP).
+### Findings
+- kind ran API image `movies:p9.5` (pre-P12, no auth router) → `/v1/auth/*` 404 `ROUTE_NOT_FOUND` on the edge; the P13.8 sequence had rebuilt only `movies-web`. Fix: `newTag: p13.8` in `deploy/k8s/shared/kustomization.yaml`; canary still on `p9.5`.
+- Drill failures were environment, not code: macOS `/bin/bash` 3.2 + `set -u` treats an empty array as unbound (fixed with `${a[@]+"${a[@]}"}`); 401 `INVALID_CREDENTIALS` = `AUTH_PASSWORD` not exported in the drill's shell (`you@example.io` is a real admin user — session 35 wrongly called it a placeholder).
+- `npm run users:create` without `-- <email>` prints usage and creates nothing; via `!` stdin is not a TTY (no password prompt).
 
 ### Verification
-- Assistant: `ng test` 95/95, `ng lint`, `prettier --check`, `ng build`, `npm run e2e:typecheck`, `playwright test --list` (both modes); root `npx tsc -p .`, `npm run k6:typecheck`, `npx vitest run src/modules/movies` 47, `src/modules/auth` 72; mutation checks per step (all non-equivalent mutants caught); `kubectl kustomize` app (22 objects) + gateway; `bash -n` on drills/`deploy.sh`; `p12-auth-drill.sh` `me()` parsing with a stubbed curl; hashed-asset regex against real `dist` names.
-- Owner: `npm run e2e` (dev server) reported OK ("все ок", no per-test output); `/login?returnUrl=%2Faccount` redirect seen; `p13-ui-drill.sh` U1/U2 PASS, U3 401 (`AUTH_PASSWORD` not set in the drill's shell; `you@example.io` is a real user, not a placeholder). Session 36: drill 0 failed, route + int tests passed (P13.7 done).
-- **Not verified:** route tests `src/routes/{auth,movies}.test.ts` and `movies.int.test.ts` (Q2/Q4 changes); `p12-auth-drill.sh` after the Q4 change; everything P13.8 (docker build, `nginx -t`, kubeconform, kind, Envoy, edge drill/e2e); CI job `web`.
-
-### Known issues / blockers
-- `web/package-lock.json` lacks `@playwright/test` → CI `npm ci` and `web/Dockerfile` fail until `cd web && npm install --ignore-scripts` (sandbox cannot write lockfiles).
-- Sandbox: `~/.npm` has root-owned files (npm cache → `$TMPDIR`), `ng` needs `HOME=$TMPDIR/…` (`~/.angular-config.json` unreadable), no ports/docker/kube; empty `web/.vscode/`, `web/.claude/` dirs left (harmless).
-- Owner runs commands with `!` → each in a separate shell: `export`/`read -rs` don't carry over — run drills/e2e in one terminal window.
-- Carried: P12 open items (`auth.md`), P1–P11 open items (`phases.md`), P10 unexplained 5xx at a cluster-adding route apply (relevant for P13.8), `*.tfplan` to delete (owner).
-
-### CLAUDE.md "Current state" — update (applied in session 36, owner-approved)
-- Movies API bullet: "`GET /v1/movies` items `{id, title, status, version}` (P13 Q2); list cache key `movies:v2:list:*`".
-- P12 bullet: "`GET /v1/auth/me` → 200 `{user}` or 200 `{user:null}` (P13 Q4); protected routes 401".
-- New P13 bullet: "`web/` Angular 22 UI (own lockfile, `cd web && npm test|run lint|run e2e`; root `tsconfig.json` excludes `web`); dev server :4200 proxies `/v1`; kind: nginx image `movies-web` + HTTPRoute `movies-web` (P13.8, not applied); details `docs/progress/ui.md`".
-- Current phase line: "P13 Angular UI in progress".
+- Assistant: `kubectl kustomize deploy/k8s/app` (api/worker `movies:p13.8`), `bash -n` + bash 3.2 check of the array fix, `web` `e2e:typecheck` + prettier.
+- Owner: everything listed under Completed (per-check outputs of the edge run and the trivy result not recorded).
+- Not verified: CI job `web` on GitHub; other drill scripts with empty arrays under bash 3.2 (`p3-lock-drill.sh`, `p3-replica-lag-drill.sh`, `p10-6-*.sh` — not checked).
 
 ### Next steps
-1. Owner: `cd web && npm install --ignore-scripts`; approve/apply the CLAUDE.md proposal; commit.
-2. Owner: P13.7 — `scripts/p13-ui-drill.sh` with a real `AUTH_EMAIL`; `npx vitest run src/routes/auth.test.ts src/routes/movies.test.ts`; `npm run test:integration -- src/routes/movies.int.test.ts`.
-3. Owner: P13.8 sequence in `current-phase.md` → Blockers 3 (build + trivy, kind load, `deploy.sh`, gateway apply under k6, edge drill, edge e2e); assistant records results in `ui.md`, then P13 closure.
+1. Owner: `git push`.
+2. Owner: choose the next item from `docs/learning/current-phase.md` (P8 adversarial re-run, P9 HPA timeline, P10 write idempotency, P11 destroy runbook + trivy gate); live drills last.

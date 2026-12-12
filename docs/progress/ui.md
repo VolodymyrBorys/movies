@@ -1,6 +1,6 @@
 # UI (P13) — Angular app on the same origin as the API
 
-_Technical source of truth for the browser UI (`web/`). Phase plan and checklist: `docs/learning/current-phase.md` (while P13 is active). Conventions for code: `web/README.md`. Status (2026-12-12): P13.0–P13.6 done (code + owner's e2e run), P13.7 done (owner, 2026-12-12), P13.8 done (owner, 2026-12-12: applied on kind, edge drill + e2e green)._
+_Technical source of truth for the browser UI (`web/`). Phase plan and checklist: `docs/learning/phases.md` → Phase 13 (closed). Conventions for code: `web/README.md`. Status: **closed with open items 2026-12-12** (owner). P13.0–P13.6 code + owner e2e; P13.7 proxy drill + route/int tests; P13.8 applied on kind, edge drill + e2e green._
 
 ## Decisions (owner, 2026-12-12)
 
@@ -52,4 +52,7 @@ CI (`.github/workflows/ci.yml`): job `web` (`npm ci --ignore-scripts` → lint �
 ## Open items
 
 - P13.8: canary (`deploy/k8s/canary/`, same tag, applied separately) still on `p9.5` until re-applied; web pod resources unmeasured; rebuilding `movies-web` with the same tag needs `rollout restart`.
+- CI job `web` (`npm ci` with the re-synced lockfile, UI image scan) not seen green on GitHub; `movies-web` trivy result and per-test e2e / edge-drill output not recorded.
+- `web/e2e/` is not covered by ESLint (not in the lint project; `e2e:typecheck` + prettier only).
+- P10 "5xx at a cluster-adding route apply": 0 failed in one run under `k6:rollout` — not reproduced, not explained.
 - RAG answer / agent screens (U1 later iteration); `web/README.md` documents conventions only.

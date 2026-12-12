@@ -937,3 +937,35 @@ Owner decisions (2026-12-12): A1 own server-side sessions (OIDC possible later; 
 
 #### Open at closure
 See `docs/progress/auth.md` → "Open items": k6 login storm (T12); P3/P4/P10.6 drills with sessions not re-run; `/v1/metrics` reachable through Envoy (pre-existing, P10.2); per-IP login limit behind Envoy (`trust proxy`); no login-failure alert; no `users:list`/`set-role`; k6 `writeSummary` on a failed setup; OIDC not started.
+
+### Phase 13 — Angular UI (**closed with open items 2026-12-12**, owner; moved back from `current-phase.md`)
+
+_Not in the original roadmap: added by the owner 2026-12-12 after P12. Decisions with reasons, serving design (D1a–D4a), verification table and open items: `docs/progress/ui.md`; code conventions: `web/README.md`._
+
+#### Decisions (owner, 2026-12-12) — one line each, reasons in `ui.md`
+
+- **U1** scope v1: login/logout/`me`, list + details, admin status edit (`If-Match`), review request + polling; RAG/agent screens later.
+- **U2** `web/` with its own package.json/lockfile; root `tsconfig.json` excludes `web`.
+- **U3/U8** Angular 22.3 (standalone, zoneless) + Tailwind 4 + `@angular/cdk`, angular-eslint, Vitest; **no PrimeNG** (Q1: commercial license key) — option C.
+- **U4** host: dev server `:4200` + proxy `/v1` → `:3000` (proxy forwards `Origin` unchanged).
+- **U5** kind: nginx image behind Envoy, same origin `https://127.0.0.1:8443` (P13.8: D1a image, D2a `deploy/k8s/app`, D3a strict CSP, D4a revised — `/healthz`/`/readyz` stay with the API).
+- **U6** unit tests in the sandbox; e2e (Playwright, owner-approved) and drills run by the owner.
+- **U7** learning objective: browser security in practice, optimistic concurrency in a UI, async job polling.
+- **Q2** API: list items gained `title`; list cache key `movies:v2:list:*`.
+- **Q4** API: `GET /v1/auth/me` anonymous → `200 {user:null}` (was 401).
+
+#### Steps
+
+- [x] **P13.0** plan + approvals (2026-12-12)
+- [x] **P13.1** scaffold `web/`, dev proxy, root tsconfig exclude, Tailwind + CDK, angular-eslint (lockfile re-sync for later deps: owner, see Blockers)
+- [x] **P13.2** API layer: typed client, `ApiError`, interceptor (401 → login, no auto-retries)
+- [x] **P13.3** auth: `AuthStore`, guards, `safeReturnUrl`, login page, header (owner: redirect checked; e2e OK)
+- [x] **P13.4** list (keyset "Load more", sort in URL) + details (owner e2e OK; Q2 API change)
+- [x] **P13.5** admin edit with `If-Match` / 412 conflict flow (owner e2e OK, two tabs)
+- [x] **P13.6** review request + GET polling with backoff/jitter (owner e2e OK)
+- [x] **P13.7** e2e + browser-security checks (owner, 2026-12-12) — Playwright `web/e2e/ui.spec.ts` OK; `scripts/p13-ui-drill.sh` 0 failed (U1–U6); route tests `src/routes/{auth,movies}.test.ts` + int test `movies.int.test.ts` passed
+- [x] **P13.8** static build behind Envoy in kind — files written (CI job `web` + UI image scan, `web/Dockerfile`, `web/nginx/`, `deploy/k8s/app/web.yaml`, NetworkPolicy `web-ingress`, HTTPRoute `movies-web`, `movies-api` default → `/v1` + probes, `deploy.sh`, drill + Playwright edge mode); applied on kind 2026-12-12 (owner): gateway apply under `k6:rollout` 0 failed, edge drill + e2e green after API image tag `p13.8` (kind had run pre-P12 `p9.5`)
+- [x] **Closure** (2026-12-12) — `ui.md` (verification, open items), `phases.md`, roadmap, `implementation-status.md`, `CLAUDE.md` "Current state"
+
+#### Open at closure
+See `docs/progress/ui.md` → "Open items": canary (`deploy/k8s/canary/`) still on API image `p9.5` until re-applied; web pod resources unmeasured; same-tag `movies-web` rebuild needs `rollout restart`; CI job `web` (lockfile, UI image scan) not seen green on GitHub; per-test e2e/edge-drill output and the `movies-web` trivy result not recorded; `web/e2e/` not covered by ESLint; RAG answer / agent screens (U1 later iteration); the P10 "5xx at a cluster-adding route apply" did not reproduce in one run (not closed).
