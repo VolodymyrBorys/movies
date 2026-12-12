@@ -1,6 +1,6 @@
 # Local lab: alerts are grouped and visible at http://localhost:9093, nothing is sent out.
 # LAB: simplified — production would route by severity to real receivers
-# (critical → on-call pager, warning → chat channel) and add inhibition rules.
+# (critical → on-call pager, warning → chat channel).
 
 route:
   receiver: "null"
@@ -8,6 +8,60 @@ route:
   group_wait: 30s
   group_interval: 5m
   repeat_interval: 4h
+  routes:
+    # P1.3 dead man's switch: the always-firing Watchdog is re-sent every minute (a group whose
+    # alerts didn't change is re-notified after repeat_interval, checked on each group_interval
+    # tick) to `node scripts/deadman.ts` on the host, which raises an alarm when beats stop.
+    # Detection delay after Prometheus dies ≈ the alert's endsAt (Prometheus sends
+    # 4 × max(evaluation interval, 1m) = 4m ahead) + the receiver's timeout; after Alertmanager
+    # dies ≈ the timeout alone.
+    - matchers: [alertname="Watchdog"]
+      receiver: deadman
+      group_wait: 0s
+      group_interval: 1m
+      repeat_interval: 1m
 
 receivers:
   - name: "null"
+  - name: deadman
+    webhook_configs:
+      # Docker Desktop: host.docker.internal reaches the host's loopback (hypothesis to confirm
+      # in the drill; otherwise start the receiver with DEADMAN_HOST=0.0.0.0).
+      - url: http://host.docker.internal:9099/heartbeat
+        send_resolved: false
+
+# P1.1 (2026-12-12): a firing cause suppresses the alerts it predictably produces, so an outage
+# shows one root cause instead of a page per consequence. Suppressed alerts stay visible in the
+# UI/API (`status.inhibitedBy`) and keep firing in Prometheus.
+#
+# Rules of thumb used here:
+# - Targets are cause-side / derived alerts only. User-facing symptoms (SLO burn,
+#   HighErrorRatio, HighLatencyP99, RateLimiterUnavailable) are never inhibited: a misfiring
+#   source (seen 2026-11-17: PostgresDown from a misconfigured exporter while PostgreSQL was
+#   fine) must not silence real user impact.
+# - A source only inhibits once it is firing; its `for` (1m) is shorter than every target's
+#   (2m+), otherwise the target notifies first and is suppressed only afterwards.
+# - No `equal`: the targets are aggregated (`sum`/`max` without labels), so there is nothing to
+#   match on. LAB: one environment per Alertmanager; with several clusters/instances this
+#   would need `equal: [cluster]` and per-instance target alerts.
+# - No MoviesApiDown rule: with the only API instance down its metric alerts have no series
+#   (drill 2026-11-19), and with several instances one dead pod must not hide the others.
+inhibit_rules:
+  # PostgreSQL down → the outbox claims and backlog refreshes fail, pools queue up.
+  - source_matchers: [alertname="PostgresDown"]
+    target_matchers:
+      - alertname=~"PgPoolWaiting|OutboxBacklogTooOld|OutboxBacklogStale|MessageOutboxBacklogTooOld|MessageOutboxBacklogStale"
+
+  # Broker down → the relay can't publish (message backlog ages); queue metrics disappear.
+  - source_matchers: [alertname="RabbitMqDown"]
+    target_matchers:
+      - alertname=~"MessageOutboxBacklogTooOld|ReviewConsumersMissing|ReviewQueueBacklog"
+
+  # Worker process down → no relay, no consumers, no backlog refresh of message_outbox.
+  - source_matchers: [alertname="WorkerDown"]
+    target_matchers:
+      - alertname=~"MessageOutboxBacklogTooOld|MessageOutboxBacklogStale|ReviewConsumersMissing|ReviewQueueBacklog"
+
+  # Redis down → every cache call errors by definition.
+  - source_matchers: [alertname="RedisDown"]
+    target_matchers: [alertname="CacheErrors"]

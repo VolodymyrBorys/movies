@@ -1,0 +1,29 @@
+# Unit tests for observability/prometheus/rules/watchdog.rules.yml (P1.3):
+#   cd observability/prometheus && promtool test rules tests/watchdog.rules.test.yml
+
+rule_files:
+  - ../rules/watchdog.rules.yml
+
+evaluation_interval: 1m
+
+tests:
+  - name: Fires from the first evaluation, without any input series
+    interval: 1m
+    input_series: []
+    alert_rule_test:
+      - eval_time: 0m
+        alertname: Watchdog
+        exp_alerts:
+          - exp_labels:
+              severity: none
+            exp_annotations:
+              summary: Alerting pipeline heartbeat — always firing; its absence at the heartbeat receiver is the alert
+              runbook_url: docs/progress/observability.md#watchdog
+      - eval_time: 1h
+        alertname: Watchdog
+        exp_alerts:
+          - exp_labels:
+              severity: none
+            exp_annotations:
+              summary: Alerting pipeline heartbeat — always firing; its absence at the heartbeat receiver is the alert
+              runbook_url: docs/progress/observability.md#watchdog

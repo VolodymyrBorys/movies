@@ -1,0 +1,15 @@
+# Dead man's switch (P1.3, docs/progress/observability.md → Watchdog). Always firing on purpose:
+# as long as Prometheus evaluates rules and Alertmanager delivers notifications, the heartbeat
+# receiver (`node scripts/deadman.ts`) gets one webhook per minute. Silence = the alerting
+# pipeline is broken (Prometheus down, rule evaluation stuck, Alertmanager down, network).
+# Never silence or inhibit it.
+groups:
+  - name: watchdog
+    rules:
+      - alert: Watchdog
+        expr: vector(1)
+        labels:
+          severity: none
+        annotations:
+          summary: Alerting pipeline heartbeat — always firing; its absence at the heartbeat receiver is the alert
+          runbook_url: docs/progress/observability.md#watchdog

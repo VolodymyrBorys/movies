@@ -38,6 +38,44 @@ describe("fromDatabaseError", () => {
     expect(fromDatabaseError(pgError("57014", "canceling statement due to user request"))).toBeNull();
   });
 
+  it("connection could not be established → 503 DEPENDENCY_UNAVAILABLE, retryable", () => {
+    for (const code of ["57P03", "08001", "08004"]) {
+      expect(fromDatabaseError(pgError(code, "the database system is shutting down"))).toMatchObject({
+        statusCode: 503,
+        code: "DEPENDENCY_UNAVAILABLE",
+        retryable: true,
+        expose: true,
+      });
+    }
+  });
+
+  // Shapes of Node's net errors (not produced by a real socket: `npm test` makes no network
+  // calls). The live shape is confirmed by the P1.2 drill.
+  it("connection refused, plain or as an AggregateError (localhost → ::1 + 127.0.0.1) → retryable 503", () => {
+    const refused = (address: string) =>
+      Object.assign(new Error(`connect ECONNREFUSED ${address}:5432`), { code: "ECONNREFUSED" });
+
+    expect(fromDatabaseError(refused("127.0.0.1"))).toMatchObject({ statusCode: 503, retryable: true });
+    expect(
+      fromDatabaseError(new AggregateError([refused("::1"), refused("127.0.0.1")], "connect ECONNREFUSED")),
+    ).toMatchObject({ statusCode: 503, code: "DEPENDENCY_UNAVAILABLE", retryable: true });
+    expect(fromDatabaseError(new AggregateError([new Error("x")], "no codes"))).toBeNull();
+  });
+
+  it("connection lost mid-request → 503 DEPENDENCY_UNAVAILABLE, not retryable (a write may have committed)", () => {
+    for (const code of ["57P01", "57P02", "08000", "08003", "08006"]) {
+      expect(fromDatabaseError(pgError(code, "terminating connection"))).toMatchObject({
+        statusCode: 503,
+        code: "DEPENDENCY_UNAVAILABLE",
+        retryable: false,
+      });
+    }
+    expect(fromDatabaseError(Object.assign(new Error("read ECONNRESET"), { code: "ECONNRESET" }))).toMatchObject({
+      statusCode: 503,
+      retryable: false,
+    });
+  });
+
   it("other errors stay unmapped", () => {
     expect(fromDatabaseError(pgError("23505", "duplicate key value violates unique constraint"))).toBeNull();
     expect(fromDatabaseError(new Error("boom"))).toBeNull();
@@ -152,6 +190,20 @@ describe("errorHandler with database errors", () => {
     expect(sent.status).toBe(504);
     expect(headers["Retry-After"]).toBeUndefined();
     expect(sent.body).toEqual({ error: { code: "DEPENDENCY_TIMEOUT", message: "Database query timed out" } });
+  });
+
+  it("PostgreSQL refusing connections → 503 with Retry-After; lost connection → 503 without", () => {
+    const refused = run(Object.assign(new Error("connect ECONNREFUSED 127.0.0.1:5432"), { code: "ECONNREFUSED" }));
+    expect(refused.sent.status).toBe(503);
+    expect(refused.headers["Retry-After"]).toBe("1");
+    expect(refused.sent.body).toEqual({
+      error: { code: "DEPENDENCY_UNAVAILABLE", message: "Dependency is unavailable; retry later" },
+    });
+
+    const lost = run(pgError("57P01", "terminating connection due to administrator command"));
+    expect(lost.sent.status).toBe(503);
+    expect(lost.headers["Retry-After"]).toBeUndefined();
+    expect(lost.sent.body).toEqual({ error: { code: "DEPENDENCY_UNAVAILABLE", message: "Dependency connection lost" } });
   });
 
   it("an unknown error is still a 500 INTERNAL_ERROR", () => {

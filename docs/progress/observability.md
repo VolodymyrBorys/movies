@@ -442,6 +442,39 @@ Limiter calls to Redis fail; the two billable routes answer 503 `RATE_LIMIT_UNAV
 
 ---
 
+### Watchdog
+
+Always firing by design (`rules/watchdog.rules.yml`, P1.3). Alertmanager routes it to `node scripts/deadman.ts` on the host every minute (`group_interval`/`repeat_interval` 1m, `send_resolved: false`). The alarm is the **absence** of beats: the receiver prints `ALARM` after `DEADMAN_TIMEOUT_S` (180 s) without one.
+Expected detection: Alertmanager down → ~timeout (3 min); Prometheus down → Alertmanager keeps the last Watchdog until its `endsAt` (Prometheus sends 4 × max(eval interval, 1m) = 4 min ahead), so ~4 + 3 = ~7 min.
+1. `docker compose … ps prometheus alertmanager` — both up? Prometheus `/-/ready`, Alertmanager `/-/ready`.
+2. Prometheus UI → Alerts: `Watchdog` firing? If not, rule evaluation is broken (rule file not loaded, evaluation errors in `prometheus_rule_evaluation_failures_total`).
+3. Alertmanager: `alertmanager_notifications_failed_total{integration="webhook"}` / logs — webhook unreachable (`host.docker.internal:9099`)? Receiver not running?
+LAB: nobody watches the receiver; production uses an external heartbeat service in another failure domain.
+
+## Alert inventory (P1.0, 2026-12-12)
+
+Which alerts have been **seen firing live** (Prometheus/Alertmanager, not promtool). Sources: drill log below, `docs/progress/*.md`, and the owner's Prometheus query `count by (alertname) (count_over_time(ALERTS{alertstate="firing"}[7d]))` on 2026-12-12 (7d retention → older events invisible; the value is the number of distinct label sets, not a duration). promtool unit tests exist for every rule file; "not seen" means only "never observed live".
+
+| Alert | Live evidence | Status |
+| --- | --- | --- |
+| `MoviesApiDown` | drill 2026-11-19 (fire 62 s pending, resolve ~10 s); ALERTS 7d | ✅ fired + resolved |
+| `RedisDown` | drill 2026-11-17 (62 s, resolve 20 s); ALERTS 7d | ✅ |
+| `CacheErrors` | drill 2026-11-17 (300 s, resolves after the 5m window); ALERTS 7d | ✅ |
+| `PostgresReplicaReplayStalled` | P3.6f 2026-12-11 (`postgres.md`); ALERTS 7d | ✅ |
+| `WorkerDown` | ALERTS 7d only — no drill record (likely the worker stopped during P2 runs; hypothesis) | ◐ fired, resolve/timing not recorded |
+| `RateLimiterUnavailable` | ALERTS 7d only — no drill record (likely P4.3 stalled-Redis drills; hypothesis) | ◐ |
+| `PostgresDown` | fired 2026-11-17 only as a **false positive** (exporter pointed at a non-existent DB) | ◐ real outage not seen → P1.2 |
+| `OutboxBacklogTooOld` | — | ⏳ P1.4 |
+| `HighErrorRatio`, `HighLatencyP99`, `MoviesListAvailabilityBudgetBurnFast/Slow`, `MoviesListLatencyBudgetBurnFast/Slow` | — | ⏳ P1.5 (fast only; slow burn needs hours/days) |
+| `PgPoolWaiting` | — (P3.5 lock drill: alert not recorded) | ⏳ candidate in P1.5 |
+| `OutboxBacklogStale`, `OutboxDeadLetters` | — | ⏳ not planned in P1 |
+| `RabbitMqDown`, `ReviewConsumersMissing`, `ReviewQueueBacklog`, `ReviewDeadLetterQueueNotEmpty`, `MessageOutboxBacklogTooOld/Stale`, `MessageOutboxDeadLetters`, `DocumentIngestFailures`, `DocumentIngestDeadLetterQueueNotEmpty` | — (P5 live drills deferred) | ⏳ P5 open items |
+| `RagGenerationFailing`, `RagUpstreamRetries`, `RateLimitGlobalExhausted`, `RagAnswer*BudgetBurn*` | — (P7.6 drills deferred) | ⏳ P7 open items |
+| `RedisRejectingWritesOOM` | — (P4.4: not seen firing) | ⏳ P4 open items |
+| `PostgresReplicaLagHigh`, `PostgresReplicationSlotInactive`, `PostgresReplicationSlotRetainingWal`, `PostgresReplicationMetricsMissing` | — | ⏳ P3 open items |
+| `ExporterDown` | — | ⏳ cheap: stop one exporter (candidate in P1.2) |
+| `EnvoyCertExpiringSoon` | — (kind only) | ⏳ P10 open items |
+
 ## Drill log
 
 _(date · drill · fired after · resolved after · notes)_
@@ -494,3 +527,18 @@ _(date · drill · fired after · resolved after · notes)_
   Also: `brew services stop` ended with "unexpected postmaster exit" → not a clean fast
   shutdown (hypothesis: launchd SIGTERM = smart shutdown, then SIGKILL); decide how to stop
   PG before the `PostgresDown` drill.
+- 2026-12-12 · P1.2 PostgreSQL stopped, run 1 (partial) · stop: `launchctl bootout
+  gui/$UID/homebrew.mxcl.postgresql@17 &` + 1 s later `pg_ctl stop -m fast` → clean stop in
+  ~1 s (no "unexpected postmaster exit"; launchd's `keepalive` defeated by the bootout) ·
+  down 07:20:46–07:24:21 UTC (3.5 min — shorter than planned) · `/readyz` 503 with
+  `postgres_write=down`, `postgres_read=up` (read target = replica, still running) ·
+  `PostgresDown` pending 16 s after stop → firing after 62 s; `OutboxBacklogStale` and
+  `MessageOutboxBacklogStale` firing after 122 s pending (~3.2 min after stop);
+  `HighErrorRatio` pending at +45 s, never fired (PG back before its `for: 5m`) · app
+  survived (2026-11-19 fix holds) · **finding: GET by id returned 500, not 503** —
+  connection-refused errors are not mapped by `fromDatabaseError` (`src/utils/errors.ts`
+  maps only `55P03`, statement timeout, pool timeouts) · not proven: inhibition (Alertmanager
+  checked before the Stale alerts fired: only `PostgresDown`), resolve timings (watcher
+  summary not captured). After `brew services start` the launchd label is
+  `sh.brew.postgresql@17` (was `homebrew.mxcl.…`) — check `launchctl list | grep postgres`
+  before the next bootout.
