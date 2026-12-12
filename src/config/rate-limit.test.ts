@@ -16,6 +16,10 @@ describe("loadRateLimitConfig", () => {
         perClient: { capacity: 6, refillPerSecond: 6 / 60 },
         global: { capacity: 20, refillPerSecond: 20 / 60 },
       },
+      auth_login: {
+        perClient: { capacity: 10, refillPerSecond: 10 / 60 },
+        global: { capacity: 300, refillPerSecond: 5 },
+      },
     });
   });
 

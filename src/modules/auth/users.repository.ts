@@ -24,9 +24,40 @@ export interface RevokingChange {
   revokedSessions: number;
 }
 
+/** What login needs; read from the primary (a just-created or just-disabled user must count). */
+export interface LoginCandidate {
+  id: string;
+  email: string;
+  role: UserRole;
+  passwordHash: string;
+  disabled: boolean;
+}
+
 const UNIQUE_VIOLATION = "23505";
 
 class UsersRepository {
+  async findForLogin(email: string): Promise<LoginCandidate | null> {
+    const { rows } = await PG.writeQuery<LoginCandidate>(
+      `SELECT id, email, role, password_hash AS "passwordHash", disabled_at IS NOT NULL AS disabled
+       FROM app_users WHERE email = $1`,
+      [email],
+    );
+    return rows[0] ?? null;
+  }
+
+  /**
+   * Hash upgrade after a successful login with old params (needsRehash). Conditional on the
+   * hash being unchanged: a concurrent set-password wins, and this login then fails the
+   * session INSERT's hash check. Returns whether the upgrade was written.
+   */
+  async upgradePasswordHash(userId: string, oldHash: string, newHash: string): Promise<boolean> {
+    const result = await PG.writeQuery(
+      "UPDATE app_users SET password_hash = $3 WHERE id = $1 AND password_hash = $2",
+      [userId, oldHash, newHash],
+    );
+    return result.rowCount === 1;
+  }
+
   async createUser(input: { email: string; passwordHash: string; role: UserRole }): Promise<CreatedUser> {
     try {
       const { rows } = await PG.writeQuery<CreatedUser>(
