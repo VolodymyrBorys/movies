@@ -19,7 +19,7 @@ Branch `p3-session-27-save`. Committed and pushed to `origin`: `ec79a83` (API ch
 
 ### Verification
 - Assistant: `ng test` 95/95, `ng lint`, `prettier --check`, `ng build`, `npm run e2e:typecheck`, `playwright test --list` (both modes); root `npx tsc -p .`, `npm run k6:typecheck`, `npx vitest run src/modules/movies` 47, `src/modules/auth` 72; mutation checks per step (all non-equivalent mutants caught); `kubectl kustomize` app (22 objects) + gateway; `bash -n` on drills/`deploy.sh`; `p12-auth-drill.sh` `me()` parsing with a stubbed curl; hashed-asset regex against real `dist` names.
-- Owner: `npm run e2e` (dev server) reported OK ("все ок", no per-test output); `/login?returnUrl=%2Faccount` redirect seen; `p13-ui-drill.sh` U1/U2 PASS, U3 401 because `AUTH_EMAIL=you@example.io` (placeholder).
+- Owner: `npm run e2e` (dev server) reported OK ("все ок", no per-test output); `/login?returnUrl=%2Faccount` redirect seen; `p13-ui-drill.sh` U1/U2 PASS, U3 401 (`AUTH_PASSWORD` not set in the drill's shell; `you@example.io` is a real user, not a placeholder). Session 36: drill 0 failed, route + int tests passed (P13.7 done).
 - **Not verified:** route tests `src/routes/{auth,movies}.test.ts` and `movies.int.test.ts` (Q2/Q4 changes); `p12-auth-drill.sh` after the Q4 change; everything P13.8 (docker build, `nginx -t`, kubeconform, kind, Envoy, edge drill/e2e); CI job `web`.
 
 ### Known issues / blockers

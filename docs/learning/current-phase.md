@@ -33,14 +33,13 @@ Plan approved by the owner 2026-12-12 (session 35). **Technical details, decisio
 - [x] **P13.4** list (keyset "Load more", sort in URL) + details (owner e2e OK; Q2 API change)
 - [x] **P13.5** admin edit with `If-Match` / 412 conflict flow (owner e2e OK, two tabs)
 - [x] **P13.6** review request + GET polling with backoff/jitter (owner e2e OK)
-- [ ] **P13.7** e2e + browser-security checks — Playwright `web/e2e/ui.spec.ts` (owner: reported OK); open: `scripts/p13-ui-drill.sh` re-run with a real `AUTH_EMAIL` (first run used the placeholder → 401), route tests `src/routes/{auth,movies}.test.ts` + int test `movies.int.test.ts` for Q2/Q4
+- [x] **P13.7** e2e + browser-security checks (owner, 2026-12-12) — Playwright `web/e2e/ui.spec.ts` OK; `scripts/p13-ui-drill.sh` 0 failed (U1–U6); route tests `src/routes/{auth,movies}.test.ts` + int test `movies.int.test.ts` passed
 - [ ] **P13.8** static build behind Envoy in kind — files written (CI job `web` + UI image scan, `web/Dockerfile`, `web/nginx/`, `deploy/k8s/app/web.yaml`, NetworkPolicy `web-ingress`, HTTPRoute `movies-web`, `movies-api` default → `/v1` + probes, `deploy.sh`, drill + Playwright edge mode); **not built / not applied** (owner)
 - [ ] closure: roadmap status, `phases.md`, `CLAUDE.md` "Current state" (update proposed in `docs/session-log.md`, pending owner)
 
 ## Blockers / owner actions
 
-1. `cd web && npm install --ignore-scripts` — lockfile lacks `@playwright/test`; CI `npm ci` and the image build fail until then.
-2. P13.7: drill with a real email; route + int tests (commands in `docs/progress/ui.md` → Verification).
-3. P13.8 (repo root): `npm run k8s:validate` → `docker build -t movies-web web` + trivy → `kind load docker-image movies-web --name movies` → `deploy/k8s/deploy.sh` → `kubectl --context kind-movies apply -k deploy/k8s/gateway` **under `npm run k6:rollout`** (P10 open item: 5xx at a cluster-adding route apply) → `UI_URL=https://127.0.0.1:8443 INSECURE=1 bash scripts/p13-ui-drill.sh` → `cd web && UI_URL=https://127.0.0.1:8443 npm run e2e`.
+1. ~~lockfile re-sync~~ done (`18d9023`). ~~P13.7~~ done 2026-12-12.
+2. P13.8 (repo root): `npm run k8s:validate` → `docker build -t movies-web web` + trivy → `kind load docker-image movies-web --name movies` → `deploy/k8s/deploy.sh` → `kubectl --context kind-movies apply -k deploy/k8s/gateway` **under `npm run k6:rollout`** (P10 open item: 5xx at a cluster-adding route apply) → `UI_URL=https://127.0.0.1:8443 INSECURE=1 bash scripts/p13-ui-drill.sh` → `cd web && UI_URL=https://127.0.0.1:8443 npm run e2e`.
 
-**Next task:** owner actions 1–3, then record results in `ui.md`; close P13 if green.
+**Next task:** owner action 2 (P13.8), then record results in `ui.md`; close P13 if green.
