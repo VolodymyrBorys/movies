@@ -915,3 +915,25 @@ Known risks: losing the MinIO bucket = losing state (Tofu forgets resources) →
 **Verification.** `terraform validate`/`plan` in CI; smoke tests and k6 against the cloud endpoint; `terraform destroy` leaves nothing billable.
 
 > Safety: every `terraform apply`, `kubectl apply` and cloud action is run by the owner, never automatically by an assistant.
+
+---
+
+### Phase 12 — Auth: own sessions, roles admin/viewer (**closed 2026-12-12**, owner; moved back from `current-phase.md`)
+
+_Not in the original roadmap: added by the owner 2026-12-12 as the prerequisite for P13 (Angular UI). Decisions, threat model T1–T14, mechanism, verification table and open items: `docs/progress/auth.md`._
+
+Owner decisions (2026-12-12): A1 own server-side sessions (OIDC possible later; replaces only the credential check); A2 roles admin/viewer, reads public; A3 users via CLI only (`npm run users:*`); A4 sessions in PostgreSQL (primary); A5 no BFF — the API issues the cookie, the UI calls `/v1/*` on the same origin. Approved: API contract change (movie writes → admin; review POST, RAG answer, agent → viewer+), migration `app_users` + `app_sessions` (prefixed: unrelated local `users` table), new env (`SESSION_*_SECONDS`, `AUTH_ALLOWED_ORIGINS`, `RATE_LIMIT_LOGIN_*`), npm scripts `users:*`. No new dependencies.
+
+#### Steps
+- [x] **P12.0** threat model + access matrix + schema proposal — `docs/progress/auth.md` (approved by the owner 2026-12-12)
+- [x] **P12.1** migration `migrations/1797064918370_app_users_app_sessions.sql` (tables prefixed `app_` after a clash with an unrelated local `users` table — `auth.md` → Schema; applied by the owner 2026-12-12)
+- [x] **P12.2** password module (`crypto.scrypt` N=2^15 r=8 p=3, OWASP-checked, ≈195 ms/hash measured) + CLI `users:create` / `users:set-password` / `users:disable` — committed `748df64`; integration tests green (owner, 2026-12-12)
+- [x] **P12.3** sessions + `POST /v1/auth/login`, `POST /v1/auth/logout`, `GET /v1/auth/me`; login limiter `auth_login`; dummy hash; `FOR SHARE` against the disable race — code + unit tests (mutation-checked); route + integration tests green incl. the FOR SHARE race test (owner, 2026-12-12); live check done (owner, 2026-12-12); committed `8a01ed2`
+- [x] **P12.4** `protect(role)` = CSRF `Origin` check + session + role, wired per the access matrix (movie writes admin; review/rag answer/agent viewer+; login/logout Origin if-present); rate-limit client bucket by `userId`; `userId` in access logs — code + unit tests done 2026-12-12 (assistant, mutation-checked); route tests (`route-protection.test.ts` + updated movies/movie-review/rag/agent tests) and integration tests (real admin session) written; route + integration tests green, `.env.example` names added (owner, 2026-12-12)
+- [x] **P12.5** HTTP clients of protected routes get a session: `load/k6/lib/auth.ts` (k6 `version-bump`, `rate-limit`, `rag-answer`), `scripts/lib/auth-session.sh` (drills P3/P4 + kind P10.6), `verify-trace-e2e.ts` (session created in the test DB) — code done 2026-12-12 (assistant: `tsc`, `k6:typecheck`, `k6 inspect`, `bash -n`, helper failure paths offline); `npm run verify:trace` green (owner, 2026-12-12); k6 `version-bump` 30 s green with a session (owner, 2026-12-12: 12005 iterations, PATCH bump 0 failed; the first two runs failed in setup on credentials in env, not on code); drills themselves stay deferred to the end
+- [x] **P12.6** `auth_logins_total{outcome=success|failure}` (no reason label: `/v1/metrics` is public, enumeration), `auth_sessions_cleanup_*`; worker deletes absolutely expired sessions in the retention loop (`src/workers/session-cleanup.ts`) — code + unit tests done 2026-12-12 (assistant); integration test `session-cleanup.int.test.ts` + route test assertions written; unit + route + integration tests green (owner, 2026-12-12)
+- [x] **P12.7** live proof — `scripts/p12-auth-drill.sh`: `MODE=main` (raised login limit) and `MODE=limit` (default) all checks passed (owner, 2026-12-12; outputs `docs/perf/runs/p12-7-{main,limit}.txt`): fixation, CSRF, roles, cookie attributes, logout/disable, timing 196.5 vs 194.7 ms median, metric deltas, 401 × 10 then 429 × 4 with Retry-After. k6 login storm (T12) deferred to the end
+- [x] **Closure** (2026-12-12) — `auth.md` (verified vs not, open items), `phases.md`, roadmap, `implementation-status.md`, `CLAUDE.md` "Current state"
+
+#### Open at closure
+See `docs/progress/auth.md` → "Open items": k6 login storm (T12); P3/P4/P10.6 drills with sessions not re-run; `/v1/metrics` reachable through Envoy (pre-existing, P10.2); per-IP login limit behind Envoy (`trust proxy`); no login-failure alert; no `users:list`/`set-role`; k6 `writeSummary` on a failed setup; OIDC not started.

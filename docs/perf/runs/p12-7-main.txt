@@ -1,0 +1,30 @@
+users: p12-drill-1797069197-admin@drill.local, p12-drill-1797069197-viewer@drill.local (random passwords, not printed)
+PASS T8 login with a planted cookie answers 200 (200)
+PASS T8 new token issued (not the planted one)
+PASS T8 planted token is not a session (/me) (401)
+PASS admin /me (200)
+     Set-Cookie: __Host-sid=<token>; Max-Age=43200; Path=/; Secure; HttpOnly; SameSite=Strict
+PASS T6/T14 cookie has Path=/
+PASS T6/T14 cookie has Secure
+PASS T6/T14 cookie has HttpOnly
+PASS T6/T14 cookie has SameSite=Strict
+PASS T14 cookie has no Domain (__Host-)
+PASS T10 anonymous PATCH (401 UNAUTHENTICATED)
+PASS T10 viewer PATCH (admin route) (403 FORBIDDEN)
+PASS T9 admin PATCH with a foreign Origin (403 CSRF_REJECTED)
+PASS T9 admin PATCH without Origin (403 CSRF_REJECTED)
+PASS T10 admin PATCH (same status → version +1) (200)
+PASS T9 login with a foreign Origin (403)
+timing: 30 × 2 failed logins, interleaved …
+PASS T3 every timing login answered 401 (raise the login limit for MODE=main) (0)
+     known email, wrong password: median 196.5 ms, p90 199.4 ms
+     unknown email:               median 194.7 ms, p90 201.4 ms
+PASS T3 medians within 10 % (no enumeration by timing)
+PASS P12.6 auth_logins_total{success} delta (2)
+PASS P12.6 auth_logins_total{failure} delta (60)
+PASS T11 admin /me after logout (401)
+PASS T11 viewer /me before disable (200)
+PASS T11 viewer /me right after users:disable (401)
+PASS T11 disabled user cannot log in (same 401 as a wrong password) (401)
+
+p12-auth-drill MODE=main: all checks passed

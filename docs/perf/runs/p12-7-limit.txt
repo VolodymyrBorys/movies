@@ -1,0 +1,7 @@
+     14 logins: 401 × 10, 429 × 4, other × 0
+PASS T1 at most the bucket capacity (10) reached the credential check
+PASS T1 everything after that is 429
+PASS T1 every 429 carries Retry-After
+PASS P12.6 auth_logins_total{failure} grew only by the 401s (10)
+
+p12-auth-drill MODE=limit: all checks passed

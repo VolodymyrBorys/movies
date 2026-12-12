@@ -1,6 +1,6 @@
 # Auth (P12) — sessions, roles, threat model
 
-_Technical source of truth for authentication and authorization. Phase plan and checklist: `docs/learning/current-phase.md` (while P12 is active). Status: **P12.0 threat model + schema approved (owner, 2026-12-12); P12.1 migration `migrations/1797064918370_app_users_app_sessions.sql` applied by the owner (2026-12-12, `nebula`); P12.2 password module + CLI committed (`748df64`); P12.3 sessions + login/logout/me committed (`8a01ed2`, tests + live check: owner). P12.4 route protection + CSRF committed (`4604d6b`, tests: owner). P12.5 clients committed (`b63a62f`, `verify:trace` green; k6 live proof open). P12.6 metrics + session cleanup written, unit tests green, integration/route tests written (run: owner).**_
+_Technical source of truth for authentication and authorization. Phase plan and checklist: `docs/learning/current-phase.md` (while P12 is active). Status: **P12 closed 2026-12-12 (owner): P12.0–P12.7 done, live drill green; open items below.**_
 
 ## Decisions (owner, 2026-12-12)
 
@@ -12,7 +12,7 @@ _Technical source of truth for authentication and authorization. Phase plan and 
 | A3 | Users created by CLI (`npm run users:*`), no public registration | open registration (enumeration, account spam, email verification) |
 | A4 | Sessions in PostgreSQL (primary) | Redis (crash/RDB restore loses or resurrects sessions — the P4.5 class; Redis is cache + limiter); PG + Redis cache (no measured need) |
 
-## Access matrix (target)
+## Access matrix (implemented P12.4)
 
 | Access | Endpoints |
 |---|---|
@@ -64,7 +64,7 @@ Unchanged: MCP server (stdio, in-process, read-only tools) and CLIs (`ingest:doc
 - Behind Envoy (kind) `req.ip` is Envoy's address (no `trust proxy`): per-IP login bucket degenerates to one shared bucket there. Open item, not fixed in P12.
 - Multi-replica session cache: none needed (PG is the shared store).
 
-## Mechanism (P12.2 passwords, P12.3 sessions, P12.4 protection + CSRF implemented; cleanup P12.6 planned)
+## Mechanism (implemented, P12.2–P12.6)
 
 - **Password hash (P12.2, `src/modules/auth/password.ts`):** `crypto.scrypt` (`node:crypto`, no dependency), string `$scrypt$ln=15,r=8,p=3$<salt>$<key>` (base64url, no padding; 16-byte salt, 32-byte key); verify with `crypto.timingSafeEqual` using the params stored in the hash; `needsRehash` → upgrade on login (P12.3). Passwords NFKC-normalized before hashing. Policy for new passwords only: 12–256 code points (`LAB:` minimum is a policy value from memory of NIST SP 800-63B, not re-checked). Params read from the DB are bounded (ln ≤ 20, r ≤ 32, p ≤ 16) so a tampered row cannot make one login allocate gigabytes.
   - Params: OWASP Password Storage Cheat Sheet (checked 2026-12-12) lists N=2^17 r=8 p=1 (128 MiB) and equivalents N=2^16/p=2, **N=2^15/p=3 (32 MiB)**, N=2^14/p=5, N=2^13/p=10 ("similar minimal level of defense", trade-off parallelism vs RAM). Chosen 2^15/p=3: × 4 libuv threads = 128 MiB vs 512 MiB for 2^17 (api pod limit 256 Mi). OWASP prefers Argon2id; scrypt chosen because it is in `node:crypto` (Argon2 needs a native dependency).
@@ -88,7 +88,7 @@ Unchanged: MCP server (stdio, in-process, read-only tools) and CLIs (`ingest:doc
   - `npm run verify:trace`: creates an admin user + session directly in the `*_test` DB (`src/test/integration-auth.ts`), sets the API child's `AUTH_ALLOWED_ORIGINS` to its own URL.
   - Not affected: GET-only k6 scenarios (smoke, cached, cold, rollout, hpa), `search-contention.ts` (search is public), `probe-span-safety.ts` (malformed JSON is rejected by `express.json()` before any route), `agent-spike.ts` (talks to Ollama directly), MCP server / CLIs (in-process).
   - Drill caveat (P3.5 lock drill): every PATCH now first looks its session up on the write pool — under pool exhaustion the lookup queues too; compare with pre-P12.4 runs accordingly.
-- **Metrics (P12.6, `src/infrastructure/metrics.ts`):** `auth_logins_total{outcome=success|failure}` — login attempts that reached the credential check (400 and 429 do not; 429 are in `rate_limit_decisions_total{route="auth_login"}`). **The failure reason is deliberately NOT a label:** `/v1/metrics` needs no auth — and through Envoy it is reachable from outside (HTTPRoute rule `default` has no match = every path, checked 2026-12-12) — so a counter split by `unknown_user`/`wrong_password` would let an attacker test whether an email exists by watching which series moves (T3). Reasons stay in the logs. Cleanup: `auth_sessions_cleanup_deleted_total`, `auth_sessions_cleanup_runs_total{outcome}` (same outcomes as outbox retention). All pre-created at 0.
+- **Metrics (P12.6, `src/infrastructure/metrics.ts`):** `auth_logins_total{outcome=success|failure}` — login attempts that reached the credential check (400 and 429 do not; 429 are in `rate_limit_decisions_total{route="auth_login"}`). **The failure reason is deliberately NOT a label:** `/v1/metrics` needs no auth — and through Envoy it is reachable from outside (HTTPRoute rule `default` has no match = every path; known since P10.2, `implementation-status.md` 4.2 — re-checked 2026-12-12) — so a counter split by `unknown_user`/`wrong_password` would let an attacker test whether an email exists by watching which series moves (T3). Reasons stay in the logs. Cleanup: `auth_sessions_cleanup_deleted_total`, `auth_sessions_cleanup_runs_total{outcome}` (same outcomes as outbox retention). All pre-created at 0.
 - **Session cleanup (P12.6, `src/workers/session-cleanup.ts`):** run by the worker's retention loop (`outbox-retention-runner.ts`, every 10 min, after outbox retention): `DELETE … WHERE token_hash IN (SELECT … WHERE expires_at < now() ORDER BY expires_at LIMIT 1000 FOR UPDATE SKIP LOCKED)` in batches, 30 s budget, 50 ms pause. Storage hygiene only — expiry is enforced in the lookup query, so a missed cleanup never extends a session. Idle-expired rows wait for their absolute expiry (no second index).
 - **Reads of sessions:** primary only (read-after-write right after login; replica lag would yield a 401).
 - **Cleanup:** worker deletes rows with `expires_at < now()` in batches (like outbox retention). Idle-expired rows are already rejected and linger until `expires_at` (bounded by the absolute TTL; no second index).
@@ -104,9 +104,36 @@ Open questions on the schema:
 - `lower()` uses the DB collation; fine for ASCII emails. `LAB:` internationalized emails (IDN, Unicode local parts) are not normalized.
 - Disabled users keep their row (no delete) so job/audit references stay meaningful later.
 
-## Open items (collected during P12)
+## Verification (P12 closure, 2026-12-12)
 
-- `/v1/metrics` of the API is reachable from outside through Envoy (HTTPRoute rule `default` matches every path) — pre-existing since P10.2, found 2026-12-12. Fix candidates: exclude it at the edge (a route rule answering 404 / a `HTTPRouteFilter`), or serve metrics on a separate port like the worker. Infra change → separate approved task.
+Commits: `748df64` P12.0–P12.2, `8a01ed2` P12.3, `4604d6b` P12.4, `b63a62f` P12.5, `883fe4c` P12.6, P12.7 drill + closure (this commit).
+
+| Threat | Proof | Result |
+|---|---|---|
+| T1 online guessing | drill `MODE=limit` (default limits): 14 wrong logins | 401 × 10 (bucket capacity), 429 × 4, every 429 with `Retry-After`; `auth_logins_total{failure}` +10 (429s not counted) |
+| T3 enumeration | unit (dummy hash verified for unknown emails, mutation-checked); route (identical 401 body for all 5 reasons); drill timing 30 × 2 interleaved | median 196.5 ms (known email, wrong password) vs 194.7 ms (unknown email), p90 199.4 / 201.4 ms — 0.9 % apart (≈ one scrypt each); no reason label in metrics (startup test) |
+| T4 offline cracking | unit: scrypt N=2^15 r=8 p=3 (OWASP), params in the hash, bounded params from the DB, `maxmem` (mutation-checked); integration: `$scrypt$` CHECK | ≈ 195 ms/hash measured |
+| T5 session theft from a DB dump | unit: DB key = sha256(token); integration: 32-byte CHECK | — |
+| T6/T14 cookie | unit + route + drill on the real response | `__Host-sid=…; Max-Age=43200; Path=/; Secure; HttpOnly; SameSite=Strict`, no Domain |
+| T8 fixation | unit (new token per login); drill: login presenting a planted cookie | new token issued, planted token → 401 |
+| T9 CSRF | unit + route matrix (41 cases) + drill | foreign / missing Origin on admin PATCH → 403 `CSRF_REJECTED`; login with a foreign Origin → 403 |
+| T10 escalation | unit (role rank) + route matrix + integration (role from the DB per request) + drill | anonymous 401, viewer 403 `FORBIDDEN`, admin 200 |
+| T11 revocation | integration: set-password/disable delete sessions in one transaction; login-vs-disable race closed by `FOR SHARE` (+ counter-proof without it); idle/absolute expiry on the DB clock; drill | logout → 401; `users:disable` → the live session 401 at once; disabled user's login = the same 401 |
+| T12 threadpool | measured: 8 concurrent hashes = 2 waves of 4 (≈ 405 ms); login global limit 300/min ≪ ≈ 20 hashes/s | **k6 login storm not run** (deferred) |
+| T13 secrets in logs | `cookie`/`set-cookie` redacted (pre-existing); reason + `userId` only, never email/password/token (code review) | no automated log assertion |
+| Clients (P12.5) | `npm run verify:trace` green; k6 `version-bump` 30 s with a session: 12005 iterations, PATCH 0 failed | drills P3/P4/P10.6 updated but not re-run (deferred) |
+
+Tests: unit (sandbox, `npx vitest run`): 1029 passed; the 192 failures are all `listen EPERM` (route tests need local ports) — owner: full `npm test` and `npm run test:integration` green after every step. `npx tsc -p .` and `npm run k6:typecheck` 0.
+
+**Not verified:** k6 login storm (T12); the P3/P4/P10.6 drills with sessions (only `bash -n` + the shared helper live via the k6/P12.7 path); behavior through Envoy (kind) — only on the host; per-IP login limit behind Envoy (no `trust proxy`); session cleanup on a real backlog (integration test only); no log assertion for T13.
+
+## Open items (at closure 2026-12-12)
+
+- `/v1/metrics` of the API is reachable from outside through Envoy (HTTPRoute rule `default` matches every path) — pre-existing since P10.2 and already listed in `implementation-status.md` 4.2; P12 adds a reason not to leave it (any per-user/per-reason series would leak). Fix candidates: exclude it at the edge (a route rule answering 404 / a `HTTPRouteFilter`), or serve metrics on a separate port like the worker. Infra change → separate approved task.
 - Behind Envoy `req.ip` is Envoy's address (no `trust proxy`): the per-IP login bucket is shared by all clients in kind.
+- k6 login storm (T12: scrypt saturating the libuv threadpool, latency of other routes, RSS) not run — deferred to the end with the other long drills.
 - No alert on login failures (credential stuffing): `auth_logins_total{outcome="failure"}` exists; threshold needs real traffic. `RateLimitGlobalExhausted` already fires for `route="auth_login"`.
-- k6 live proof of P12.5 (first `version-bump` run: login 401 in setup — password in env most likely wrong).
+- P3/P4/P10.6 drills updated for sessions but not re-run; with the other live drills at the very end (owner order 2026-12-12).
+- No `users:list` / `users:set-role` / delete in the CLI (role changes via SQL); drill users `p12-drill-*@drill.local` stay disabled in the DB.
+- `writeSummary` (k6) writes a summary file even when `setup()` fails (pre-existing; produced two empty run files on 2026-12-12).
+- OIDC (A1) not started; MFA / password reset out of scope.
