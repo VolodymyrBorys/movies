@@ -28,6 +28,9 @@ vi.mock("../modules/auth/auth.service.ts", () => ({ authService: { login, authen
 
 const { app } = await import("../app.ts");
 const { SESSION_COOKIE, newSessionToken } = await import("../modules/auth/session-token.ts");
+const { authLoginsTotal } = await import("../infrastructure/metrics.ts");
+const { metricValue } = await import("../test/metric-value.ts");
+const logins = (outcome: string) => metricValue(authLoginsTotal, { outcome });
 
 const USER = { id: "u-1", email: "bob@example.io", role: "admin" };
 const TOKEN = newSessionToken().token;
@@ -97,6 +100,23 @@ describe("POST /v1/auth/login", () => {
     expect(res.status).toBe(503);
     expect(res.body.error.code).toBe("RATE_LIMIT_UNAVAILABLE");
     expect(login).not.toHaveBeenCalled();
+  });
+});
+
+describe("auth_logins_total (P12.6)", () => {
+  it("counts success and failure; 400 and 429 never reach the credential check", async () => {
+    const [ok0, fail0] = [await logins("success"), await logins("failure")];
+
+    login.mockResolvedValueOnce({ kind: "ok", token: TOKEN, user: USER, maxAgeSeconds: 43200 });
+    await request(app).post("/v1/auth/login").send({ email: "bob@example.io", password: "pw" });
+    login.mockResolvedValueOnce({ kind: "invalid", reason: "unknown_user" });
+    await request(app).post("/v1/auth/login").send({ email: "nobody@example.io", password: "pw" });
+    await request(app).post("/v1/auth/login").send({ email: "bob@example.io" }); // 400
+    sendCommand.mockResolvedValueOnce([0, 6_000, 0, 250]);
+    await request(app).post("/v1/auth/login").send({ email: "bob@example.io", password: "pw" }); // 429
+
+    expect((await logins("success")) - ok0).toBe(1);
+    expect((await logins("failure")) - fail0).toBe(1);
   });
 });
 

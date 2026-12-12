@@ -16,6 +16,15 @@ describe("metrics registry at startup", () => {
         `outbox_events_total{result="${result}",service="movies-api"} 0`,
       );
     }
+    for (const outcome of ["success", "failure"]) {
+      expect(text).toContain(`auth_logins_total{outcome="${outcome}",service="movies-api"} 0`);
+    }
+    expect(text).toContain(`auth_sessions_cleanup_deleted_total{service="movies-api"} 0`);
+    for (const outcome of ["completed", "budget_exhausted", "stopped", "error"]) {
+      expect(text).toContain(`auth_sessions_cleanup_runs_total{outcome="${outcome}",service="movies-api"} 0`);
+    }
+    // P12.6: never the failure reason as a label (/v1/metrics is public; enumeration).
+    expect(text).not.toMatch(/auth_logins_total\{[^}]*(unknown_user|wrong_password)/);
     for (const result of ["hit", "miss", "error"]) {
       expect(text).toContain(
         `cache_requests_total{cache="movies_list",result="${result}",service="movies-api"} 0`,

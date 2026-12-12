@@ -1,9 +1,12 @@
 import { setTimeout as sleep } from "node:timers/promises";
 import { runOutboxRetention } from "./outbox-retention.ts";
+import { runSessionCleanup } from "./session-cleanup.ts";
 
 // Periodic outbox retention in the worker process (one replica; several would be safe —
 // SKIP LOCKED — but wasteful). First run right after start, then every intervalMs.
 // LAB: simplified — fixed interval, no jitter between replicas, no leader election.
+// P12.6: the same loop also deletes expired sessions (session-cleanup.ts) — same cadence and
+// batching; a separate timer would add a second shutdown path for no benefit.
 
 const intervalMs = 10 * 60_000;
 
@@ -14,6 +17,7 @@ let runnerPromise: Promise<void> | null = null;
 async function runLoop(): Promise<void> {
   while (!stopping) {
     await runOutboxRetention({}, () => stopping);
+    if (!stopping) await runSessionCleanup({}, () => stopping);
     if (stopping) break;
 
     wakeUp = new AbortController();

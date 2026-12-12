@@ -132,6 +132,40 @@ for (const table of OUTBOX_RETENTION_TABLES) {
   }
 }
 
+// --- Auth (P12.6) -------------------------------------------------------------
+// Outcome only, never the reason: /v1/metrics is reachable without auth, and a counter split
+// by unknown_user / wrong_password would let an attacker test whether an email exists by
+// watching which series moves (enumeration, threat T3). Reasons are in the logs only.
+// Rate-limited logins are in rate_limit_decisions_total{route="auth_login"}.
+export const AUTH_LOGIN_OUTCOMES = ["success", "failure"] as const;
+export type AuthLoginOutcome = (typeof AUTH_LOGIN_OUTCOMES)[number];
+
+export const authLoginsTotal = new Counter({
+  name: "auth_logins_total",
+  help: "Login attempts that reached the credential check, by outcome",
+  labelNames: ["outcome"] as const,
+  registers: [metricsRegistry],
+});
+
+for (const outcome of AUTH_LOGIN_OUTCOMES) authLoginsTotal.inc({ outcome }, 0);
+
+// Session cleanup (worker, P12.6): same run outcomes as outbox retention.
+export const authSessionsCleanupDeletedTotal = new Counter({
+  name: "auth_sessions_cleanup_deleted_total",
+  help: "Expired sessions deleted by the worker's cleanup (past their absolute expiry)",
+  registers: [metricsRegistry],
+});
+
+export const authSessionsCleanupRunsTotal = new Counter({
+  name: "auth_sessions_cleanup_runs_total",
+  help: "Session cleanup runs by outcome",
+  labelNames: ["outcome"] as const,
+  registers: [metricsRegistry],
+});
+
+authSessionsCleanupDeletedTotal.inc(0);
+for (const outcome of OUTBOX_RETENTION_OUTCOMES) authSessionsCleanupRunsTotal.inc({ outcome }, 0);
+
 // --- Worker process (P5.5): message_outbox relay and review consumer ---------
 // Recorded only in the worker (service="movies-worker"); the API exposes them at 0.
 // Value lists mirror src/workers/outbox-relay.ts and src/workers/review-handler.ts (kept

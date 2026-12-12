@@ -1,4 +1,5 @@
 import type { Request, Response } from "express";
+import { authLoginsTotal } from "../../infrastructure/metrics.ts";
 import { AppError } from "../../utils/errors.ts";
 import { unauthenticated } from "./auth.middleware.ts";
 import { authService } from "./auth.service.ts";
@@ -20,6 +21,7 @@ export const login = async (req: Request, res: Response) => {
 
   const result = await authService.login(email, password);
 
+  authLoginsTotal.inc({ outcome: result.kind === "ok" ? "success" : "failure" });
   if (result.kind === "invalid") {
     // Reason for operators only; no email (PII) and never the password.
     req.log.warn({ reason: result.reason }, "Login failed");

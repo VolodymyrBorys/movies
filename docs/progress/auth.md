@@ -1,6 +1,6 @@
 # Auth (P12) — sessions, roles, threat model
 
-_Technical source of truth for authentication and authorization. Phase plan and checklist: `docs/learning/current-phase.md` (while P12 is active). Status: **P12.0 threat model + schema approved (owner, 2026-12-12); P12.1 migration `migrations/1797064918370_app_users_app_sessions.sql` applied by the owner (2026-12-12, `nebula`); P12.2 password module + CLI committed (`748df64`); P12.3 sessions + login/logout/me committed (`8a01ed2`, tests + live check: owner). P12.4 route protection + CSRF committed (`4604d6b`, tests: owner). P12.5 clients (k6, drills, verify:trace) updated, typecheck + `k6 inspect` + offline helper checks only (live runs: owner).**_
+_Technical source of truth for authentication and authorization. Phase plan and checklist: `docs/learning/current-phase.md` (while P12 is active). Status: **P12.0 threat model + schema approved (owner, 2026-12-12); P12.1 migration `migrations/1797064918370_app_users_app_sessions.sql` applied by the owner (2026-12-12, `nebula`); P12.2 password module + CLI committed (`748df64`); P12.3 sessions + login/logout/me committed (`8a01ed2`, tests + live check: owner). P12.4 route protection + CSRF committed (`4604d6b`, tests: owner). P12.5 clients committed (`b63a62f`, `verify:trace` green; k6 live proof open). P12.6 metrics + session cleanup written, unit tests green, integration/route tests written (run: owner).**_
 
 ## Decisions (owner, 2026-12-12)
 
@@ -88,6 +88,8 @@ Unchanged: MCP server (stdio, in-process, read-only tools) and CLIs (`ingest:doc
   - `npm run verify:trace`: creates an admin user + session directly in the `*_test` DB (`src/test/integration-auth.ts`), sets the API child's `AUTH_ALLOWED_ORIGINS` to its own URL.
   - Not affected: GET-only k6 scenarios (smoke, cached, cold, rollout, hpa), `search-contention.ts` (search is public), `probe-span-safety.ts` (malformed JSON is rejected by `express.json()` before any route), `agent-spike.ts` (talks to Ollama directly), MCP server / CLIs (in-process).
   - Drill caveat (P3.5 lock drill): every PATCH now first looks its session up on the write pool — under pool exhaustion the lookup queues too; compare with pre-P12.4 runs accordingly.
+- **Metrics (P12.6, `src/infrastructure/metrics.ts`):** `auth_logins_total{outcome=success|failure}` — login attempts that reached the credential check (400 and 429 do not; 429 are in `rate_limit_decisions_total{route="auth_login"}`). **The failure reason is deliberately NOT a label:** `/v1/metrics` needs no auth — and through Envoy it is reachable from outside (HTTPRoute rule `default` has no match = every path, checked 2026-12-12) — so a counter split by `unknown_user`/`wrong_password` would let an attacker test whether an email exists by watching which series moves (T3). Reasons stay in the logs. Cleanup: `auth_sessions_cleanup_deleted_total`, `auth_sessions_cleanup_runs_total{outcome}` (same outcomes as outbox retention). All pre-created at 0.
+- **Session cleanup (P12.6, `src/workers/session-cleanup.ts`):** run by the worker's retention loop (`outbox-retention-runner.ts`, every 10 min, after outbox retention): `DELETE … WHERE token_hash IN (SELECT … WHERE expires_at < now() ORDER BY expires_at LIMIT 1000 FOR UPDATE SKIP LOCKED)` in batches, 30 s budget, 50 ms pause. Storage hygiene only — expiry is enforced in the lookup query, so a missed cleanup never extends a session. Idle-expired rows wait for their absolute expiry (no second index).
 - **Reads of sessions:** primary only (read-after-write right after login; replica lag would yield a 401).
 - **Cleanup:** worker deletes rows with `expires_at < now()` in batches (like outbox retention). Idle-expired rows are already rejected and linger until `expires_at` (bounded by the absolute TTL; no second index).
 
@@ -101,3 +103,10 @@ Open questions on the schema:
 - No `updated_at` / `password_changed_at` / login audit table: login events go to logs + metric. Add only with a concrete need.
 - `lower()` uses the DB collation; fine for ASCII emails. `LAB:` internationalized emails (IDN, Unicode local parts) are not normalized.
 - Disabled users keep their row (no delete) so job/audit references stay meaningful later.
+
+## Open items (collected during P12)
+
+- `/v1/metrics` of the API is reachable from outside through Envoy (HTTPRoute rule `default` matches every path) — pre-existing since P10.2, found 2026-12-12. Fix candidates: exclude it at the edge (a route rule answering 404 / a `HTTPRouteFilter`), or serve metrics on a separate port like the worker. Infra change → separate approved task.
+- Behind Envoy `req.ip` is Envoy's address (no `trust proxy`): the per-IP login bucket is shared by all clients in kind.
+- No alert on login failures (credential stuffing): `auth_logins_total{outcome="failure"}` exists; threshold needs real traffic. `RateLimitGlobalExhausted` already fires for `route="auth_login"`.
+- k6 live proof of P12.5 (first `version-bump` run: login 401 in setup — password in env most likely wrong).
