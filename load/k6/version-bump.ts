@@ -10,6 +10,9 @@
 //   k6 run -e RATE=400 -e HOT_KEYS=5 -e BUMP_EVERY=10 -e DURATION=3m -e RUN_LABEL=b400 \
 //     load/k6/version-bump.ts
 //
+// P12.5: the PATCH needs an ADMIN session — export AUTH_EMAIL / AUTH_PASSWORD (lib/auth.ts).
+// Since P12.4 each PATCH also does one session lookup on the primary (not on the read path).
+//
 // Reads are tagged bump_window=post (first POST_WINDOW_MS after each scheduled PATCH: both bumps
 // land there) or steady; the summary keeps a latency submetric per window.
 //
@@ -28,6 +31,7 @@
 // post-window p99 ≈ steady p99 + a few ms (only the misses pay the PG round trip).
 
 import http from "k6/http";
+import { authHeaders, login, logout, type AuthSetupData } from "./lib/auth.ts";
 import { check } from "k6";
 import exec from "k6/execution";
 import type { Options } from "k6/options";
@@ -101,7 +105,7 @@ export const options: Options = {
   summaryTrendStats: SUMMARY_TREND_STATS,
 };
 
-interface SetupData extends MeasuredSetupData {
+interface SetupData extends MeasuredSetupData, AuthSetupData {
   movieId: string;
   status: string;
 }
@@ -118,7 +122,8 @@ export function setup(): SetupData {
   for (let k = 0; k < HOT_KEYS; k++) {
     http.get(listUrl(20 + k), { tags: { name: "setup" }, timeout: "10s" });
   }
-  return { measuredFrom: new Date().toISOString(), movieId: movie.id, status: movie.status };
+  const auth = login();
+  return { measuredFrom: new Date().toISOString(), movieId: movie.id, status: movie.status, ...auth };
 }
 
 function bumpWindow(): "post" | "steady" {
@@ -140,9 +145,13 @@ export function bump(data: SetupData): void {
   const res = http.patch(
     `${BASE_URL}/v1/movies/${data.movieId}`,
     JSON.stringify({ status: data.status }),
-    { headers: { "content-type": "application/json" }, tags: { name: "PATCH bump" }, timeout: "10s" },
+    { headers: { "content-type": "application/json", ...authHeaders(data) }, tags: { name: "PATCH bump" }, timeout: "10s" },
   );
   check(res, { "patch 200": (r) => r.status === 200 });
+}
+
+export function teardown(data: SetupData): void {
+  logout(data);
 }
 
 export const handleSummary = writeSummary("version-bump", {

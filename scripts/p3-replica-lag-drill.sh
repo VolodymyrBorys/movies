@@ -37,6 +37,8 @@
 # Side effects: 3 PATCH of movie A (2 × 200, 1 × 412 expected): version +2, two
 # cache_invalidation_outbox rows; status unchanged. R1 replay paused for ~PAUSE_S + ~3 s.
 set -uo pipefail
+# P12.5: PATCH needs an admin session — AUTH_EMAIL + exported AUTH_PASSWORD (scripts/lib/auth-session.sh).
+source "$(dirname "$0")/lib/auth-session.sh"
 
 BASE_URL="${BASE_URL:-http://127.0.0.1:3000}"
 DB="${PGDATABASE:-nebula}"
@@ -77,7 +79,7 @@ http() {
   [[ "$method" == PATCH ]] && args+=(-H 'content-type: application/json' -d "{\"status\":\"$STATUS\"}")
   [[ -n "$ifmatch" ]] && args+=(-H "If-Match: \"$ifmatch\"")
   curl -s -o "$OUT/$name.body" -D "$OUT/$name.headers" -w '%{http_code}' --max-time 10 \
-    -X "$method" ${args[@]+"${args[@]}"} "$BASE_URL$path"
+    -X "$method" ${args[@]+"${args[@]}"} "${AUTH_HEADERS[@]}" "$BASE_URL$path"
 }
 
 # Version of movie A in a list / details body ("-" when A is not in it).
@@ -91,6 +93,7 @@ if ! curl -fsS -o /dev/null "$BASE_URL/readyz"; then
   echo "API not ready at $BASE_URL" >&2
   exit 1
 fi
+auth_login "$BASE_URL" || exit 1
 if [[ "$(qr -c 'SELECT pg_is_in_recovery()')" != "t" ]]; then
   echo "port $REPLICA_PORT is not a standby" >&2
   exit 1
@@ -242,4 +245,5 @@ else
 fi
 echo "R1 after the drill:"
 lag_snapshot
+auth_logout "$BASE_URL"
 echo "bodies/headers: $OUT"

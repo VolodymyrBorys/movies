@@ -16,6 +16,9 @@
 # Changes: only the HTTPRoute movies-api (rollback: `git checkout <prev> -- deploy/k8s/gateway/http-route.yaml`
 # and apply again). Output files: a fresh directory under $TMPDIR (printed at the end).
 set -uo pipefail
+# P12.5: POST /v1/agent/ask needs a session (viewer+) — AUTH_EMAIL + exported AUTH_PASSWORD
+# (scripts/lib/auth-session.sh); the kind api pods use the host DB (CLI-created user).
+source "$(dirname "$0")/../../../../scripts/lib/auth-session.sh"
 
 CTX="${CTX:-kind-movies}"
 BASE_URL="${BASE_URL:-https://127.0.0.1:8443}"
@@ -96,14 +99,16 @@ echo "rule/1 (canary-header) upstream_rq_total: ${CANARY_BEFORE:-absent} → ${C
 echo
 echo "==> 6/7 timed POST /v1/agent/ask (max 200 s)"
 START="$(date -u +%H:%M:%S)"
+auth_login "$BASE_URL" -k || exit 1
 RESULT="$(curl -sk --max-time 200 -o "$OUT/agent-body.json" \
   -w '%{http_code} %{time_total}' \
-  -H 'content-type: application/json' \
+  "${AUTH_HEADERS[@]}" -H 'content-type: application/json' \
   --data "{\"question\":\"$QUESTION\"}" \
   "$BASE_URL/v1/agent/ask")" || RESULT="$RESULT (curl exit $?)"
 echo "started $START UTC → http_code time_total: $RESULT"
 echo "--- response body (first 400 chars):"
 head -c 400 "$OUT/agent-body.json"; echo
+auth_logout "$BASE_URL" -k
 
 echo
 echo "==> 7/7 waiting for k6"

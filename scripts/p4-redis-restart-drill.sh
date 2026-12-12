@@ -39,6 +39,10 @@
 # /v1/rag/answer; one SAVE; Redis is stopped (crash: SIGKILL) and restarted — every client of
 # this Redis sees ~10 s of connection errors.
 set -uo pipefail
+# P12.5: PATCH needs an admin session, POST /v1/rag/answer viewer+ — AUTH_EMAIL + exported
+# AUTH_PASSWORD (scripts/lib/auth-session.sh). Sessions live in PostgreSQL: a Redis restart
+# does not log the drill out.
+source "$(dirname "$0")/lib/auth-session.sh"
 export LC_ALL=C
 
 BASE_URL="${BASE_URL:-http://127.0.0.1:3000}"
@@ -66,7 +70,7 @@ version_in() {
 list_version() { curl -s --max-time 5 "$LIST" -o "$OUT/l.json" -w '%{http_code}' > "$OUT/l.code"; version_in "$OUT/l.json"; }
 db_version() { curl -s --max-time 5 "$BASE_URL/v1/movies/$A" -o "$OUT/d.json"; version_in "$OUT/d.json"; }
 post_remaining() {
-  curl -s -o /dev/null -D "$OUT/p.h" --max-time 20 -X POST -H 'content-type: application/json' \
+  curl -s -o /dev/null -D "$OUT/p.h" --max-time 20 -X POST "${AUTH_HEADERS[@]}" -H 'content-type: application/json' \
     -d '{"question":"How does the outbox relay behave during a broker alarm?"}' "$BASE_URL/v1/rag/answer" \
     -w '%{http_code}' > "$OUT/p.code"
   echo "HTTP $(cat "$OUT/p.code") remaining=$(perl -ne 'print $1 if /^RateLimit-Remaining:\s*(\d+)/i' "$OUT/p.h")"
@@ -74,6 +78,7 @@ post_remaining() {
 
 # --- preflight
 curl -fsS -o /dev/null "$BASE_URL/readyz" || { echo "API not ready at $BASE_URL" >&2; exit 1; }
+auth_login "$BASE_URL" || exit 1
 [[ "$(rc PING)" == PONG ]] || { echo "Redis PING failed" >&2; exit 1; }
 if [[ -n "$(rc --scan --pattern 'rl:{rag_answer}:*' | head -1)" ]]; then
   echo "rag_answer buckets exist (a POST in the last minute): wait ≥ 60 s" >&2; exit 1
@@ -93,7 +98,7 @@ L0="$(rc LASTSAVE)"
 log "SAVE → $(rc SAVE) (lastsave $L0 → $(rc LASTSAVE))"
 
 # --- 2. writes after the snapshot
-code="$(curl -s -o /dev/null -w '%{http_code}' -X PATCH -H 'content-type: application/json' \
+code="$(curl -s -o /dev/null -w '%{http_code}' -X PATCH "${AUTH_HEADERS[@]}" -H 'content-type: application/json' \
   -d "{\"status\":\"$STATUS\"}" "$BASE_URL/v1/movies/$A")"
 sleep_ms 2000   # let the outbox worker bump again
 V_DB="$(db_version)"; V_LIST1="$(list_version)"
@@ -153,3 +158,4 @@ else
   log "list still stale after ${STALE_MAX_S} s"
 fi
 log "POST after restart: $(post_remaining)  (crash: 9 if the spent tokens were refunded)"
+auth_logout "$BASE_URL"

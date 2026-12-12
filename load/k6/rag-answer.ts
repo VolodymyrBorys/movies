@@ -30,6 +30,7 @@
 // docs/progress/observability.md) are listed per mode in docs/perf/baseline.md → P7.6.
 
 import http from "k6/http";
+import { authHeaders, login, logout, type AuthSetupData } from "./lib/auth.ts";
 import { check } from "k6";
 import { Rate } from "k6/metrics";
 import type { RefinedResponse, ResponseType } from "k6/http";
@@ -249,7 +250,11 @@ const MODE_CHECKS: Record<Mode, Record<string, (r: Res) => boolean>> = {
   },
 };
 
-export function setup(): MeasuredSetupData {
+// P12.5: POST /v1/rag/answer needs a session (viewer+): export AUTH_EMAIL / AUTH_PASSWORD
+// (lib/auth.ts). The rate-limit client bucket is per user since P12.4.
+interface SetupData extends MeasuredSetupData, AuthSetupData {}
+
+export function setup(): SetupData {
   // Readiness only: a POST would spend a rate-limit token and, in storm/deadline, take long.
   const res = http.get(`${BASE_URL}/readyz`, { tags: { name: "setup: readyz" }, timeout: "10s" });
   if (res.status !== 200) {
@@ -259,7 +264,7 @@ export function setup(): MeasuredSetupData {
     `mode ${MODE}: ${RATE_PER_MIN}/min for ${DURATION}, fault latency ${FAULT_LATENCY_MS} ms, ` +
       `client timeout ${CLIENT_TIMEOUT}, VUs ${PRE_VUS}..${MAX_VUS}`,
   );
-  return { measuredFrom: new Date().toISOString() };
+  return { ...login(), measuredFrom: new Date().toISOString() };
 }
 
 // Per VU (k6 module state is per VU): log the first unexpected response so a failed run
@@ -283,8 +288,8 @@ function reportMismatch(res: Res): void {
   );
 }
 
-export default function (): void {
-  const res = http.post(ANSWER_URL, BODY, PARAMS);
+export default function (data: SetupData): void {
+  const res = http.post(ANSWER_URL, BODY, { ...PARAMS, headers: { ...PARAMS.headers, ...authHeaders(data) } });
 
   check(res, { "not rate limited (429)": (r) => r.status !== 429 }, LOAD_TAGS);
   const ok = check(res, MODE_CHECKS[MODE], LOAD_TAGS);
@@ -302,3 +307,7 @@ export const handleSummary = writeSummary(`rag-answer-${MODE}`, {
   preAllocatedVUs: PRE_VUS,
   maxVUs: MAX_VUS,
 });
+
+export function teardown(data: SetupData): void {
+  logout(data);
+}

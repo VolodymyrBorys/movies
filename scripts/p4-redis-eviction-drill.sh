@@ -30,6 +30,10 @@
 #     list GETs → 200, the page SET fails (logged, not counted as a cache error), so EVERY read
 #     of an uncached page is a miss served by the PRIMARY (P3.6e) — a silent pass-through.
 set -uo pipefail
+# P12.5: POST /v1/rag/answer needs a session (viewer+) — AUTH_EMAIL + exported AUTH_PASSWORD
+# (scripts/lib/auth-session.sh). The rag_answer client bucket is per user since P12.4
+# (rl:{rag_answer}:user:<id>), same capacity as the former per-IP bucket.
+source "$(dirname "$0")/lib/auth-session.sh"
 export LC_ALL=C
 
 BASE_URL="${BASE_URL:-http://127.0.0.1:3000}"
@@ -80,7 +84,7 @@ trap restore EXIT
 OUT="$(mktemp -d "${TMPDIR:-/tmp}/p4-4.XXXXXX")"
 
 post() {  # → "HTTP <code> remaining=<RateLimit-Remaining> code=<error code>"
-  curl -s -o "$OUT/post.body" -D "$OUT/post.h" --max-time 20 -X POST \
+  curl -s -o "$OUT/post.body" -D "$OUT/post.h" --max-time 20 -X POST "${AUTH_HEADERS[@]}" \
     -H 'content-type: application/json' \
     -d '{"question":"How does the outbox relay behave during a broker alarm?"}' \
     "$BASE_URL/v1/rag/answer" -w '%{http_code}' > "$OUT/post.code"
@@ -100,6 +104,7 @@ app_keys() {
 
 # --- preflight
 curl -fsS -o /dev/null "$BASE_URL/readyz" || { echo "API not ready at $BASE_URL" >&2; exit 1; }
+auth_login "$BASE_URL" || exit 1
 [[ "$(rc PING)" == PONG ]] || { echo "Redis PING failed" >&2; exit 1; }
 if [[ -n "$(rc --scan --pattern 'rl:{rag_answer}:*' | head -1)" ]]; then
   echo "rag_answer buckets exist (a POST in the last minute): wait ≥ 60 s for a full bucket" >&2
@@ -149,3 +154,4 @@ for i in 1 2; do
 done
 log "cache counters delta: hit +$(( $(metric hit) - H0 )) miss +$(( $(metric miss) - M0 )) error +$(( $(metric error) - E0 ))"
 log "app keys at the end: $(app_keys); evicted_keys total +$(( $(info_field stats evicted_keys) - EV0 ))"
+auth_logout "$BASE_URL"

@@ -7,12 +7,14 @@
 // OTLP/HTTP JSON export into a receiver in this script, creates a movie, requests a review,
 // waits until the worker has generated it (REVIEW_GENERATOR=stub, no Gemini), stops both
 // processes with SIGTERM (spans are flushed by shutdownTracing) and checks spans + log lines.
+// P12.5: the movie POST and the review POST need an admin session — created directly in the
+// test database (no password, no login request); the API child allows this script's Origin.
 //
 // Writes to DISPOSABLE resources only — the same guards as the integration tests
 // (src/test/integration-env.ts): PostgreSQL database `*_test` (default movies_test, migrated),
 // Redis db 15, RabbitMQ vhost `movies_test`. Needs RABBITMQ_URL and free local ports
 // 3100 (API), 3102 (worker /metrics), 4319 (OTLP receiver). Leaves one movie + review job
-// in the test database.
+// in the test database (plus one admin user + session).
 //
 // Why not a Vitest test with the in-memory exporter: the chain depends on auto-instrumentation
 // (http server span, amqplib header inject/extract), which the loader hooks don't apply under
@@ -180,6 +182,7 @@ function childEnv(): NodeJS.ProcessEnv {
     ...process.env,
     LOG_LEVEL: "info",
     PORT: String(API_PORT),
+    AUTH_ALLOWED_ORIGINS: API,
     WORKER_METRICS_PORT: String(WORKER_METRICS_PORT),
     REVIEW_GENERATOR: "stub",
     OTEL_TRACES_EXPORTER: "otlp",
@@ -206,7 +209,21 @@ interface Scenario {
   worker: Child;
 }
 
+/** P12.5: headers of a fresh admin session in the test DB (the API checks it like any other). */
+async function adminSessionHeaders(): Promise<Record<string, string>> {
+  // Imported only now: postgres.ts validates the env, which applyIntegrationEnv() has set.
+  const { PG } = await import("../src/infrastructure/postgres.ts");
+  const { createTestSession } = await import("../src/test/integration-auth.ts");
+  await PG.start();
+  try {
+    return { Cookie: `__Host-sid=${await createTestSession("admin")}`, Origin: API };
+  } finally {
+    await PG.closeConnection();
+  }
+}
+
 async function runScenario(env: NodeJS.ProcessEnv, children: Child[]): Promise<Scenario> {
+  const auth = await adminSessionHeaders();
   const api = startChild("api", "src/server.ts", { ...env, SERVICE_NAME: "movies-api" });
   children.push(api);
   await waitFor("API /readyz", 30_000, children, async () => {
@@ -216,7 +233,7 @@ async function runScenario(env: NodeJS.ProcessEnv, children: Child[]): Promise<S
 
   const created = await fetch(`${API}/v1/movies`, {
     method: "POST",
-    headers: { "content-type": "application/json" },
+    headers: { "content-type": "application/json", ...auth },
     body: JSON.stringify({
       title: `trace e2e ${randomUUID()}`,
       releaseYear: 2000,
@@ -226,7 +243,7 @@ async function runScenario(env: NodeJS.ProcessEnv, children: Child[]): Promise<S
   if (created.status !== 201) throw new Error(`POST /v1/movies → ${created.status}`);
   const movieId = ((await created.json()) as { data: { id: string } }).data.id;
 
-  const review = await fetch(`${API}/v1/movies/${movieId}/review`, { method: "POST" });
+  const review = await fetch(`${API}/v1/movies/${movieId}/review`, { method: "POST", headers: auth });
   if (review.status !== 202) throw new Error(`POST /v1/movies/:id/review → ${review.status}`);
   const requestId = review.headers.get("x-request-id") ?? "";
   const jobId = ((await review.json()) as { data: { id: string } }).data.id;
