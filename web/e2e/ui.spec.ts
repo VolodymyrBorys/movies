@@ -78,7 +78,8 @@ test.describe('logged in (one session)', () => {
   });
 
   test.afterAll(async () => {
-    await context.close();
+    // undefined when beforeAll threw (missing credentials): don't mask that error
+    await context?.close();
   });
 
   test('login returns to returnUrl; the session cookie is HttpOnly, Secure, SameSite=Strict, host-only', async () => {
