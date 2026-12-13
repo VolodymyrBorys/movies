@@ -20,8 +20,7 @@ groups:
         # Measured where clients see it (Envoy), not in cert-manager: a certificate renewed in
         # the Secret but not loaded by Envoy still fires.
         # Absence (Envoy target down, agent not shipping) does NOT fire this alert — it only
-        # sees what is scraped. LAB: simplified — production pairs it with a target-down /
-        # absent() alert.
+        # sees what is scraped. Paired since 2026-12-13 with EnvoyMetricsMissing (below).
         expr: min by (cluster, pod) (envoy_server_days_until_first_cert_expiring{job="envoy"}) < 20
         for: 1h
         labels:
@@ -29,3 +28,28 @@ groups:
         annotations:
           summary: Envoy {{ $labels.pod }} holds a certificate expiring in {{ $value }} days (renewal not happening)
           runbook_url: docs/progress/observability.md#envoycertexpiringsoon
+
+      - alert: EnvoyMetricsMissing
+        # 2026-12-13 (P10 open item: no target-down / absent() alert for job `envoy`). Fires when
+        # a cluster ships metrics (any `up` with its `cluster` label, remote-written by the
+        # in-cluster agent) but has no Envoy target that is up: Envoy pod gone or not Ready,
+        # scrape failing (up == 0), or discovery broken (pod labels / port name changed — the
+        # keep-rule in deploy/k8s/monitoring/prometheus.yml then finds no target at all).
+        # Without it every Envoy-based alert (EnvoyCertExpiringSoon, edge dashboards) goes
+        # silent instead of firing.
+        #
+        # Not absent(): absent() can't tell "kind is off" (normal in host mode, CLAUDE.md: run
+        # host app or kind, not both) from "Envoy is gone". `count by (cluster) (up …)` is the
+        # cluster's heartbeat; `unless` subtracts clusters with a healthy Envoy target.
+        # LAB: simplified — the whole cluster (or its agent) going silent fires nothing here;
+        # that needs a heartbeat alert of its own, not worth it while kind is often off.
+        expr: |
+          count by (cluster) (up{cluster!=""})
+          unless on (cluster)
+          count by (cluster) (up{job="envoy"} == 1)
+        for: 5m
+        labels:
+          severity: critical
+        annotations:
+          summary: Cluster {{ $labels.cluster }} reports metrics but no Envoy target is up (edge down or not scraped)
+          runbook_url: docs/progress/observability.md#envoymetricsmissing

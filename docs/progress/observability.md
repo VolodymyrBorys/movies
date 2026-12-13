@@ -440,6 +440,13 @@ An Envoy proxy of Gateway `movies` (kind) holds a certificate with < 20 days lef
 2. cert-manager: `kubectl -n cert-manager get pods`, controller log; Issuer `movies-ca` Ready (needs Secret `movies-ca`). Renew in place: Certificate status condition `Issuing=True` (`cmctl renew`). **Never delete Secret `movies-tls` under traffic** — 503 `NC` until reissued (P10.3/P10.4).
 3. Not movies-tls (still far from expiry): the metric is the minimum over all certificates, assumed to include Envoy's xDS client certificate from Envoy Gateway's certgen → re-run `deploy/k8s/platform/install.sh` (certgen Job) and restart the proxy.
 
+### EnvoyMetricsMissing
+
+A cluster (kind) remote-writes metrics but no Envoy target of Gateway `movies` is up for 5 min (2026-12-13; rule `envoy.rules.yml`). Either the edge is down (every request through :8443 fails) or it is not scraped (Envoy alerts and the "Edge — Envoy" dashboard row are blind). Silent when kind is off (host mode).
+1. Edge serving? `curl -sk -o /dev/null -w '%{http_code}\n' https://127.0.0.1:8443/v1/movies` → 200 = scrape problem only; otherwise edge down.
+2. Proxy pods: `kubectl -n envoy-gateway-system get pods -l gateway.envoyproxy.io/owning-gateway-name=movies` (Running/Ready?); controller `kubectl -n envoy-gateway-system logs deploy/envoy-gateway` (translation errors drop listeners).
+3. Scrape: agent targets (`kubectl -n monitoring port-forward deploy/prometheus-agent 9090` → `/targets`, job `envoy`): no target = discovery keep-rule no longer matches (pod labels `gateway.envoyproxy.io/owning-gateway-*` or port name `metrics` changed after an Envoy Gateway upgrade — `deploy/k8s/monitoring/prometheus.yml`); target down = scrape error (Role in `envoy-gateway-system`, port 19001).
+
 ### RateLimiterUnavailable
 
 Limiter calls to Redis fail; the two billable routes answer 503 `RATE_LIMIT_UNAVAILABLE` (fail-closed, owner decision P7.5). Cache paths and readiness are unaffected.
@@ -481,7 +488,7 @@ Which alerts have been **seen firing live** (Prometheus/Alertmanager, not promto
 | `RedisRejectingWritesOOM` | — (P4.4: not seen firing) | ⏳ P4 open items |
 | `PostgresReplicaLagHigh`, `PostgresReplicationSlotInactive`, `PostgresReplicationSlotRetainingWal`, `PostgresReplicationMetricsMissing` | — | ⏳ P3 open items |
 | `ExporterDown` | — | ⏳ cheap: stop one exporter (candidate in P1.2) |
-| `EnvoyCertExpiringSoon` | — (kind only) | ⏳ P10 open items |
+| `EnvoyCertExpiringSoon`, `EnvoyMetricsMissing` (2026-12-13) | — (kind only) | ⏳ P10 open items |
 
 ## Drill log
 

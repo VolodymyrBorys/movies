@@ -74,3 +74,63 @@ tests:
       - eval_time: 90m
         alertname: EnvoyCertExpiringSoon
         exp_alerts: []
+
+  - name: EnvoyMetricsMissing — Envoy target goes down while the cluster keeps reporting
+    # Envoy up for minutes 0–9, then up == 0; api keeps reporting. for: 5m → fires from 15m.
+    interval: 1m
+    input_series:
+      - series: 'up{job="movies-api", cluster="kind-movies", pod="api-a"}'
+        values: "1x30"
+      - series: 'up{job="envoy", cluster="kind-movies", pod="envoy-a"}'
+        values: "1x9 0x20"
+    alert_rule_test:
+      - eval_time: 9m
+        alertname: EnvoyMetricsMissing
+        exp_alerts: []
+      - eval_time: 14m
+        alertname: EnvoyMetricsMissing
+        exp_alerts: [] # pending
+      - eval_time: 16m
+        alertname: EnvoyMetricsMissing
+        exp_alerts:
+          - exp_labels:
+              severity: critical
+              cluster: kind-movies
+            exp_annotations:
+              summary: Cluster kind-movies reports metrics but no Envoy target is up (edge down or not scraped)
+              runbook_url: docs/progress/observability.md#envoymetricsmissing
+
+  - name: EnvoyMetricsMissing — no Envoy target at all (discovery broken / pod gone)
+    interval: 1m
+    input_series:
+      - series: 'up{job="kubelet-cadvisor", cluster="kind-movies", node="worker"}'
+        values: "1x20"
+    alert_rule_test:
+      - eval_time: 4m
+        alertname: EnvoyMetricsMissing
+        exp_alerts: []
+      - eval_time: 6m
+        alertname: EnvoyMetricsMissing
+        exp_alerts:
+          - exp_labels:
+              severity: critical
+              cluster: kind-movies
+            exp_annotations:
+              summary: Cluster kind-movies reports metrics but no Envoy target is up (edge down or not scraped)
+              runbook_url: docs/progress/observability.md#envoymetricsmissing
+
+  - name: EnvoyMetricsMissing — silent while healthy, and in host mode (no cluster label) or kind off
+    interval: 1m
+    input_series:
+      # Healthy cluster: Envoy up next to the other targets.
+      - series: 'up{job="movies-api", cluster="kind-movies", pod="api-a"}'
+        values: "1x30"
+      - series: 'up{job="envoy", cluster="kind-movies", pod="envoy-a"}'
+        values: "1x30"
+      # Host-mode targets carry no cluster label: never a cluster heartbeat.
+      - series: 'up{job="movies-api"}'
+        values: "1x30"
+    alert_rule_test:
+      - eval_time: 30m
+        alertname: EnvoyMetricsMissing
+        exp_alerts: []
