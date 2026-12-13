@@ -209,6 +209,33 @@ export const idempotencyKeysCleanupRunsTotal = new Counter({
 idempotencyKeysCleanupDeletedTotal.inc(0);
 for (const outcome of OUTBOX_RETENTION_OUTCOMES) idempotencyKeysCleanupRunsTotal.inc({ outcome }, 0);
 
+// --- Review job reconciliation (worker, P5.4b) ------------------------------------
+// Any increase means a review job lost its broker message (or waited behind a backlog longer
+// than the staleness threshold): look at the DLQ, the relay's dead-lettered outbox rows and
+// the queue backlog. Same run outcomes as outbox retention.
+export const REVIEW_RECONCILIATION_ACTIONS = [
+  "requeued", // new review.requested written to message_outbox, job back to queued
+  "failed", // re-enqueue limit reached: job failed, a new POST may create a new one
+] as const;
+export type ReviewReconciliationAction = (typeof REVIEW_RECONCILIATION_ACTIONS)[number];
+
+export const reviewReconciliationTotal = new Counter({
+  name: "review_reconciliation_total",
+  help: "Stuck review jobs handled by the worker's reconciliation, by action",
+  labelNames: ["action"] as const,
+  registers: [metricsRegistry],
+});
+
+export const reviewReconciliationRunsTotal = new Counter({
+  name: "review_reconciliation_runs_total",
+  help: "Review job reconciliation runs by outcome",
+  labelNames: ["outcome"] as const,
+  registers: [metricsRegistry],
+});
+
+for (const action of REVIEW_RECONCILIATION_ACTIONS) reviewReconciliationTotal.inc({ action }, 0);
+for (const outcome of OUTBOX_RETENTION_OUTCOMES) reviewReconciliationRunsTotal.inc({ outcome }, 0);
+
 // --- Worker process (P5.5): message_outbox relay and review consumer ---------
 // Recorded only in the worker (service="movies-worker"); the API exposes them at 0.
 // Value lists mirror src/workers/outbox-relay.ts and src/workers/review-handler.ts (kept

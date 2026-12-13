@@ -53,7 +53,7 @@ Details and the full tables: P5.0 (connection), P5.3 (relay), P5.4 (consumer), P
 | Consumer crash mid-job | Redelivery → `lease_busy` until the lease expires → takeover (attempt spent, possible billable duplicate) | `review_deliveries_total{outcome="lease_busy"}` |
 | Poison / permanently failing message | `failed` + DLQ | `ReviewDeadLetterQueueNotEmpty` |
 | Outbox row dead-lettered by the relay (PG) | Job stuck `queued` (never reaches the broker DLQ) | `MessageOutboxDeadLetters`; manual SQL (P5.4) |
-| Message dead-lettered while the job is not terminal | Job stuck `queued`/`running` (LAB, review finding 1) | DLQ alert; manual SQL (P5.4); reconciliation = P5.4b (open) |
+| Message dead-lettered while the job is not terminal | Job stuck `queued`/`running` (LAB, review finding 1) | DLQ alert; reconciliation P5.4b (2026-12-13): re-enqueued after 15 min without a state change, failed after 3 re-enqueues; manual SQL (P5.4) still works |
 | Consumer topology error (406) | Consumer retries every 5 s; relay keeps running | `ReviewConsumersMissing` |
 | SIGTERM | Drain (see P5.6) | logs "Review consumer drained" |
 | SIGKILL / force exit | Same as crash mid-job | as above |
@@ -66,7 +66,7 @@ Details and the full tables: P5.0 (connection), P5.3 (relay), P5.4 (consumer), P
 
 ### Open items
 
-1. **P5.4b reconciliation** (proposed, not approved; plan first): re-enqueue / fail stale non-terminal `review_jobs` (covers review finding 1 and relay dead-letters).
+1. ~~**P5.4b reconciliation**~~ — implemented 2026-12-13 (owner-approved), see "P5.4b — reconciliation of stuck review jobs". Open: integration tests (owner), live drill (dead-letter an outbox row → job re-enqueued within ≤ 25 min).
 2. **P5.7 exercises, not run** — most valuable first: (a) crash the consumer before ack → redelivery, handler idempotent; (b) poison message → DLQ after N attempts, alert fires (= the 5.5f DLQ drill); (c) kill the broker mid-publish → no lost events; (d) prefetch 1 vs 50; (e) throughput vs queue type / payload size.
 3. Re-queue the outbox rows dead-lettered during P5.3 (SQL in P5.4 → Verification).
 4. Before real Gemini: collapse the double retry layers; decide `Retry-After` on 202.
@@ -234,8 +234,8 @@ LAB: no ordering guarantee across retries / parallel relays (fine for one messag
 | Slow generation > lease | Another consumer takes over; first one's `complete` → `lease_lost`, result discarded |
 | Movie PATCHed after claim | Review for the job's version is stored (job is version-specific) |
 | Retry queue deleted at runtime | `basic.return` → requeue; on reconnect/reopen the topology is re-declared |
-| Message lost anyway (e.g. queue deleted with messages) | Job stays `queued` forever. LAB: production would run a reconciliation job republishing old `queued` jobs |
-| Message dead-lettered while its job is not terminal (delivery-limit after repeated crashes before ack; or the P5.3 relay dead-lettering the outbox row in PG — that one never reaches the broker DLQ) | Job stays `queued`/`running` forever; `POST` returns the stuck job and the partial unique index blocks a new one until the movie is PATCHed. LAB (owner, 2026-11-27: option c): no DLQ consumer; detection = DLQ > 0 alert (P5.5), recovery = manual SQL below; reconciliation proposed as P5.4b. Rejected: a DLQ consumer marking the job `failed` (race with a legit copy waiting in a retry queue → false `failed`), also with a requeue counter (counter header lost through `publishRetry`; each round can crash the worker up to 10 times; doesn't cover the relay path) |
+| Message lost anyway (e.g. queue deleted with messages) | Re-enqueued by the P5.4b reconciliation after 15 min without a state change (failed after 3 re-enqueues) |
+| Message dead-lettered while its job is not terminal (delivery-limit after repeated crashes before ack; or the P5.3 relay dead-lettering the outbox row in PG — that one never reaches the broker DLQ) | Job stays `queued`/`running` forever; `POST` returns the stuck job and the partial unique index blocks a new one until the movie is PATCHed. LAB (owner, 2026-11-27: option c): no DLQ consumer; detection = DLQ > 0 alert (P5.5), recovery = manual SQL below; since 2026-12-13 automatic: P5.4b reconciliation (section below). Rejected: a DLQ consumer marking the job `failed` (race with a legit copy waiting in a retry queue → false `failed`), also with a requeue counter (counter header lost through `publishRetry`; each round can crash the worker up to 10 times; doesn't cover the relay path) |
 
 Manual recovery for finding 1 (owner; makes the job terminal so a new `POST` creates a fresh job):
 
@@ -389,6 +389,17 @@ REVIEW_GENERATOR=fake REVIEW_FAKE_LATENCY_MS=60000 npm run worker
 #    expected after ~25 s: "drain timed out" → result shutdown_released → "drained" aborted true; job queued, attempts 0
 #    restart (stub): job succeeded with attempts 1
 ```
+
+## P5.4b — reconciliation of stuck review jobs (2026-12-13)
+
+Owner-approved (plan + migration + parameters). Fixes review finding 1 (job stuck `queued`/`running` after its message was lost).
+
+- **Migration** `1797171495622_review_jobs_reconciliation.sql` (expand only): `state_changed_at` (fast default `now()`), `reconcile_count` (+ CHECK ≥ 0), partial index `(state_changed_at) WHERE status IN ('queued','running')`. Every transition in `review-job-processing.repository.ts` sets `state_changed_at = now()` (claim, release, releaseForShutdown, complete, fail, superseded, exhausted).
+- **Reconciler** `src/workers/review-reconciliation.ts`, in the worker's retention loop (every 10 min, after idempotency cleanup). Stuck = `queued`, or `running` with an expired lease, and no state change for 15 min (> retry tier 5 min + deadline 90 s + lease 120 s). Per batch of 100, one transaction, `FOR UPDATE SKIP LOCKED`: `reconcile_count < 3` → back to `queued` + new `review.requested` in `message_outbox` (shared `insertReviewRequested`, same as the API); `≥ 3` → `failed` (`last_error = 'reconciliation: no delivery after 3 re-enqueues'`), a new POST may create a new job. `attempts` untouched (generations stay bounded by `maxAttempts`).
+- **Why a duplicate is safe:** the claim locks the job row; a second copy finds `lease_busy` or a terminal job — no second generation.
+- **Metrics:** `review_reconciliation_total{action=requeued|failed}`, `review_reconciliation_runs_total{outcome}` (pre-created at 0). Job ids at `warn` in the logs ("Stuck review jobs reconciled"). No alert yet (candidate: `increase(review_reconciliation_total[1h]) > 0`).
+- **Failure modes / LAB:** time heuristic — a broker backlog longer than 15 min (review prefetch 1 on Ollama: 50 reviews ≈ 17 min) gets duplicate messages and, after ≥ 45 min, a false `failed` (no extra generation). Detection latency ≤ 15 min + 10 min loop. Re-enqueued messages carry no trace context. After the migration every existing non-terminal job has `state_changed_at` = migration time, so jobs stuck from before are re-enqueued ~15 min after the first worker start with this code (real Ollama generations).
+- **Verification:** `npx tsc -p .`, unit `review-reconciliation.test.ts` (assistant). Not run: `review-reconciliation.int.test.ts` (8 cases: stuck queued / running-expired re-enqueued with the payload, fresh / live-lease / terminal untouched, limit → failed, no repeat before the threshold, batches, SKIP LOCKED, claim/release refresh `state_changed_at`) and the other review int tests after the migration — owner, `npm run migrate:up` on `movies_test` happens in globalSetup.
 
 ## Review prefetch per generator (2026-12-13)
 

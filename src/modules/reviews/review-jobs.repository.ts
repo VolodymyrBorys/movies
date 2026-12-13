@@ -69,6 +69,40 @@ function isMovieFkViolation(error: unknown): boolean {
   );
 }
 
+/**
+ * Writes `review.requested` for a job into message_outbox on the caller's transaction: the API
+ * (new job) and the reconciler (stuck job, P5.4b) — the job change and its message commit
+ * together. Trace context travels in its own column, not in the payload: the message contract
+ * stays unchanged (P6.2); NULL when tracing is off or no span is active.
+ */
+export async function insertReviewRequested(
+  client: PoolClient,
+  job: { jobId: string; movieId: string; movieVersion: number },
+): Promise<void> {
+  const message: ReviewRequestedMessage = {
+    schemaVersion: 1,
+    jobId: job.jobId,
+    movieId: job.movieId,
+    movieVersion: job.movieVersion,
+  };
+  const traceContext = captureTraceContext();
+
+  await client.query(
+    `
+      INSERT INTO message_outbox
+        (aggregate_type, aggregate_id, routing_key, payload, trace_context)
+      VALUES ($1, $2, $3, $4::jsonb, $5::jsonb)
+    `,
+    [
+      "review_job",
+      job.jobId,
+      REVIEW_REQUESTED_ROUTING_KEY,
+      JSON.stringify(message),
+      traceContext === null ? null : JSON.stringify(traceContext),
+    ],
+  );
+}
+
 class ReviewJobsRepository {
   /**
    * Returns the job for the movie's CURRENT version: a new one (+ `review.requested` in
@@ -144,31 +178,11 @@ class ReviewJobsRepository {
     client: PoolClient,
     job: ReviewJobRow,
   ): Promise<void> {
-    const message: ReviewRequestedMessage = {
-      schemaVersion: 1,
+    await insertReviewRequested(client, {
       jobId: job.id,
       movieId: job.movie_id,
       movieVersion: job.movie_version,
-    };
-
-    // Trace context travels in its own column, not in the payload: the message contract
-    // stays unchanged (P6.2). NULL when tracing is off.
-    const traceContext = captureTraceContext();
-
-    await client.query(
-      `
-        INSERT INTO message_outbox
-          (aggregate_type, aggregate_id, routing_key, payload, trace_context)
-        VALUES ($1, $2, $3, $4::jsonb, $5::jsonb)
-      `,
-      [
-        "review_job",
-        job.id,
-        REVIEW_REQUESTED_ROUTING_KEY,
-        JSON.stringify(message),
-        traceContext === null ? null : JSON.stringify(traceContext),
-      ],
-    );
+    });
   }
 
   async getJobById(id: string): Promise<ReviewJobRow | null> {

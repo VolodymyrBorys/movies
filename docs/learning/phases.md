@@ -354,7 +354,7 @@ _Implementation, guarantees, failure modes, verification and open items: `docs/p
 - [x] P5.2 API: 202 + job, `GET /v1/review-jobs/:id` (`4cf17fb`); Gemini stubbed at all call sites (`57d7b59`)
 - [x] P5.3 outbox relay (worker process, publisher confirms) (`00f90a8`); live publish path verified by the owner 2026-11-25
 - [x] P5.4 consumer + topology (`77f976d`); review findings 2–6 fixed, 1 documented (LAB) + manual SQL + DLQ alert. Live run not done (unverified)
-- [ ] P5.4b (proposed, not approved) reconciliation of stale non-terminal review jobs — open item
+- [x] P5.4b reconciliation of stuck review jobs — implemented 2026-12-13 (owner-approved; `docs/progress/messaging.md` → P5.4b); integration tests and live drill open
 - [x] P5.5 metrics / alerts / dashboard (`d460ca0`, `30d4838`). 5.5f drills skipped by the owner (unverified)
 - [x] P5.6 graceful shutdown (`7f51ae6`): consumer drain, attempt refund. Live SIGTERM exercise not run (unverified)
 - [ ] P5.7 exercises — skipped by the owner 2026-11-27 (open item)
@@ -483,7 +483,7 @@ Open at closure (pick up as separate tasks):
 
 1. **P7.6 drills not run** (`npm run k6:rag -- -e MODE=healthy|flaky|storm|deadline|cancel`): no passing `healthy` run, no RAG/rate-limit alert or answer-SLO burn alert seen firing live; Grafana RAG row rendering not confirmed; runbook review after drills. Hypotheses to confirm there: a deadline ends generation as `cancelled` (only the SLO sees 504s); 499s never reach `http_requests_total` (`rag.md` #13) → client cancellations invisible to HTTP metrics and the SLO; the deadline drill trips no SLO alert in 5 m (traffic guard).
 2. **Phase exercises not run:** chunk size → re-index (via the queue) → re-run eval (the offline P7.3 sweep chose the parameters, the re-index path was not exercised); Gemini 503 storm; cancellation under load (= drills in item 1).
-3. Ollama contention: re-run with the fixed overlap loop not done (first run's control 72% < 80%); ingestion embed concurrency unbounded (assistant recommended not bounding it at this load; owner decision not recorded); not measured at higher search rates, larger documents or on `/v1/rag/answer`.
+3. Ollama contention: re-run with the fixed overlap loop not done (first run's control 72% < 80%); ingestion embed concurrency bounded to 2 per document 2026-12-13 (owner-approved, `67e2d65`; re-run after it: first attempt invalid — ingestion never overlapped, control 0%); not measured at higher search rates, larger documents or on `/v1/rag/answer`.
 4. Deferred by the owner: per-request token budget (P7.5 D4; revisit with real model calls).
 5. Hypotheses / reviews: `minScore` 0.65 for nomic (Gemini profile 0 = unmeasured); golden set not reviewed by the owner (`rag.md` #21).
 6. Not verified: HTTP route tests (`src/routes`) since P7.4; payload index on `documentId` actually created in the live collection; broker integration test for the `documents.ingest` topology (none exists); no Grafana panels for ingestion; `.env.example` entries for the `RATE_LIMIT_*` / `RAG_*` vars (owner, not checked by the assistant — the sandbox can't read it).
