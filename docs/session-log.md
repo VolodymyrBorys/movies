@@ -5,7 +5,7 @@ Last session only; rewritten on each save. Previous checkpoints: `docs/sessions/
 
 ## 2026-12-13 (session 37) · P10.7 idempotency a–c, reviews + Ask on local qwen, Ask streaming
 
-Branch `p3-session-27-save` (was in sync with `origin` at session start: session 36 had been pushed). Pushed to `origin` at the end. Commits: `0354e3e` (P10.7 idempotency), `de1e256` (reviews on Ollama), `e26adda` (run guide + docs), `102484c` (UI Ask screen), `933bc30` (Ask streaming SSE + Envoy route), `3fe3e4f` (thinking off by default), plus the save and CLAUDE.md commits. `.env.example` is the owner's uncommitted change (unreadable in the sandbox, untouched).
+Branch `p3-session-27-save` (was in sync with `origin` at session start: session 36 had been pushed). Push by the owner (sandbox has no GitHub credentials). Commits: `0354e3e` (P10.7 idempotency), `de1e256` (reviews on Ollama), `e26adda` (run guide + docs), `102484c` (UI Ask screen), `933bc30` (Ask streaming SSE + Envoy route), `3fe3e4f` (thinking off by default), plus the save and CLAUDE.md commits. `.env.example` is the owner's uncommitted change (unreadable in the sandbox, untouched).
 
 ### Completed
 - P10.7 a–c: `idempotency_keys` migration (applied by the owner), `Idempotency-Key` on movie POST/PATCH/DELETE, unit + route + integration tests.
@@ -43,7 +43,7 @@ Add after the P13 bullet:
 `- P10.7 (in progress 2026-12-13, docs/learning/current-phase.md; details docs/progress/kubernetes.md → P10.7): optional Idempotency-Key on movie POST/PATCH/DELETE — table idempotency_keys (migration 1797148785506, PK (user_id, key), FK app_users), claimed as the first statement of the write transaction (src/modules/idempotency/), 2xx outcome stored before COMMIT, replay Idempotent-Replayed: true, 422 IDEMPOTENCY_KEY_REUSED, a duplicate waits ≤ lock_timeout → 503 RESOURCE_LOCKED; resetState truncates it; no retention yet. Run guide (host vs kind, config switches): docs/running.md.`
 
 ### Next steps
-1. Owner: `npx vitest run src/routes/movies.test.ts src/routes/agent.test.ts src/routes/route-protection.test.ts` (CLAUDE.md line applied, branch pushed).
+1. Owner: `npx vitest run src/routes/movies.test.ts src/routes/agent.test.ts src/routes/route-protection.test.ts` (CLAUDE.md line applied); `git push` (8–9 commits ahead).
 2. Assistant: P10.7 step d (retention in the worker) → plan, implement; then P10.7 closure.
 3. Owner (when using kind): stop the kind worker while working on the host (`docs/running.md`); later rebuild `movies` + `movies-web`, bump the tag, apply `deploy/k8s/gateway` under `npm run k6:rollout`.
 4. Owner decision: streaming of review text (plan above) or the next selected open item (P8 / P9 / P11).
