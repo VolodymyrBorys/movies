@@ -54,5 +54,5 @@ CI (`.github/workflows/ci.yml`): job `web` (`npm ci --ignore-scripts` → lint �
 - P13.8: canary (`deploy/k8s/canary/`, same tag, applied separately) still on `p9.5` until re-applied; web pod resources unmeasured; rebuilding `movies-web` with the same tag needs `rollout restart`.
 - CI job `web` (`npm ci` with the re-synced lockfile, UI image scan) not seen green on GitHub; `movies-web` trivy result and per-test e2e / edge-drill output not recorded.
 - `web/e2e/` is not covered by ESLint (not in the lint project; `e2e:typecheck` + prettier only).
-- P10 "5xx at a cluster-adding route apply": 0 failed in one run under `k6:rollout` — not reproduced, not explained.
+- P10 "5xx at a cluster-adding route apply": 0 failed in two runs under `k6:rollout` (P13.8; 2026-12-13 rule `events` → new cluster `rule/4`, 18001 requests) — not reproduced, not explained.
 - RAG answer screen (U1 later iteration); agent screen done 2026-12-13 (`/ask`, streaming — `docs/progress/agent.md` → "Ask streaming"), not yet in the kind `movies-web` image; `web/README.md` documents conventions only.
