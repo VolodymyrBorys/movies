@@ -14,10 +14,12 @@ import { generateWithRetries } from "./gemini-generate.ts";
 //
 // Called by the review worker (P5.4); the API only creates jobs (P5.2).
 
-const TEMPERATURE = 0.7;
-const MAX_OUTPUT_TOKENS = 1_024;
+// Exported: the Ollama review generator (src/modules/reviews/) uses the same parameters and
+// prompt, so switching REVIEW_GENERATOR changes the model, not the task.
+export const REVIEW_TEMPERATURE = 0.7;
+export const REVIEW_MAX_OUTPUT_TOKENS = 1_024;
 
-const SYSTEM_INSTRUCTION = `
+export const REVIEW_SYSTEM_INSTRUCTION = `
 You are a film critic writing a short review for a movie catalogue.
 
 Rules:
@@ -44,7 +46,7 @@ export interface MovieReviewResult {
 // Neither may open or close a block (prompt-safety.ts); the title is a one-line header, so
 // it can't add fake "Release year:" lines. The description is the last field: line breaks
 // are kept.
-function buildPrompt(input: MovieReviewInput): string {
+export function buildReviewPrompt(input: MovieReviewInput): string {
   const title = neutralizeDelimiters(toSingleLine(input.title.trim()));
   const description = neutralizeDelimiters(
     input.description?.trim() || "(no description)",
@@ -75,7 +77,7 @@ export class MovieReviewGenerationService {
       throw new RagInputError("Movie title cannot be empty");
     }
 
-    const prompt = buildPrompt(input);
+    const prompt = buildReviewPrompt(input);
 
     if (this.geminiStub) {
       // Same cancellation contract as the real call: an aborted caller gets no result.
@@ -87,9 +89,9 @@ export class MovieReviewGenerationService {
     const { text, model } = await generateWithRetries({
       operation: "review",
       prompt,
-      systemInstruction: SYSTEM_INSTRUCTION,
-      temperature: TEMPERATURE,
-      maxOutputTokens: MAX_OUTPUT_TOKENS,
+      systemInstruction: REVIEW_SYSTEM_INSTRUCTION,
+      temperature: REVIEW_TEMPERATURE,
+      maxOutputTokens: REVIEW_MAX_OUTPUT_TOKENS,
       ...(input.signal ? { signal: input.signal } : {}),
     });
 

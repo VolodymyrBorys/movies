@@ -8,6 +8,7 @@ vi.mock("../../infrastructure/logger.ts", async () => {
 
 import { movieReviewGenerationService } from "../rag/generation/movie-review-generation.service.ts";
 import { RagUpstreamError } from "../rag/rag.errors.ts";
+import { OllamaReviewGenerator } from "./ollama-review-generator.ts";
 import {
   createReviewGenerator,
   FAKE_REVIEW_MODEL,
@@ -47,8 +48,14 @@ describe("FakeReviewGenerator", () => {
 });
 
 describe("createReviewGenerator", () => {
-  it("stub → the real review service (Gemini stub on)", () => {
-    expect(createReviewGenerator({ kind: "stub" })).toBe(movieReviewGenerationService);
+  it("gemini → the real review service (Gemini stub on)", () => {
+    expect(createReviewGenerator({ kind: "gemini" })).toBe(movieReviewGenerationService);
+  });
+
+  it("ollama → OllamaReviewGenerator", () => {
+    expect(
+      createReviewGenerator({ kind: "ollama", url: "http://127.0.0.1:11434", model: "qwen3:8b", timeoutMs: 60_000 }),
+    ).toBeInstanceOf(OllamaReviewGenerator);
   });
 
   it("fake → FakeReviewGenerator", () => {

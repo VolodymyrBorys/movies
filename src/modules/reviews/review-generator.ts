@@ -6,6 +6,7 @@ import {
   type MovieReviewResult,
 } from "../rag/generation/movie-review-generation.service.ts";
 import { RagUpstreamError } from "../rag/rag.errors.ts";
+import { OllamaReviewGenerator } from "./ollama-review-generator.ts";
 
 // Seam between the review consumer and whatever writes the review (P5.4).
 
@@ -55,12 +56,17 @@ export class FakeReviewGenerator implements ReviewGenerator {
 }
 
 export function createReviewGenerator(config: ReviewGeneratorConfig): ReviewGenerator {
-  if (config.kind === "fake") {
-    return new FakeReviewGenerator({
-      latencyMs: config.latencyMs,
-      failureRate: config.failureRate,
-    });
+  switch (config.kind) {
+    case "ollama":
+      return OllamaReviewGenerator.create(config);
+    case "fake":
+      return new FakeReviewGenerator({
+        latencyMs: config.latencyMs,
+        failureRate: config.failureRate,
+      });
+    case "gemini":
+      // Real review service with the Gemini stub on (default of MovieReviewGenerationService);
+      // real calls need `new MovieReviewGenerationService({ geminiStub: false })` here.
+      return movieReviewGenerationService;
   }
-  // Real review service with the Gemini stub on (default of MovieReviewGenerationService).
-  return movieReviewGenerationService;
 }

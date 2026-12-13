@@ -79,6 +79,10 @@ export interface OllamaChatClientOptions {
   timeoutMs: number;
   /** Sent as options.num_ctx: never rely on Ollama's default window. */
   numCtx: number;
+  /** options.temperature; omitted = the model's default (the agent omits it). */
+  temperature?: number;
+  /** options.num_predict (max output tokens); omitted = unbounded (the agent omits it). */
+  numPredict?: number;
   /** Injection point for tests; defaults to global fetch. */
   fetch?: typeof fetch;
 }
@@ -154,6 +158,8 @@ export class OllamaChatClient {
   private readonly think: AgentThinkMode;
   private readonly timeoutMs: number;
   private readonly numCtx: number;
+  private readonly temperature: number | undefined;
+  private readonly numPredict: number | undefined;
   private readonly fetchImpl: typeof fetch;
 
   constructor(options: OllamaChatClientOptions) {
@@ -162,6 +168,8 @@ export class OllamaChatClient {
     this.think = options.think;
     this.timeoutMs = options.timeoutMs;
     this.numCtx = options.numCtx;
+    this.temperature = options.temperature;
+    this.numPredict = options.numPredict;
     this.fetchImpl = options.fetch ?? fetch;
   }
 
@@ -259,7 +267,11 @@ export class OllamaChatClient {
           }
         : {}),
       ...(this.think === "omit" ? {} : { think: this.think === "on" }),
-      options: { num_ctx: this.numCtx },
+      options: {
+        num_ctx: this.numCtx,
+        ...(this.temperature === undefined ? {} : { temperature: this.temperature }),
+        ...(this.numPredict === undefined ? {} : { num_predict: this.numPredict }),
+      },
     };
   }
 

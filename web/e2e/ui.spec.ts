@@ -9,7 +9,7 @@ import {
 /*
  * P13.7 — the UI end to end in a real browser (Chromium) against the real API.
  *
- * Needs: API (`npm run dev`), worker (`npm run worker`, REVIEW_GENERATOR=stub is fine), UI (started
+ * Needs: API (`npm run dev`), worker (`npm run worker`: default REVIEW_GENERATOR=ollama needs Ollama with qwen3:8b; REVIEW_GENERATOR=gemini (stub) is enough), UI (started
  * here if not running), an ADMIN user, Chromium (`cd web && npx playwright install chromium`).
  *
  *   export AUTH_EMAIL=you@example.io                    # role admin
@@ -18,7 +18,7 @@ import {
  *
  * Side effects on the API's database: the first movie of the list gets two status changes and is
  * then set back to its original status (version +3, list cache invalidated); one review job for it
- * (stub generator: no Gemini); one session, deleted by the logout test.
+ * (no live Gemini); one session, deleted by the logout test.
  */
 
 const EMAIL = process.env['AUTH_EMAIL'];

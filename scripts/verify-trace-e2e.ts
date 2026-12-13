@@ -5,7 +5,7 @@
 //
 // Starts `src/server.ts` and `src/worker.ts` under `--import ./src/instrumentation.ts` with
 // OTLP/HTTP JSON export into a receiver in this script, creates a movie, requests a review,
-// waits until the worker has generated it (REVIEW_GENERATOR=stub, no Gemini), stops both
+// waits until the worker has generated it (REVIEW_GENERATOR=gemini = Gemini stub, no Ollama, no billing), stops both
 // processes with SIGTERM (spans are flushed by shutdownTracing) and checks spans + log lines.
 // P12.5: the movie POST and the review POST need an admin session — created directly in the
 // test database (no password, no login request); the API child allows this script's Origin.
@@ -184,7 +184,7 @@ function childEnv(): NodeJS.ProcessEnv {
     PORT: String(API_PORT),
     AUTH_ALLOWED_ORIGINS: API,
     WORKER_METRICS_PORT: String(WORKER_METRICS_PORT),
-    REVIEW_GENERATOR: "stub",
+    REVIEW_GENERATOR: "gemini",
     OTEL_TRACES_EXPORTER: "otlp",
     OTEL_EXPORTER_OTLP_PROTOCOL: "http/json",
     OTEL_EXPORTER_OTLP_ENDPOINT: `http://127.0.0.1:${OTLP_PORT}`,
