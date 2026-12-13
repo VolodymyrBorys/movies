@@ -11,6 +11,12 @@ import { agentBusyError, agentRunToHttpError, toAgentAskResponse } from "./agent
 import { runAgent } from "./agent-loop.ts";
 import { ConcurrencyGate } from "./concurrency-gate.ts";
 import type { AgentAskBody } from "./validation/agent-ask.ts";
+import {
+  AGENT_SSE_HEARTBEAT_MS,
+  SSE_HEARTBEAT,
+  formatRunEvent,
+  formatSseEvent,
+} from "./agent-sse.ts";
 
 // POST /v1/agent/ask (P8.6): validation → rate limit (route `agent_ask`) → this handler →
 // concurrency gate → bounded agent loop. Contract and status mapping: agent-http.ts.
@@ -68,5 +74,69 @@ export const askAgent = async (req: Request, res: Response) => {
   } finally {
     release();
     agentRunsInFlight.dec();
+  }
+};
+
+/**
+ * POST /v1/agent/ask/stream (2026-12-13): the same run as askAgent, streamed as SSE
+ * (format: agent-sse.ts). Gate and errors before the stream starts behave exactly like
+ * askAgent (JSON + status); afterwards outcomes travel as `done` / `error` events.
+ *
+ * LAB: simplified — a run that fails after the 200 status line is counted as 200 in
+ * http_requests_total; its real outcome is in agent_runs_total{stop_reason} and the log line.
+ */
+export const askAgentStream = async (req: Request, res: Response) => {
+  const { question } = res.locals.validatedBody as AgentAskBody;
+
+  const release = gate.tryAcquire();
+  if (!release) {
+    agentBusyRejectionsTotal.inc();
+    res.setHeader("Retry-After", String(BUSY_RETRY_AFTER_SECONDS));
+    throw agentBusyError();
+  }
+  agentRunsInFlight.inc();
+
+  const signal = createRequestSignal(res, {
+    timeoutMs: config.deadlineMs + REQUEST_DEADLINE_MARGIN_MS,
+    shutdownSignal,
+  });
+
+  res.status(200).set({
+    "Content-Type": "text/event-stream; charset=utf-8",
+    "Cache-Control": "no-cache, no-transform",
+    // Proxies that buffer by default (nginx) must pass chunks through.
+    "X-Accel-Buffering": "no",
+  });
+  res.flushHeaders();
+
+  // After a disconnect there is nobody to write to; the loop stops on the aborted signal.
+  const write = (frame: string): void => {
+    if (!res.destroyed && !res.writableEnded) res.write(frame);
+  };
+  const heartbeat = setInterval(() => write(SSE_HEARTBEAT), AGENT_SSE_HEARTBEAT_MS);
+
+  try {
+    const result = await runAgent(
+      { question, signal, onEvent: (event) => write(formatRunEvent(event)) },
+      { ...deps, log: logger.child({ component: "agent", requestId: String(req.id) }) },
+    );
+
+    const error = agentRunToHttpError(result, signal);
+    if (error === null) {
+      write(formatSseEvent("done", toAgentAskResponse(result, deps.model.model).data));
+    } else {
+      // Same log levels as errorHandler would use for the JSON endpoint.
+      if (error.statusCode >= 500) req.log.error({ err: error, code: error.code }, error.message);
+      else req.log.warn({ err: error, code: error.code }, error.message);
+      write(formatSseEvent("error", { code: error.code, message: error.message }));
+    }
+  } catch (error: unknown) {
+    req.log.error({ err: error }, "Agent stream failed");
+    write(formatSseEvent("error", { code: "INTERNAL_ERROR", message: "Internal server error" }));
+  } finally {
+    clearInterval(heartbeat);
+    release();
+    agentRunsInFlight.dec();
+    if (!res.writableEnded) res.end();
   }
 };

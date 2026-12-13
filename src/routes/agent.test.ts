@@ -179,3 +179,96 @@ describe("POST /v1/agent/ask", () => {
     expect((await api.post(PATH).send({ question: "q" })).status).toBe(200);
   });
 });
+
+describe("POST /v1/agent/ask/stream (SSE)", () => {
+  const STREAM = "/v1/agent/ask/stream";
+
+  /** Splits an SSE body into [event, data] pairs (comments skipped). */
+  function frames(body: string): [string, unknown][] {
+    return body
+      .split("\n\n")
+      .filter((block) => block.startsWith("event: "))
+      .map((block) => {
+        const [eventLine, dataLine] = block.split("\n");
+        return [eventLine!.slice("event: ".length), JSON.parse(dataLine!.slice("data: ".length))];
+      });
+  }
+
+  it("streams the run events, then done with the same data as the JSON endpoint", async () => {
+    runAgent.mockImplementationOnce(async (input: { onEvent?: (e: unknown) => void }) => {
+      input.onEvent?.({ type: "step", step: 1 });
+      input.onEvent?.({ type: "tool", tool: "listMovies" });
+      input.onEvent?.({ type: "step", step: 2 });
+      input.onEvent?.({ type: "delta", text: "The newest " });
+      input.onEvent?.({ type: "delta", text: "movie is Golden Code 42." });
+      return answered;
+    });
+
+    const res = await api.post(STREAM).send({ question: "Newest movie?" });
+
+    expect(res.status).toBe(200);
+    expect(res.headers["content-type"]).toMatch(/^text\/event-stream/);
+    expect(res.headers["cache-control"]).toContain("no-cache");
+    expect(frames(res.text)).toEqual([
+      ["step", { step: 1 }],
+      ["tool", { tool: "listMovies" }],
+      ["step", { step: 2 }],
+      ["delta", { text: "The newest " }],
+      ["delta", { text: "movie is Golden Code 42." }],
+      [
+        "done",
+        expect.objectContaining({
+          answer: "The newest movie is Golden Code 42.",
+          stopReason: "answered",
+          toolCalls: [{ tool: "listMovies", outcome: "ok" }],
+        }),
+      ],
+    ]);
+  });
+
+  it("a run failure after the stream started is an error event with a fixed message", async () => {
+    runAgent.mockResolvedValueOnce({
+      ...answered,
+      stopReason: "model_error",
+      answer: null,
+      error: { kind: "unavailable", message: "Ollama chat failed: fetch failed", retryable: true },
+    });
+
+    const res = await api.post(STREAM).send({ question: "q" });
+
+    expect(res.status).toBe(200);
+    expect(frames(res.text)).toEqual([
+      ["error", { code: "DEPENDENCY_UNAVAILABLE", message: "Upstream dependency unavailable" }],
+    ]);
+    expect(res.text).not.toContain("fetch failed");
+  });
+
+  it("an unexpected throw becomes an INTERNAL_ERROR event and frees the slot", async () => {
+    runAgent.mockRejectedValueOnce(new Error("bug"));
+
+    const res = await api.post(STREAM).send({ question: "q" });
+    expect(frames(res.text)).toEqual([["error", { code: "INTERNAL_ERROR", message: "Internal server error" }]]);
+
+    const next = await api.post(STREAM).send({ question: "q" });
+    expect(frames(next.text).at(-1)![0]).toBe("done");
+  });
+
+  it("validation and AGENT_BUSY stay JSON errors with their status (nothing streamed)", async () => {
+    const invalid = await api.post(STREAM).send({ question: "" });
+    expect(invalid.status).toBe(400);
+    expect(invalid.body.error.code).toBe("VALIDATION_ERROR");
+
+    let finish: (value: RunResult) => void = () => {};
+    runAgent.mockImplementationOnce(() => new Promise<RunResult>((resolve) => (finish = resolve)));
+    const first = api.post(STREAM).send({ question: "first" }).then((r) => r);
+    await vi.waitFor(() => expect(runAgent).toHaveBeenCalled());
+
+    // The JSON endpoint and the stream share one gate.
+    const busy = await api.post(PATH).send({ question: "second" });
+    expect(busy.status).toBe(503);
+    expect(busy.body.error.code).toBe("AGENT_BUSY");
+
+    finish(answered);
+    expect((await first).status).toBe(200);
+  });
+});

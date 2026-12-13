@@ -1,13 +1,17 @@
 import { Component, DestroyRef, computed, inject, signal } from '@angular/core';
 import { NonNullableFormBuilder, ReactiveFormsModule, Validators } from '@angular/forms';
 import type { Subscription } from 'rxjs';
-import { AgentApi } from '../../core/api/agent-api';
+import { AgentApi, type AgentStreamEvent } from '../../core/api/agent-api';
 import { ApiError } from '../../core/api/api-error';
-import { MAX_AGENT_QUESTION_LENGTH, type AgentAnswer } from '../../core/api/api.types';
+import {
+  MAX_AGENT_QUESTION_LENGTH,
+  type AgentAnswer,
+  type AgentToolName,
+} from '../../core/api/api.types';
 
 type AskState =
   | { kind: 'idle' }
-  | { kind: 'asking'; startedAt: number }
+  | { kind: 'asking'; startedAt: number; draft: string; activity: string }
   | { kind: 'answered'; question: string; result: AgentAnswer }
   | { kind: 'cancelled' }
   | { kind: 'error'; message: string };
@@ -19,10 +23,19 @@ const STOP_REASON_TEXT: Record<Exclude<AgentAnswer['stopReason'], 'answered'>, s
   context_exhausted: "The conversation no longer fits the model's context window.",
 };
 
+const TOOL_ACTIVITY: Record<AgentToolName, string> = {
+  searchKnowledgeBase: 'Searching the knowledge base…',
+  listMovies: 'Listing movies…',
+  getMovie: 'Reading a movie…',
+  unknown: 'Using a tool…',
+};
+
 /**
- * Ask the movies agent (P8.6, `POST /v1/agent/ask`): one question → one synchronous run on
- * local Ollama (qwen3:8b) with read-only tools. A run takes tens of seconds; the page shows an
- * elapsed timer and lets the user cancel (the API stops the run on disconnect).
+ * Ask the movies agent (`POST /v1/agent/ask/stream`): one question → one run on local Ollama
+ * (qwen3:8b) with read-only tools. While the agent thinks or calls tools the page shows what it
+ * is doing; the answer then appears as it is generated. The final `done` text replaces the
+ * draft (a retry or a tool-calling turn may have discarded streamed text). Cancel / leaving the
+ * page aborts the request, and the API stops the run.
  */
 @Component({
   selector: 'app-ask-page',
@@ -64,18 +77,39 @@ export class AskPage {
     }
 
     const startedAt = Date.now();
-    this.state.set({ kind: 'asking', startedAt });
+    this.state.set({ kind: 'asking', startedAt, draft: '', activity: 'Thinking…' });
     this.startTicker(startedAt);
-    this.request = this.api.ask(question).subscribe({
-      next: (result) => {
-        this.stopTicker();
-        this.state.set({ kind: 'answered', question, result });
-      },
+    this.request = this.api.askStream(question).subscribe({
+      next: (event) => this.apply(question, event),
       error: (error: unknown) => {
         this.stopTicker();
         this.state.set({ kind: 'error', message: this.describe(error) });
       },
     });
+  }
+
+  private apply(question: string, event: AgentStreamEvent): void {
+    if (event.type === 'done') {
+      this.stopTicker();
+      this.state.set({ kind: 'answered', question, result: event.result });
+      return;
+    }
+    const current = this.state();
+    if (current.kind !== 'asking') return;
+    switch (event.type) {
+      case 'step':
+        this.state.set({ ...current, draft: '', activity: 'Thinking…' });
+        return;
+      case 'tool':
+        this.state.set({
+          ...current,
+          activity: TOOL_ACTIVITY[event.tool] ?? TOOL_ACTIVITY.unknown,
+        });
+        return;
+      case 'delta':
+        this.state.set({ ...current, draft: current.draft + event.text, activity: 'Writing…' });
+        return;
+    }
   }
 
   /** Aborts the HTTP request; the server sees the disconnect and stops the agent loop. */

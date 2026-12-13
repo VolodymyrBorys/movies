@@ -60,7 +60,7 @@ What needs what:
 | Login | API + PG + Redis (login rate limit fails closed without Redis) |
 | **Request review** in the UI | API **and worker** + RabbitMQ; with the default generator also Ollama `qwen3:8b` |
 | `POST /v1/knowledge-base/search`, `POST /v1/rag/answer` | API + Qdrant + Ollama (embeddings); answer generation = Gemini stub |
-| `POST /v1/agent/ask` (no UI screen yet) | API + Ollama `qwen3:8b` (+ Qdrant for the KB tool) |
+| **Ask** page `/ask` (`POST /v1/agent/ask/stream`, SSE; JSON variant `POST /v1/agent/ask`) | API + Ollama `qwen3:8b` (+ Qdrant for the KB tool); in kind also the Envoy route match for `/stream` |
 | Document ingestion `npm run ingest:documents -- <path>` | worker + RabbitMQ + Qdrant + Ollama |
 
 ### Users
@@ -121,4 +121,6 @@ cd web && npm test            # UI unit tests; `npm run e2e` = Playwright agains
 | Review stays "queued" forever | no worker running, or Ollama/RabbitMQ down — worker logs; failed jobs go to `reviews.generate.dlq` after 5 attempts |
 | Worker refuses to start: `REVIEW_GENERATOR … Invalid` | old value `stub` (renamed to `gemini` on 2026-12-13) |
 | `/v1/auth/*` 404 via https://127.0.0.1:8443 | kind runs an old API image — rebuild + tag bump (section 4) |
+| Ask answer cut after ~10 s in kind | the gateway HTTPRoute without the `/v1/agent/ask/stream` match → rule `default` (10 s); apply `deploy/k8s/gateway` |
+| Ask answer appears all at once instead of word by word | a proxy buffers the response (dev proxy / nginx); the API sends `X-Accel-Buffering: no` and `Cache-Control: no-transform` |
 | Duplicate movie after a retried POST | the client sent no `Idempotency-Key` (P10.7: with the same key the retry is replayed, `Idempotent-Replayed: true`) |

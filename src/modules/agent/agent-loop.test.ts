@@ -1,7 +1,7 @@
 import { describe, expect, it } from "vitest";
 import { z } from "zod";
 import { AgentModelError } from "./agent.errors.ts";
-import { runAgent, SYSTEM_PROMPT, type AgentDependencies, type AgentLimits } from "./agent-loop.ts";
+import { runAgent, SYSTEM_PROMPT, type AgentDependencies, type AgentLimits, type AgentRunEvent } from "./agent-loop.ts";
 import type { ChatRequest, ChatResult, ParsedToolCall } from "./ollama-chat-client.ts";
 import { defineTool, TOOL_FAILURE_NOTE, ToolRegistry } from "./tool-registry.ts";
 
@@ -419,5 +419,58 @@ describe("runAgent: tool timeout mid-loop (P8.8)", () => {
 
     expect(result.stopReason).toBe("answered");
     expect(result.steps[0]?.toolCalls).toMatchObject([{ name: "hang", outcome: "timeout" }]);
+  });
+});
+
+describe("runAgent: streaming events (onEvent)", () => {
+  /** A turn whose text is streamed through onContentDelta in the given pieces. */
+  const streamedAnswer = (...pieces: string[]): Step => async (request) => {
+    for (const piece of pieces) request.onContentDelta?.(piece);
+    return turn({ content: pieces.join("") });
+  };
+
+  it("emits step → tool → step → deltas, and the result still carries the full answer", async () => {
+    const d = deps([tools(call("lookup", { word: "heat" })), streamedAnswer("Heat ", "is a film.")]);
+    const events: AgentRunEvent[] = [];
+
+    const result = await runAgent({ question: "q", onEvent: (e) => events.push(e) }, d);
+
+    expect(events).toEqual([
+      { type: "step", step: 1 },
+      { type: "tool", tool: "unknown" }, // "lookup" is not one of the production tool labels
+      { type: "step", step: 2 },
+      { type: "delta", text: "Heat " },
+      { type: "delta", text: "is a film." },
+    ]);
+    expect(result.answer).toBe("Heat is a film.");
+    // Streaming is requested from the model only when someone listens.
+    expect(d.requests.every((r) => typeof r.onContentDelta === "function")).toBe(true);
+  });
+
+  it("a retried model call starts with a new step event (the client drops the partial text)", async () => {
+    const d = deps([
+      async (request) => {
+        request.onContentDelta?.("partial");
+        throw new AgentModelError("unavailable", "Ollama chat stream failed: crash", { retryable: true });
+      },
+      streamedAnswer("whole"),
+    ]);
+    const events: AgentRunEvent[] = [];
+
+    const result = await runAgent({ question: "q", onEvent: (e) => events.push(e) }, d);
+
+    expect(events).toEqual([
+      { type: "step", step: 1 },
+      { type: "delta", text: "partial" },
+      { type: "step", step: 1 },
+      { type: "delta", text: "whole" },
+    ]);
+    expect(result.answer).toBe("whole");
+  });
+
+  it("without onEvent the model is not asked to stream", async () => {
+    const d = deps([answer("x")]);
+    await runAgent({ question: "q" }, d);
+    expect(d.requests[0]!.onContentDelta).toBeUndefined();
   });
 });

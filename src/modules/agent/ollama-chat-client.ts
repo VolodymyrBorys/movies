@@ -4,7 +4,9 @@ import { isTransientUpstreamError } from "../rag/rag.errors.ts";
 import { AgentModelError } from "./agent.errors.ts";
 
 // One chat turn against Ollama's native API (P8.1): POST {url}/api/chat with `tools`,
-// `stream: false`. Plain fetch on purpose (no SDK), like ollama-embedding.provider.ts:
+// `stream: false` — or `stream: true` when the caller passes onContentDelta (Ask streaming,
+// 2026-12-13): NDJSON chunks are read as they arrive, text deltas go to the callback, and the
+// result is the same ChatResult as without streaming. Plain fetch on purpose (no SDK), like ollama-embedding.provider.ts:
 // timeout, cancellation and error mapping stay visible.
 //
 // The client does one call and never retries: a turn costs 5–12 s (P8.0 spike), so the
@@ -91,6 +93,11 @@ export interface ChatRequest {
   messages: readonly ChatMessage[];
   tools?: readonly ToolDefinition[];
   signal?: AbortSignal;
+  /**
+   * Streams the turn: called with each piece of answer text as Ollama produces it (never with
+   * thinking or tool calls). The returned ChatResult is still the whole turn.
+   */
+  onContentDelta?: (text: string) => void;
 }
 
 // --- Wire format --------------------------------------------------------------------------
@@ -113,6 +120,105 @@ const ChatResponseSchema = z.object({
 });
 
 type ChatResponse = z.infer<typeof ChatResponseSchema>;
+
+/** One NDJSON line of a streamed turn; counts and done_reason come on the `done` line. */
+const StreamChunkSchema = z.object({
+  message: z
+    .object({
+      content: z.string().default(""),
+      thinking: z.string().optional(),
+      tool_calls: ChatResponseSchema.shape.message.shape.tool_calls,
+    })
+    .optional(),
+  done: z.boolean().default(false),
+  done_reason: z.string().optional(),
+  total_duration: optionalCount,
+  load_duration: optionalCount,
+  prompt_eval_count: optionalCount,
+  eval_count: optionalCount,
+  /** Ollama reports a failure after the 200 status line as an `{"error": "..."}` line. */
+  error: z.string().optional(),
+});
+
+/**
+ * Reads a streamed turn and assembles it into the non-streamed response shape. Lines may be
+ * split across network chunks: only complete lines (terminated by "\n") are parsed.
+ */
+async function readStreamedTurn(
+  response: Response,
+  onContentDelta: (text: string) => void,
+): Promise<unknown> {
+  if (response.body === null) {
+    throw new AgentModelError("invalid_response", "Ollama chat stream has no body", {
+      retryable: false,
+    });
+  }
+
+  const decoder = new TextDecoder();
+  let buffer = "";
+  let content = "";
+  let thinking = "";
+  const toolCalls: unknown[] = [];
+  let final: z.infer<typeof StreamChunkSchema> | undefined;
+
+  const handleLine = (line: string): void => {
+    const parsed = StreamChunkSchema.safeParse(JSON.parse(line));
+    if (!parsed.success) {
+      throw new AgentModelError("invalid_response", "Unexpected Ollama chat stream chunk", {
+        retryable: false,
+      });
+    }
+    const chunk = parsed.data;
+    if (chunk.error !== undefined) {
+      // E.g. the model runner died mid-answer: another attempt may succeed.
+      throw new AgentModelError(
+        "unavailable",
+        `Ollama chat stream failed: ${chunk.error.slice(0, MAX_ERROR_DETAIL)}`,
+        { retryable: true },
+      );
+    }
+    if (chunk.message) {
+      if (chunk.message.content !== "") {
+        content += chunk.message.content;
+        onContentDelta(chunk.message.content);
+      }
+      thinking += chunk.message.thinking ?? "";
+      toolCalls.push(...(chunk.message.tool_calls ?? []));
+    }
+    if (chunk.done) final = chunk;
+  };
+
+  for await (const bytes of response.body) {
+    buffer += decoder.decode(bytes, { stream: true });
+    let newline: number;
+    while ((newline = buffer.indexOf("\n")) >= 0) {
+      const line = buffer.slice(0, newline).trim();
+      buffer = buffer.slice(newline + 1);
+      if (line !== "") handleLine(line);
+    }
+  }
+  buffer += decoder.decode();
+  if (buffer.trim() !== "") handleLine(buffer.trim());
+
+  if (final === undefined) {
+    throw new AgentModelError("unavailable", "Ollama chat stream ended before it was done", {
+      retryable: true,
+    });
+  }
+
+  return {
+    message: {
+      content,
+      ...(thinking === "" ? {} : { thinking }),
+      ...(toolCalls.length === 0 ? {} : { tool_calls: toolCalls }),
+    },
+    done_reason: final.done_reason,
+    total_duration: final.total_duration,
+    load_duration: final.load_duration,
+    prompt_eval_count: final.prompt_eval_count,
+    eval_count: final.eval_count,
+  };
+}
 
 function toWireMessage(message: ChatMessage): Record<string, unknown> {
   switch (message.role) {
@@ -204,9 +310,12 @@ export class OllamaChatClient {
       // Reading the body is still bounded by requestSignal.
       let body: unknown;
       try {
-        body = await response.json();
+        body = request.onContentDelta
+          ? await readStreamedTurn(response, request.onContentDelta)
+          : await response.json();
       } catch (error: unknown) {
         if (requestSignal.aborted) throw error;
+        if (error instanceof AgentModelError) throw error;
         throw new AgentModelError("invalid_response", "Ollama chat returned invalid JSON", {
           retryable: false,
           cause: error,
@@ -252,7 +361,7 @@ export class OllamaChatClient {
   private buildBody(request: ChatRequest): Record<string, unknown> {
     return {
       model: this.model,
-      stream: false,
+      stream: request.onContentDelta !== undefined,
       messages: request.messages.map(toWireMessage),
       ...(request.tools?.length
         ? {

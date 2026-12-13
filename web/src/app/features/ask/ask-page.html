@@ -1,8 +1,8 @@
 <section class="border-border bg-surface rounded-lg border p-6" aria-labelledby="ask-heading">
   <h1 id="ask-heading" class="mb-1 text-xl font-semibold">Ask the movies agent</h1>
   <p class="text-muted mb-4 text-sm">
-    A local model (Ollama) answers using the movie catalogue and the knowledge base. An answer
-    usually takes 10–60 seconds.
+    A local model (Ollama) answers using the movie catalogue and the knowledge base. The answer
+    appears as it is written; the whole run usually takes 10–60 seconds.
   </p>
 
   <form [formGroup]="form" (ngSubmit)="submit()" novalidate>
@@ -44,7 +44,17 @@
   <div class="mt-6" aria-live="polite">
     @if (state(); as s) {
       @if (s.kind === 'asking') {
-        <p class="text-muted text-sm">Thinking… {{ elapsedSeconds() }} s</p>
+        <p class="text-muted text-sm">{{ s.activity }} {{ elapsedSeconds() }} s</p>
+        @if (s.draft !== '') {
+          <!-- Interpolation only: streamed model output is untrusted text, never HTML. -->
+          <!-- aria-live off: a screen reader would read every delta; the final answer is announced. -->
+          <blockquote
+            aria-live="off"
+            class="border-primary mt-2 border-l-4 pl-4 whitespace-pre-line"
+          >
+            {{ s.draft }}<span class="animate-pulse" aria-hidden="true">▍</span>
+          </blockquote>
+        }
       }
       @if (s.kind === 'cancelled') {
         <p class="text-muted text-sm">Cancelled.</p>

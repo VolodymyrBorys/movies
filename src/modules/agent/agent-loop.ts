@@ -5,6 +5,7 @@ import {
   agentToolLabel,
   type AgentStopReason,
   type AgentToolCallOutcome,
+  type AgentToolLabel,
 } from "./agent-labels.ts";
 import {
   recordSkippedToolCall,
@@ -124,9 +125,22 @@ export interface AgentRunResult {
   error?: { kind: AgentModelErrorKind; message: string; retryable: boolean };
 }
 
+/**
+ * Progress of a run for streaming clients (Ask streaming, 2026-12-13). Answer text only —
+ * never thinking, tool arguments or tool results. `step` starts every model call (also a
+ * retry): text streamed before it belongs to a discarded attempt or a tool-calling turn, so
+ * a client resets its draft. The final answer is AgentRunResult.answer, not the deltas.
+ */
+export type AgentRunEvent =
+  | { type: "step"; step: number }
+  | { type: "delta"; text: string }
+  | { type: "tool"; tool: AgentToolLabel };
+
 export interface AgentRunInput {
   question: string;
   signal?: AbortSignal;
+  /** Streams the run; without it the model is called with stream: false. */
+  onEvent?: (event: AgentRunEvent) => void;
 }
 
 const MAX_RECORDED_NAME = 64;
@@ -198,6 +212,8 @@ async function runLoop(input: AgentRunInput, deps: AgentDependencies): Promise<A
   ];
   const tools = deps.registry.definitions();
   let retriesLeft = limits.maxModelRetries;
+  const { onEvent } = input;
+  const onContentDelta = onEvent ? (text: string) => onEvent({ type: "delta", text }) : undefined;
 
   for (let step = 1; step <= limits.maxSteps; step++) {
     // LAB: checked before each call only — one call can overshoot the budget, bounded by
@@ -213,8 +229,14 @@ async function runLoop(input: AgentRunInput, deps: AgentDependencies): Promise<A
     try {
       for (;;) {
         try {
+          onEvent?.({ type: "step", step });
           turn = await withChatSpan(model, step, signal, abortReason, () =>
-            deps.model.chat({ messages, ...(toolsOffered ? { tools } : {}), signal }),
+            deps.model.chat({
+              messages,
+              ...(toolsOffered ? { tools } : {}),
+              signal,
+              ...(onContentDelta ? { onContentDelta } : {}),
+            }),
           );
           break;
         } catch (error: unknown) {
@@ -294,6 +316,7 @@ async function runLoop(input: AgentRunInput, deps: AgentDependencies): Promise<A
       }
 
       // Sequential on purpose: KB searches embed on the same local Ollama as the chat model.
+      onEvent?.({ type: "tool", tool: label });
       let execution;
       try {
         execution = await withToolSpan(label, signal, abortReason, () =>

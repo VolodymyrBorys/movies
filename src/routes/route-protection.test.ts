@@ -40,6 +40,7 @@ const VIEWER_ROUTES: ReadonlyArray<[Method, string]> = [
   ["post", `/v1/movies/${MOVIE}/review`],
   ["post", "/v1/rag/answer"],
   ["post", "/v1/agent/ask"],
+  ["post", "/v1/agent/ask/stream"],
 ];
 const PROTECTED = [...ADMIN_ROUTES, ...VIEWER_ROUTES];
 

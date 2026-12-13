@@ -69,13 +69,11 @@ export function toApiError(error: unknown): ApiError {
         retryAfter,
       );
     }
-    if (isApiErrorBody(error.error)) {
-      return new ApiError(
-        error.status,
-        error.error.error.code,
-        error.error.error.message,
-        retryAfter,
-      );
+    // A request with responseType 'text' (the agent stream) gets the JSON error body as a string.
+    const raw: unknown = error.error;
+    const body = typeof raw === 'string' ? parseJsonOrNull(raw) : raw;
+    if (isApiErrorBody(body)) {
+      return new ApiError(error.status, body.error.code, body.error.message, retryAfter);
     }
     return new ApiError(
       error.status,
@@ -88,4 +86,12 @@ export function toApiError(error: unknown): ApiError {
   // Not an HTTP failure (a bug in a mapper, an aborted stream...): keep it visible, typed.
   const message = error instanceof Error ? error.message : 'Unknown error';
   return new ApiError(0, CLIENT_ERROR_CODES.unexpected, message);
+}
+
+function parseJsonOrNull(text: string): unknown {
+  try {
+    return JSON.parse(text) as unknown;
+  } catch {
+    return null;
+  }
 }

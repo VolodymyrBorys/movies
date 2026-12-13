@@ -89,6 +89,9 @@ spec:
         - path: { type: Exact, value: /v1/agent/ask }
           method: POST
           headers: [{ name: x-canary, value: always }]
+        - path: { type: Exact, value: /v1/agent/ask/stream }
+          method: POST
+          headers: [{ name: x-canary, value: always }]
         - headers: [{ name: x-canary, value: always }]
       backendRefs:
         - name: movies-api-canary
@@ -115,6 +118,11 @@ spec:
         - path: { type: Exact, value: /v1/rag/answer }
           method: POST
         - path: { type: Exact, value: /v1/agent/ask }
+          method: POST
+        # SSE answer of the same run (2026-12-13): without this match it falls into `default`
+        # (PathPrefix /v1, 10 s) and Envoy cuts the stream mid-answer. The 160 s cap covers the
+        # whole stream; the app sends a ": ping" every 15 s, far below Envoy's 5 min idle timeout.
+        - path: { type: Exact, value: /v1/agent/ask/stream }
           method: POST
       backendRefs:
         - name: movies-api
