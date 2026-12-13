@@ -4,7 +4,7 @@ _Read at session start. P10.7 app-level write idempotency closed with open items
 
 Owner order (2026-12-12): P12 Auth → P13 Angular UI → **selected open items** (done: P10.7) → all live drills at the very end.
 
-**Next task (owner to choose):** one of the remaining selected open items — P8 adversarial re-run (`phases.md` → Phase 8), P9 HPA timeline (Phase 9), P11 destroy runbook + trivy gate (Phase 11) — or the streaming-review plan below.
+**Next task (owner to choose):** one of the remaining selected open items — P8 adversarial re-run (`phases.md` → Phase 8), P9 HPA timeline (Phase 9), P11 destroy runbook (Phase 11; trivy gate built 2026-12-13 — owner: push and read the first `image` job run, then fill `.trivyignore` only from real findings) — or the streaming-review plan below.
 
 ## Open side tasks from 2026-12-13 (details in the linked homes)
 

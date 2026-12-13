@@ -839,7 +839,7 @@ Open at closure (pick up as separate tasks):
 
 1. **Destroy runbook not run** (`cloud.md` §13): predictions unchecked (namespace `external-secrets` leftover, ESO CRDs on uninstall, `moto-api/data.json`, `prevent_destroy` failure message).
 2. **Drills not run:** P11.6 reject (first attempt: wrong run picked, `cancelled`); P11.5 deliberate red run; whether a newer pending `apply` supersedes an older one; stale-plan failure with a shared state.
-3. **trivy is report-only** in CI: no gate (`CRITICAL --ignore-unfixed` + `.trivyignore` with reasons proposed, not built).
+3. ~~**trivy is report-only** in CI~~ → **gate built 2026-12-13** (owner: CRITICAL only, fixable only, on every PR/push): `ci.yml` job `image` + `.trivyignore` (entries need a reason and `exp:`); details `docs/progress/cloud.md` §7. **Open:** first GitHub run not seen; `.trivyignore` empty until a real scan result is read.
 4. **Cost estimate prices partly unverified** (RDS us-east-1, NAT/NLB us-east-1 = Ohio assumed, IPv4, EBS, Secrets Manager); LLM/GPU cost not estimated; Amazon MQ quorum-queue support per deployment mode not checked.
 5. **`LAB:` carried:** MinIO state holds secrets in plain text, no lifecycle for noncurrent versions, Helm chart pinned by version only, fake keys in `moto-credentials`, IAM not enforced, static plan passphrase (no KMS); `kubectl` co-owns `envoy-gateway` `.spec.replicas`; not verified from P11.4: `force-sync` vs backoff, fresh-cluster bootstrap via `install.sh` + import.
 6. **Not emulated:** IAM enforcement, VPC/NAT/security groups, EKS (node groups, Pod Identity/IRSA, VPC CNI), RDS/ElastiCache/Amazon MQ, OIDC → AWS, ECR push.
