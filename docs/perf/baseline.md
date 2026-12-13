@@ -136,7 +136,19 @@ Results (owner, 2026-12-03, `runs/2026-12-03T13-12-40-717Z-search-contention.jso
 - **Contention confirmed for latency:** p95 42 → 911 ms (~22×), median ~2×; search waits behind ingest embeds in Ollama's queue.
 - **Deadline not reached at this load:** max 1.1 s vs the 5 s search deadline, 0 × 504. Not proven for higher search rates, larger documents or higher prefetch.
 - Baseline tail (p99 365 ms, max 943 ms with no ingestion) is unexplained; hypothesis: Ollama model (re)load after `keep_alive` expiry on the first requests. Not checked.
-- No change to ingestion concurrency (owner decision pending); options in `docs/progress/rag.md` → Ingestion via queue.
+- ~~No change to ingestion concurrency~~ → bounded 2026-12-13 (`67e2d65`), re-run below.
+
+Re-run with the bound (owner, 2026-12-13, `runs/2026-12-13T14-55-59-843Z-search-contention.json`; worker prefetch 2, at most 2 concurrent embeds per document = ≤ 4 in Ollama's queue; kind worker scaled to 0; the back-to-back ingest loop from the script header):
+
+| Window | n | med | p95 | p99 | max | failed | 504 | ingest-active probes |
+| --- | --- | --- | --- | --- | --- | --- | --- | --- |
+| baseline | 121 | 34.5 ms | 48.1 ms | 51.5 ms | 430.4 ms | 0% | 0 | 0% |
+| contention | 181 | 58.3 ms | 105.9 ms | 118.6 ms | 124.0 ms | 0% | 0 | 100% |
+
+- Run status: **pass** (both controls). Three earlier runs that day failed the control (0–5.6%) because of the procedure, not the bound (kind worker consumed most documents; `sleep 1` rounds superseded each other) — summaries kept out of the repo.
+- **Contention p95 911 → 106 ms** (×22 → ×2.2 over its baseline), max 1.1 s → 124 ms, with MORE overlap than the 2026-12-03 run (100% vs 72% of probes) — the bound works as predicted: a query embed now waits behind ≤ 4 ingestion embeds instead of up to 64.
+- Ingestion cost (owner metrics, same day): avg 2.24 s per document vs 2.05 s before (means over different runs), 0 failed/exhausted/retry — consistent with Ollama serving embeds almost serially (the bound removes queueing, not throughput). Not measured: ingestion throughput inside this run.
+- Caveats: one run per condition (P2.2d: p95 repeatable ±10%, p99 ×1.5–1.7); 2 req/s only; the baseline max 430 ms is the same unexplained first-request tail as before (hypothesis: model load).
 
 ### Repeatability
 
