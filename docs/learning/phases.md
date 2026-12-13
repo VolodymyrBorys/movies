@@ -265,7 +265,7 @@ Open at closure (pick up as separate tasks):
 4. **Not exercised:** `allkeys-lru` (version key eviction); pass-through of uncached pages to the primary under `noeviction` at maxmemory (cache `SET` failures are only logged — no metric); `RedisRejectingWritesOOM` not seen firing live.
 5. **Limiter state after a crash:** tokens spent after the last RDB save are refunded (≤ one bucket per client per crash) — accepted; AOF would be the stricter fix.
 6. **Production note (P11.7 ElastiCache):** its default `volatile-lru` would silently reset the limiter — `noeviction` on the cluster or a separate limiter instance.
-7. **Carried:** `any` in `REDIS.get/set`; 2 unidentified node-redis clients (with P3's unidentified pre-P3.5 process — kind pods?); b400 run had 109 dropped iterations from an unexplained 380 ms stall; every write costs 2 list versions (outbox backstop).
+7. **Carried:** ~~`any` in `REDIS.get/set`~~ (fixed 2026-12-13: `unknown` + a stated cast in `movies.service.ts`); 2 unidentified node-redis clients (with P3's unidentified pre-P3.5 process — kind pods?); b400 run had 109 dropped iterations from an unexplained 380 ms stall; every write costs 2 list versions (outbox backstop).
 
 #### Status at closure (current 2026-12-11; plan approved 2026-12-11)
 

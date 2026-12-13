@@ -24,11 +24,10 @@ interface OutboxEvent extends QueryResultRow {
   attempts: number;
 }
 
+// 1 s doubling + up to 1 s jitter, capped by the exponent (8) at 256 s. (A never-binding
+// 5 min cap was removed 2026-12-13; behavior unchanged.)
 function retryDelayMs(attempts: number): number {
-  const exponential = Math.min(
-    1_000 * 2 ** Math.min(attempts - 1, 8),
-    5 * 60_000,
-  );
+  const exponential = 1_000 * 2 ** Math.min(attempts - 1, 8);
 
   return exponential + Math.floor(Math.random() * 1_000);
 }

@@ -9,6 +9,7 @@ import {
 } from "./cursor.ts";
 import {
   moviesRepository,
+  type MoviePage,
   type UpdateMovieResult,
 } from "./movies.repository.ts";
 import type { IfMatch } from "./etag.ts";
@@ -42,7 +43,7 @@ export class MovieService {
     limit: number;
     cursor?: string | undefined;
     sort: "asc" | "desc";
-  }) {
+  }): Promise<MoviePage> {
     const { limit, sort } = query;
 
     if (!Number.isInteger(limit) || limit < 1 || limit > 100) {
@@ -71,7 +72,10 @@ export class MovieService {
       const cached = await REDIS.get(cacheKey);
       if (cached !== null) {
         cacheRequestsTotal.inc({ cache: "movies_list", result: "hit" });
-        return cached;
+        // Unchecked cast: only this method writes under this key prefix, and the prefix
+        // version (`v2`) changes whenever the page shape does. LAB: simplified — no runtime
+        // validation of cache hits (cost on every hit); a foreign writer to Redis is out of scope.
+        return cached as MoviePage;
       }
       cacheRequestsTotal.inc({ cache: "movies_list", result: "miss" });
     } catch (error) {

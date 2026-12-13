@@ -73,10 +73,10 @@ function errorMessage(error: unknown): string {
   return error instanceof Error ? error.message : String(error);
 }
 
-// Same policy as the cache-invalidation worker: 1 s doubling, + up to 1 s jitter. The exponent cap
-// (8) makes 256 s the effective maximum; the 5 min cap never applies.
+// Same policy as the cache-invalidation worker: 1 s doubling, + up to 1 s jitter, capped by the
+// exponent (8) at 256 s. (A never-binding 5 min cap was removed 2026-12-13; behavior unchanged.)
 function retryDelayMs(attempts: number): number {
-  const exponential = Math.min(1_000 * 2 ** Math.min(attempts - 1, 8), 5 * 60_000);
+  const exponential = 1_000 * 2 ** Math.min(attempts - 1, 8);
   return exponential + Math.floor(Math.random() * 1_000);
 }
 
