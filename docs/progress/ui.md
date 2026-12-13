@@ -55,4 +55,4 @@ CI (`.github/workflows/ci.yml`): job `web` (`npm ci --ignore-scripts` → lint �
 - CI job `web` (`npm ci` with the re-synced lockfile, UI image scan) not seen green on GitHub; `movies-web` trivy result and per-test e2e / edge-drill output not recorded.
 - `web/e2e/` is not covered by ESLint (not in the lint project; `e2e:typecheck` + prettier only).
 - P10 "5xx at a cluster-adding route apply": 0 failed in one run under `k6:rollout` — not reproduced, not explained.
-- RAG answer / agent screens (U1 later iteration); `web/README.md` documents conventions only.
+- RAG answer screen (U1 later iteration); agent screen done 2026-12-13 (`/ask`, streaming — `docs/progress/agent.md` → "Ask streaming"), not yet in the kind `movies-web` image; `web/README.md` documents conventions only.

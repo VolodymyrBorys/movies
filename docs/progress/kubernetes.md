@@ -333,7 +333,7 @@ Rules (Gateway API precedence: exact path > longest prefix > method > most heade
 | `default` (rule/0) | everything else, incl. all writes | 10 s | **never** | 1000 req/s |
 | `canary-header` (rule/1) | `x-canary: always`, mirroring the matches below | 160 s | no | none (bypass, `LAB:`) |
 | `reads` (rule/2) | GET `/v1/movies*`, `/v1/review-jobs*` | 10 s | 2 × on connect-failure / reset / 500 / 502 / 503, 3 s per try, backoff 25–250 ms, other host | 1000 req/s **per match** |
-| `slow` (rule/3) | POST `/v1/rag/answer`, `/v1/agent/ask` | 160 s | no (billable / GPU) | none (app limiter) |
+| `slow` (rule/3) | POST `/v1/rag/answer`, `/v1/agent/ask`, `/v1/agent/ask/stream` (SSE, added 2026-12-13, not applied yet) | 160 s | no (billable / GPU) | none (app limiter) |
 
 ### Edge vs app responsibility (phase outcome)
 
@@ -354,7 +354,17 @@ Rules (Gateway API precedence: exact path > longest prefix > method > most heade
 
 Findings (P10.6, beyond the table): a policy can be `Accepted` and do nothing (verify with `config_dump` + counters); a route change that adds clusters is not hitless (1 × 5xx); Envoy 429 and app 429 are two different client contracts; `x-canary` bypasses the edge rate limit.
 
-Open (P10.6): app-level idempotency for writes (`Idempotency-Key`) — not implemented; edge access log not captured in b (5xx code at apply); per-match bucket semantics vs one bucket per rule (EG has no shared-bucket option checked); `x-canary` should be stripped/restricted for external clients; retry budget / circuit breaker not tuned; agent 503 under k6 not investigated; k6 `rollout.ts` counts 429 as "other" failures (no separate counter).
+Open (P10.6): app-level idempotency for writes (`Idempotency-Key`) — implemented in P10.7 (below; retention + drill open); edge access log not captured in b (5xx code at apply); per-match bucket semantics vs one bucket per rule (EG has no shared-bucket option checked); `x-canary` should be stripped/restricted for external clients; retry budget / circuit breaker not tuned; agent 503 under k6 not investigated; k6 `rollout.ts` counts 429 as "other" failures (no separate counter).
+
+## P10.7 App-level write idempotency (2026-12-13; steps a–c done, d retention + g drill open)
+
+Plan, decisions and checklist: `docs/learning/current-phase.md`. Code: `src/modules/idempotency/`, migration `1797148785506_idempotency_keys.sql`.
+
+- **Mechanism (key-first):** `Idempotency-Key` (optional, 1–255 printable ASCII) is claimed by the first statement of the write transaction — `INSERT ... ON CONFLICT (user_id, key) DO UPDATE ... WHERE expires_at <= now()` — then the movie write, then the 2xx outcome is stored (status, body, `ETag`/`Location`) before COMMIT. Replay: `Idempotent-Replayed: true`. Same key + other request hash → 422 `IDEMPOTENCY_KEY_REUSED`. 404/412 release the key (nothing was written). Routes: movie POST/PATCH/DELETE.
+- **Why PG, not Redis:** key and write commit atomically; with Redis a crash between COMMIT and SET = duplicate. **Why no committed `pending` state:** all side effects (row, version, cache-invalidation outbox) are in the same transaction; a duplicate simply waits on the PK.
+- **Proven (integration, owner 2026-12-13):** a duplicate arriving during the original waits and then replays; a wait longer than `lock_timeout` (500 ms) fails with `55P03` → 503 `RESOURCE_LOCKED` (the unique-conflict wait IS bounded by `lock_timeout`); original rollback → duplicate executes; keys are per user; expired keys are taken over; retried PATCH = version +1, one outbox row.
+- **Failure modes / limits:** request without a key behaves as before (duplicates possible); replay is equal as JSON, not byte-equal (`jsonb` reorders object keys); a committed row without `status_code` is prevented by the app, not the DB (LAB); no retention yet (table grows until step d); Envoy retries on `default` stay off — an edge retry racing the in-flight original would get 503 (app doesn't cancel on disconnect).
+- **Metric:** `idempotency_requests_total{route,outcome=executed|replayed|not_stored|key_reused}`; in-flight timeouts appear as 503 in `http_requests_total`.
 
 ## P13.8 UI behind Envoy (written 2026-12-12, not applied)
 
