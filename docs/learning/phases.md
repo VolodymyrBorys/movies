@@ -706,13 +706,32 @@ Option A layout (restructures `deploy/k8s/`; applied objects unchanged): `shared
 
 Open at closure (pick up as separate tasks):
 
-1. **Write idempotency in the app** (P10.6 d): no `Idempotency-Key`; the app does not cancel a write when the caller disconnects; after a 504 the client cannot tell "lost" from "applied" (`If-Match` only turns duplicates into 412).
+1. ~~**Write idempotency in the app** (P10.6 d)~~ → **done in P10.7 (2026-12-13, below)**: optional `Idempotency-Key` on movie POST/PATCH/DELETE. Still open: the app does not cancel a write when the caller disconnects; a request without a key still duplicates; P10.7 f (UI sends a key) and g (drill).
 2. **`x-canary` is client-settable** and bypasses the edge rate limit (no policy on `canary-header`) — strip/restrict for external traffic.
 3. **Retry safety not tuned:** retry budget / circuit breaker defaults; Envoy `upstream_rq_5xx` excludes retried attempts → edge error alerting cannot see what retries absorb (use `upstream_rq_retry` + app per-`track` metrics).
 4. **Unexplained:** 1 × 5xx when a route change added clusters (P10.6 b, code not captured; hypothesis 503 NC); agent `503 DEPENDENCY_UNAVAILABLE` under k6 (CPU contention hypothesis); `http-to-https configured` on every apply; stale route parent `http` kept by EG.
 5. **Observability gaps:** no target-down / `absent()` alert for job `envoy`; `kubectl logs` loses access-log lines under load and cluster logs are not shipped to Elasticsearch; Envoy `x-request-id` ≠ app `requestId` (logs not joinable by id); Envoy 429 (`text/plain`, no `Retry-After`) vs app 429 (JSON + `Retry-After`) — two client contracts; edge token bucket is per match, not per rule.
 6. **Earlier unverified items:** P10.0 post-deploy probes/HPA/`up`; P10.2 keep-alive cutover hypothesis (HTTPS k6 is HTTP/2, not comparable); P10.3/P10.4 "Not verified" lists in `kubernetes.md`; `192.168.65.254` in NetworkPolicies (Docker Desktop detail, `LAB:`); `/healthz`, `/readyz`, `/v1/metrics` reachable through Envoy (`LAB:`).
 7. Housekeeping: branch `p10-gateway` — commits after the first push not pushed; no PR to `master` (nor for `p9-k8s`).
+
+#### P10.7 — app-level write idempotency (selected open item 1; **closed with open items 2026-12-13**, owner; moved back from `current-phase.md`)
+
+Chosen by the owner 2026-12-13 (P10.6 d: one retried PATCH = 3 commits + 3 outbox events while the client got 504). Mechanism, failure modes, retention races: `docs/progress/kubernetes.md` → P10.7.
+
+Decisions (owner-approved 2026-12-13): PostgreSQL table `idempotency_keys` in the **same transaction** as the write (Redis rejected: crash between COMMIT and `SET` = duplicate); **key-first** claim as the first statement, a concurrent duplicate waits on the PK (bounded by `lock_timeout` → 503 `RESOURCE_LOCKED`; proven by integration test), no committed `pending` state; header **optional**, 1–255 printable ASCII, invalid → 400; scope `(user_id, key)`, request hash → 422 `IDEMPOTENCY_KEY_REUSED`; only 2xx stored (404/412 release the key); routes movie POST/PATCH/DELETE (review POST, `rag/answer`, `agent/ask` out); TTL 24 h + worker cleanup; out of scope: cancel-on-disconnect, Envoy retries on `default` stay off.
+
+Steps:
+- [x] a. Migration `1797148785506_idempotency_keys.sql` (SQL reviewed by the owner; applied by the owner 2026-12-13).
+- [x] b. App (`0354e3e`): `src/modules/idempotency/`, metric `idempotency_requests_total{route,outcome}`, `resetState` truncates the table.
+- [x] c. Integration tests `idempotency.int.test.ts` (owner, passed) — incl. `lock_timeout` bounds the unique-conflict wait (`55P03`).
+- [x] d. Retention (`faebf5e`): `src/workers/idempotency-cleanup.ts` in the worker's retention loop, `idempotency_keys_cleanup_{deleted,runs}_total`; `idempotency-cleanup.int.test.ts` passed (owner, 2026-12-13).
+- [x] e. Docs: `kubernetes.md` → P10.7, `implementation-status.md`, CLAUDE.md "Current state", this section.
+
+Open at closure:
+1. **f (optional, owner to decide):** UI sends a key on create/edit and retries with the same key.
+2. **g (drill, owner, live — with the other drills at the end):** P10.6 d with a key → 1 commit + replays; an edge retry racing an in-flight write → 503.
+3. Route tests after the `café` fix (`src/routes/movies.test.ts`) — re-run not reported.
+4. No cancel-on-disconnect; a request without a key still duplicates (LAB); replay equal as JSON, not byte-equal (`jsonb`).
 
 #### Facts the plan depends on (checked 2026-12-05)
 
