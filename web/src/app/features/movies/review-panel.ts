@@ -23,8 +23,15 @@ import {
 import { ApiError } from '../../core/api/api-error';
 import type { ReviewJob } from '../../core/api/api.types';
 import { MoviesApi } from '../../core/api/movies-api';
+import { ReviewEventsApi, type ReviewLiveEvent } from '../../core/api/review-events-api';
 import { AuthStore } from '../../core/auth/auth-store';
-import { REVIEW_POLL_CONFIG, isTerminal, pollDelay } from './review-poll';
+import { REVIEW_LIVE_TEXT, REVIEW_POLL_CONFIG, isTerminal, pollDelay } from './review-poll';
+
+/** Text of the attempt being generated (untrusted model output, rendered as text only). */
+interface ReviewDraft {
+  attempt: number;
+  text: string;
+}
 
 type ReviewState =
   | { kind: 'idle' }
@@ -36,8 +43,10 @@ type ReviewState =
   | { kind: 'error'; message: string };
 
 /**
- * Asynchronous review (P5.2): POST → 202 + job → poll the job until it is terminal.
+ * Asynchronous review (P5.2): POST → 202 + job → follow the job until it is terminal.
  * 200 on POST = a review for this movie version already exists (no new work).
+ * Following = live text stream first (draft text as it is generated, `done` from the server's
+ * database); if the stream fails (network, 5xx, older API), polling GET /v1/review-jobs/:id.
  */
 @Component({
   selector: 'app-review-panel',
@@ -47,6 +56,8 @@ type ReviewState =
 export class ReviewPanel {
   private readonly api = inject(MoviesApi);
   private readonly config = inject(REVIEW_POLL_CONFIG);
+  private readonly events = inject(ReviewEventsApi);
+  private readonly liveText = inject(REVIEW_LIVE_TEXT);
   protected readonly auth = inject(AuthStore);
   protected readonly router = inject(Router);
 
@@ -55,6 +66,8 @@ export class ReviewPanel {
   readonly movieVersion = input.required<number>();
 
   protected readonly state = signal<ReviewState>({ kind: 'idle' });
+  /** Live draft while waiting; null = nothing streamed (yet), or polling. */
+  protected readonly draft = signal<ReviewDraft | null>(null);
   /** 429: the next POST would be rejected until Retry-After has passed. */
   protected readonly throttled = signal(false);
   protected readonly canRequest = computed(() => this.auth.hasRole('viewer'));
@@ -73,6 +86,7 @@ export class ReviewPanel {
       untracked(() => {
         this.request?.unsubscribe();
         this.state.set({ kind: 'idle' });
+        this.draft.set(null);
       });
     });
     inject(DestroyRef).onDestroy(() => {
@@ -86,24 +100,85 @@ export class ReviewPanel {
     this.request?.unsubscribe();
     this.state.set({ kind: 'requesting' });
     this.request = this.api.requestReview(this.movieId()).subscribe({
-      next: ({ job }) => (isTerminal(job) ? this.finish(job) : this.poll(job)),
+      next: ({ job }) => (isTerminal(job) ? this.finish(job) : this.follow(job)),
       error: (error: unknown) => this.state.set({ kind: 'error', message: this.describe(error) }),
     });
   }
 
-  /** Resume polling a stalled job — GET only, no new (billable) POST. */
+  /** Resume following a stalled job — GET only, no new (billable) POST. */
   protected resume(): void {
     const current = this.state();
-    if (current.kind === 'stalled') this.poll(current.job);
+    if (current.kind === 'stalled') this.follow(current.job);
   }
 
   protected isOutdated(job: ReviewJob): boolean {
     return job.movieVersion !== this.movieVersion();
   }
 
+  private follow(job: ReviewJob): void {
+    if (this.liveText) this.watch(job);
+    else this.poll(job);
+  }
+
+  /** Live text; on any stream failure → polling (the job itself is unaffected). */
+  private watch(job: ReviewJob): void {
+    this.request?.unsubscribe();
+    this.state.set({ kind: 'waiting', job });
+    this.draft.set(null);
+    let finished = false;
+
+    this.request = this.events
+      .stream(job.id)
+      .pipe(takeUntil(timer(this.config.maxWaitMs)))
+      .subscribe({
+        next: (event) => {
+          if (event.type === 'done' || event.type === 'gone') finished = true;
+          this.onLiveEvent(job, event);
+        },
+        error: () => this.poll(job),
+        complete: () => {
+          if (!finished) {
+            this.draft.set(null);
+            this.state.set({
+              kind: 'stalled',
+              job,
+              reason: 'The review is taking longer than expected. It keeps running on the server.',
+            });
+          }
+        },
+      });
+  }
+
+  private onLiveEvent(job: ReviewJob, event: ReviewLiveEvent): void {
+    const draft = this.draft();
+    switch (event.type) {
+      case 'attempt':
+        // An older attempt's entries can still arrive after a newer one started (lease takeover).
+        if (draft === null || event.attempt >= draft.attempt) {
+          this.draft.set({ attempt: event.attempt, text: '' });
+        }
+        return;
+      case 'delta':
+        if (draft === null || event.attempt > draft.attempt) {
+          this.draft.set({ attempt: event.attempt, text: event.text });
+        } else if (event.attempt === draft.attempt) {
+          this.draft.set({ attempt: draft.attempt, text: draft.text + event.text });
+        }
+        return;
+      case 'done':
+        this.finish(event.job);
+        return;
+      case 'gone':
+        this.draft.set(null);
+        this.state.set({ kind: 'stalled', job, reason: 'The review job no longer exists.' });
+        return;
+    }
+  }
+
   private poll(job: ReviewJob): void {
     this.request?.unsubscribe();
     this.state.set({ kind: 'waiting', job });
+    this.draft.set(null);
     let last = job;
     let failures = 0;
 
@@ -157,6 +232,7 @@ export class ReviewPanel {
   }
 
   private finish(job: ReviewJob): void {
+    this.draft.set(null);
     this.state.set({ kind: 'done', job });
   }
 

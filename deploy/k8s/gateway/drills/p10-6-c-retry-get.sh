@@ -43,7 +43,7 @@ CHANGED=0
 
 set_weight() {
   local w="$1" ops="" i
-  for i in 0 2 3; do
+  for i in 0 2 3 4; do  # weighted rules: default, reads, slow, events (2026-12-13)
     ops="$ops{\"op\":\"replace\",\"path\":\"/spec/rules/$i/backendRefs/1/weight\",\"value\":$w},"
   done
   k -n movies patch httproute movies-api --type=json -p "[${ops%,}]"

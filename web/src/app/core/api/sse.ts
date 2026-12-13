@@ -4,6 +4,8 @@ export interface SseFrame {
   event: string;
   /** `data:` lines joined with "\n". */
   data: string;
+  /** The frame's `id:` (live review text: the Redis stream id, sent back as Last-Event-ID). */
+  id?: string;
 }
 
 /**
@@ -11,8 +13,8 @@ export interface SseFrame {
  * A frame ends with a blank line; a frame cut by the network stays buffered until the rest
  * arrives. Comment lines (`: ping`) and frames without data are skipped.
  *
- * Simplified for our own server: no `id:` / `retry:` handling (no reconnect — a POST run is not
- * resumable), field names without the optional value-less form.
+ * Simplified for our own server: `id:` is returned per frame (the caller tracks the last one and
+ * reconnects itself), `retry:` is ignored, field names without the optional value-less form.
  */
 export class SseParser {
   private buffer = '';
@@ -28,6 +30,7 @@ export class SseParser {
 
 function parseBlock(block: string): SseFrame | null {
   let event = 'message';
+  let id: string | undefined;
   const data: string[] = [];
   for (const line of block.split('\n')) {
     if (line === '' || line.startsWith(':')) continue;
@@ -37,6 +40,8 @@ function parseBlock(block: string): SseFrame | null {
     const value = colon === -1 ? '' : line.slice(colon + 1).replace(/^ /, '');
     if (field === 'event') event = value;
     else if (field === 'data') data.push(value);
+    else if (field === 'id') id = value;
   }
-  return data.length === 0 ? null : { event, data: data.join('\n') };
+  if (data.length === 0) return null;
+  return id === undefined ? { event, data: data.join('\n') } : { event, data: data.join('\n'), id };
 }

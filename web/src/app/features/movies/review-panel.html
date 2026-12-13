@@ -26,7 +26,11 @@
         @if (s.kind === 'waiting') {
           <p class="text-muted text-sm">
             Generating…
-            <span class="text-xs">(job {{ s.job.status }}, attempt {{ s.job.attempts }})</span>
+            @if (draft(); as d) {
+              <span class="text-xs">(attempt {{ d.attempt }})</span>
+            } @else {
+              <span class="text-xs">(job {{ s.job.status }}, attempt {{ s.job.attempts }})</span>
+            }
           </p>
         }
         @if (s.kind === 'done') {
@@ -76,6 +80,18 @@
         }
       }
     </div>
+
+    <!-- Live draft outside the polite live region: announcing every piece would flood screen readers;
+         the final review is announced when it replaces the draft. Text only (untrusted model output). -->
+    @if (state().kind === 'waiting' && draft(); as d) {
+      <blockquote
+        data-testid="review-draft"
+        aria-busy="true"
+        class="border-border text-muted mt-2 border-l-4 pl-4 whitespace-pre-line"
+      >
+        {{ d.text }}<span aria-hidden="true" class="animate-pulse">▍</span>
+      </blockquote>
+    }
 
     <button
       type="button"

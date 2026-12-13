@@ -334,6 +334,7 @@ Rules (Gateway API precedence: exact path > longest prefix > method > most heade
 | `canary-header` (rule/1) | `x-canary: always`, mirroring the matches below | 160 s | no | none (bypass, `LAB:`) |
 | `reads` (rule/2) | GET `/v1/movies*`, `/v1/review-jobs*` | 10 s | 2 × on connect-failure / reset / 500 / 502 / 503, 3 s per try, backoff 25–250 ms, other host | 1000 req/s **per match** |
 | `slow` (rule/3) | POST `/v1/rag/answer`, `/v1/agent/ask`, `/v1/agent/ask/stream` (SSE, added 2026-12-13, not applied yet) | 160 s | no (billable / GPU) | none (app limiter) |
+| `events` (rule/4, 2026-12-13, not applied yet) | GET `/v1/review-events/*` (live review text, SSE; app closes at 150 s) | 160 s | no (a retry only restarts the stream) | none (app: 50 streams/process) |
 
 ### Edge vs app responsibility (phase outcome)
 

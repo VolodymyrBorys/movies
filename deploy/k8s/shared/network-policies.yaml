@@ -46,7 +46,8 @@ spec:
           port: 53
 ---
 # Least privilege per process (src/server.ts, src/worker.ts): the API never talks to the
-# broker; the worker never uses Redis (cache invalidation runs in the API process).
+# broker. The worker uses Redis only for live review text (2026-12-13, review-stream.ts);
+# cache invalidation still runs in the API process.
 # P10.5: the API policies also select the canary (component api-canary, same image and
 # process). The canary gets its own component, not `api` + an extra label: the stable
 # Deployment/Service/HPA/PDB select {name, component: api} and would otherwise include it.
@@ -88,8 +89,9 @@ spec:
       ports:
         - { protocol: TCP, port: 5432 } # PostgreSQL (outbox, review jobs, documents)
         - { protocol: TCP, port: 5672 } # RabbitMQ
+        - { protocol: TCP, port: 6379 } # Redis (live review text, 2026-12-13)
         - { protocol: TCP, port: 6333 } # Qdrant (ingestion)
-        - { protocol: TCP, port: 11434 } # Ollama (embeddings)
+        - { protocol: TCP, port: 11434 } # Ollama (embeddings, reviews)
 ---
 apiVersion: networking.k8s.io/v1
 kind: NetworkPolicy

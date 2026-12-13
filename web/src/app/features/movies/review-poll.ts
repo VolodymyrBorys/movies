@@ -26,6 +26,15 @@ export const REVIEW_POLL_CONFIG = new InjectionToken<ReviewPollConfig>('REVIEW_P
   }),
 });
 
+/**
+ * Live review text (GET /v1/review-events/:id) before polling. false = poll only (the polling
+ * specs use it; also a kill switch if the stream misbehaves behind some proxy).
+ */
+export const REVIEW_LIVE_TEXT = new InjectionToken<boolean>('REVIEW_LIVE_TEXT', {
+  providedIn: 'root',
+  factory: () => true,
+});
+
 const TERMINAL: ReadonlySet<ReviewJobStatus> = new Set(['succeeded', 'failed', 'superseded']);
 
 export function isTerminal(job: ReviewJob): boolean {

@@ -13,6 +13,8 @@
 #   canary-header  `x-canary: always` → canary only (P10.5 b)
 #   reads          GET /v1/movies*, /v1/review-jobs* — idempotent, the only class retries may cover
 #   slow           POST /v1/rag/answer, /v1/agent/ask — long timeout, no retries (billable/GPU)
+#   events         GET /v1/review-events/* — live review text (SSE, 2026-12-13): long timeout, no
+#                  retries (a retried stream would only restart it), no rate limit policy
 # Rules keep their index (EG names Envoy clusters httproute/movies/movies-api/rule/<index>):
 # new rules are appended, so rule/0 (default) and rule/1 (canary-header) keep their stats.
 #
@@ -26,8 +28,8 @@
 # does not matter. A rule with a longer path or a method beats one with only a header, so
 # canary-header mirrors every path/method match of the other rules plus the header.
 #
-# Canary weights are repeated in every weighted rule (default, reads, slow): a drill patches
-# /spec/rules/{0,2,3}/backendRefs/1/weight together.
+# Canary weights are repeated in every weighted rule (default, reads, slow, events): a drill
+# patches /spec/rules/{0,2,3,4}/backendRefs/1/weight together.
 #
 # LAB: simplified — /healthz, /readyz and /v1/metrics are reachable from outside, as they were
 # through the NodePort. Production would route only the public API and keep probes and metrics
@@ -92,6 +94,9 @@ spec:
         - path: { type: Exact, value: /v1/agent/ask/stream }
           method: POST
           headers: [{ name: x-canary, value: always }]
+        - path: { type: PathPrefix, value: /v1/review-events }
+          method: GET
+          headers: [{ name: x-canary, value: always }]
         - headers: [{ name: x-canary, value: always }]
       backendRefs:
         - name: movies-api-canary
@@ -124,6 +129,25 @@ spec:
         # whole stream; the app sends a ": ping" every 15 s, far below Envoy's 5 min idle timeout.
         - path: { type: Exact, value: /v1/agent/ask/stream }
           method: POST
+      backendRefs:
+        - name: movies-api
+          port: 3000
+          weight: 90
+        - name: movies-api-canary
+          port: 3000
+          weight: 0
+    # Live review text (2026-12-13, src/modules/reviews/review-events.ts): without this rule the
+    # stream falls into `default` (PathPrefix /v1, 10 s) and Envoy cuts it. Own prefix, not
+    # /v1/review-jobs/:id/events: `reads` (PathPrefix /v1/review-jobs, 10 s, retries) would win
+    # by prefix, and regex precedence is implementation-specific. The app closes each stream at
+    # 150 s (EventSource reconnects with Last-Event-ID), heartbeats every 15 s (≪ Envoy's 5 min
+    # idle timeout); 160 s here is the backstop. Appended as rule/4: earlier indices unchanged.
+    - name: events
+      timeouts:
+        request: 160s
+      matches:
+        - path: { type: PathPrefix, value: /v1/review-events }
+          method: GET
       backendRefs:
         - name: movies-api
           port: 3000

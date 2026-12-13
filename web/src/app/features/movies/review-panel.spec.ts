@@ -1,3 +1,4 @@
+import { HttpEventType } from '@angular/common/http';
 import { HttpTestingController, type TestRequest } from '@angular/common/http/testing';
 import { TestBed, type ComponentFixture } from '@angular/core/testing';
 import { provideRouter } from '@angular/router';
@@ -5,7 +6,7 @@ import type { ReviewJob, SessionUser } from '../../core/api/api.types';
 import { AuthStore } from '../../core/auth/auth-store';
 import { flushMe, httpTestingProviders, viewer } from '../../core/auth/test-helpers';
 import { ReviewPanel } from './review-panel';
-import { REVIEW_POLL_CONFIG, type ReviewPollConfig } from './review-poll';
+import { REVIEW_LIVE_TEXT, REVIEW_POLL_CONFIG, type ReviewPollConfig } from './review-poll';
 
 const MOVIE_ID = '00000000-0000-4000-8000-000000000001';
 const POST_URL = `/v1/movies/${MOVIE_ID}/review`;
@@ -34,6 +35,8 @@ const job = (over: Partial<ReviewJob> = {}): ReviewJob => ({
 });
 
 const sleep = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
+
+let liveText = false;
 
 describe('ReviewPanel', () => {
   let fixture: ComponentFixture<ReviewPanel>;
@@ -75,6 +78,9 @@ describe('ReviewPanel', () => {
         provideRouter([]),
         ...httpTestingProviders(),
         { provide: REVIEW_POLL_CONFIG, useValue: config },
+        // Polling specs: the live text path has its own describe below. A factory, read when the
+        // panel is created: the nested describe flips `liveText` after the module is instantiated.
+        { provide: REVIEW_LIVE_TEXT, useFactory: () => liveText },
       ],
     });
     backend = TestBed.inject(HttpTestingController);
@@ -255,5 +261,104 @@ describe('ReviewPanel', () => {
     await sleep(50);
     backend.expectNone(JOB_URL);
     expect(text()).not.toContain('Generating');
+  });
+  describe('live review text (stream first, polling as fallback)', () => {
+    const EVENTS_URL = '/v1/review-events/job-1';
+    const frame = (event: string, data: unknown, id?: string) =>
+      `${id === undefined ? '' : `id: ${id}\n`}event: ${event}\ndata: ${JSON.stringify(data)}\n\n`;
+    const draft = () => root.querySelector('[data-testid="review-draft"]');
+
+    beforeEach(() => {
+      liveText = true;
+    });
+    afterEach(() => {
+      liveText = false;
+    });
+
+    async function requested(): Promise<TestRequest> {
+      await render(viewer);
+      button()?.click();
+      (await next('POST', POST_URL)).flush(
+        { data: job() },
+        { status: 202, statusText: 'Accepted' },
+      );
+      return next('GET', EVENTS_URL);
+    }
+
+    it('shows the draft as it streams, then the final review from `done`, without polling', async () => {
+      const stream = await requested();
+      let body =
+        frame('attempt', { attempt: 1 }, '1-0') +
+        frame('delta', { attempt: 1, text: 'A quiet,' }, '1-1');
+      stream.event({ type: HttpEventType.DownloadProgress, loaded: 1, partialText: body });
+      await settle();
+      expect(draft()?.textContent).toContain('A quiet,');
+      expect(text()).toContain('attempt 1');
+
+      body += frame('delta', { attempt: 1, text: ' precise film.' }, '1-2');
+      stream.event({ type: HttpEventType.DownloadProgress, loaded: 2, partialText: body });
+      await settle();
+      expect(draft()?.textContent).toContain('A quiet, precise film.');
+
+      stream.flush(
+        body +
+          frame(
+            'done',
+            job({
+              status: 'succeeded',
+              attempts: 1,
+              review: 'A quiet, precise film.',
+              model: 'qwen3:8b',
+            }),
+          ),
+      );
+      await settle();
+      expect(draft()).toBeNull();
+      expect(root.querySelector('blockquote')?.textContent).toContain('A quiet, precise film.');
+      expect(text()).toContain('Model: qwen3:8b');
+      backend.expectNone(JOB_URL);
+    });
+
+    it('a new attempt resets the draft; late text of an older attempt is ignored', async () => {
+      const stream = await requested();
+      const body =
+        frame('attempt', { attempt: 1 }, '1-0') +
+        frame('delta', { attempt: 1, text: 'first try' }, '1-1') +
+        frame('attempt', { attempt: 2 }, '2-0') +
+        frame('delta', { attempt: 1, text: ' late' }, '2-1') +
+        frame('delta', { attempt: 2, text: 'second' }, '2-2');
+      stream.event({ type: HttpEventType.DownloadProgress, loaded: 1, partialText: body });
+      await settle();
+
+      expect(draft()?.textContent).toContain('second');
+      expect(draft()?.textContent).not.toContain('first try');
+      expect(draft()?.textContent).not.toContain('late');
+      expect(text()).toContain('attempt 2');
+      stream.flush(body + frame('done', job({ status: 'failed', attempts: 2 })));
+      await settle();
+    });
+
+    it('falls back to polling when the stream fails', async () => {
+      const stream = await requested();
+      stream.flush(
+        { error: { code: 'REVIEW_STREAM_BUSY', message: 'busy' } },
+        { status: 503, statusText: 'x' },
+      );
+
+      (await next('GET', JOB_URL)).flush({ data: job({ status: 'succeeded', review: 'Polled.' }) });
+      await settle();
+      expect(root.querySelector('blockquote')?.textContent).toContain('Polled.');
+    });
+
+    it('says so when the job disappeared during the stream', async () => {
+      const stream = await requested();
+      stream.flush(
+        frame('error', { code: 'REVIEW_JOB_NOT_FOUND', message: 'Review job not found' }),
+      );
+      await settle();
+
+      expect(text()).toContain('no longer exists');
+      backend.expectNone(JOB_URL);
+    });
   });
 });
