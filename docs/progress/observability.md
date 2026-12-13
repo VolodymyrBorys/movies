@@ -367,6 +367,13 @@ Prometheus cannot scrape the broker (`rabbitmq` or `rabbitmq-detailed` job). `Re
 2. Per `jobId`: `SELECT id, status, attempts, last_error FROM review_jobs WHERE id = '<jobId>';` — `failed`/`succeeded`/`superseded` = nothing to do; `queued`/`running` = stuck (review finding 1) → manual recovery SQL in `docs/progress/messaging.md` → P5.4 → Failure modes.
 3. Purge the DLQ once every message is accounted for (`rabbitmqctl purge_queue reviews.generate.dlq`).
 
+### ReviewJobsReconciled
+
+The worker's reconciliation (P5.4b, `src/workers/review-reconciliation.ts`) handled review jobs with no state change for 15 min in the last hour; label `action`: `requeued` (new `review.requested` via `message_outbox`) or `failed` (given up after 3 re-enqueues). Resolves by itself after 1h.
+1. Which jobs: worker log `Stuck review jobs reconciled` (`requeuedJobIds`, `failedJobIds`); or `SELECT id, status, attempts, reconcile_count, last_error, state_changed_at FROM review_jobs WHERE reconcile_count > 0 ORDER BY state_changed_at DESC LIMIT 20;`
+2. Why the message was lost: `MessageOutboxDeadLetters` (relay never published), `ReviewDeadLetterQueueNotEmpty` (broker delivery-limit), a deleted queue. Or not lost: `ReviewQueueBacklog` firing too = backlog older than 15 min (prefetch 1 on Ollama) → duplicates, no extra generations; `failed` then means a false failure after ≥ 45 min.
+3. `failed` jobs: the user can POST again (a failed job doesn't block a new one).
+
 ### ReviewQueueBacklog
 
 More than 50 ready messages in `reviews.generate` for 10 minutes: consumers slower than producers (threshold is a guess).
@@ -469,7 +476,7 @@ Which alerts have been **seen firing live** (Prometheus/Alertmanager, not promto
 | `HighErrorRatio`, `HighLatencyP99`, `MoviesListAvailabilityBudgetBurnFast/Slow`, `MoviesListLatencyBudgetBurnFast/Slow` | — | ⏳ P1.5 (fast only; slow burn needs hours/days) |
 | `PgPoolWaiting` | — (P3.5 lock drill: alert not recorded) | ⏳ candidate in P1.5 |
 | `OutboxBacklogStale`, `OutboxDeadLetters` | — | ⏳ not planned in P1 |
-| `RabbitMqDown`, `ReviewConsumersMissing`, `ReviewQueueBacklog`, `ReviewDeadLetterQueueNotEmpty`, `MessageOutboxBacklogTooOld/Stale`, `MessageOutboxDeadLetters`, `DocumentIngestFailures`, `DocumentIngestDeadLetterQueueNotEmpty` | — (P5 live drills deferred) | ⏳ P5 open items |
+| `RabbitMqDown`, `ReviewConsumersMissing`, `ReviewQueueBacklog`, `ReviewDeadLetterQueueNotEmpty`, `MessageOutboxBacklogTooOld/Stale`, `MessageOutboxDeadLetters`, `DocumentIngestFailures`, `DocumentIngestDeadLetterQueueNotEmpty`, `ReviewJobsReconciled` (P5.4b, 2026-12-13) | — (P5 live drills deferred) | ⏳ P5 open items |
 | `RagGenerationFailing`, `RagUpstreamRetries`, `RateLimitGlobalExhausted`, `RagAnswer*BudgetBurn*` | — (P7.6 drills deferred) | ⏳ P7 open items |
 | `RedisRejectingWritesOOM` | — (P4.4: not seen firing) | ⏳ P4 open items |
 | `PostgresReplicaLagHigh`, `PostgresReplicationSlotInactive`, `PostgresReplicationSlotRetainingWal`, `PostgresReplicationMetricsMissing` | — | ⏳ P3 open items |
