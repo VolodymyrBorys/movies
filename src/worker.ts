@@ -1,5 +1,6 @@
 import { randomUUID } from "node:crypto";
 import type { ChannelModel, RecoveringChannelModel } from "amqplib";
+import { createClient } from "redis";
 import { config } from "./config/env.ts";
 import { rabbitMqConfig, RabbitMqNotConfiguredError } from "./config/rabbitmq.ts";
 import { ragConfig } from "./config/rag.ts";
@@ -8,6 +9,7 @@ import { documentIngestDeliveriesTotal, metricsRegistry } from "./infrastructure
 import { startMetricsServer, type MetricsServer } from "./infrastructure/metrics-server.ts";
 import { PG } from "./infrastructure/postgres.ts";
 import { connectRabbitMq } from "./infrastructure/rabbitmq.ts";
+import { REDIS_OPTIONS } from "./infrastructure/redis.ts";
 import { flushTracing } from "./infrastructure/tracing.ts";
 import { loadReviewGeneratorConfig } from "./config/review-generator.ts";
 import { PublishChannel } from "./messaging/publish-channel.ts";
@@ -18,6 +20,10 @@ import { documentIngestionRepository } from "./modules/documents/document-ingest
 import { qdrantDocumentService } from "./modules/rag/vector-store/qdrant-document.service.ts";
 import { createReviewGenerator } from "./modules/reviews/review-generator.ts";
 import { reviewJobProcessingRepository } from "./modules/reviews/review-job-processing.repository.ts";
+import {
+  createReviewStreamPublisher,
+  RedisReviewStreamSink,
+} from "./modules/reviews/review-stream.ts";
 import {
   DOCUMENT_INGEST_SETTINGS,
   handleDocumentIngestDelivery,
@@ -67,6 +73,19 @@ const publishChannel = new PublishChannel(logger.child({ component: "publish-cha
 const reviewLogger = rootLogger.child({ component: "review-consumer" });
 // Aborted when the shutdown drain times out: in-flight generations stop, jobs are released.
 const shutdownController = new AbortController();
+
+// Live review text (2026-12-13, review-stream.ts): the worker's only Redis use. Own client,
+// not RedisService: that one bumps the movies list version on every connect (API concern).
+// Same options as the API (100 ms command timeout, reconnect with jitter, no offline queue).
+// Optional at runtime: connect is not awaited and never fails the startup; while Redis is
+// down, appends are skipped (`review_stream_publish_total{outcome="skipped"}`).
+const streamLogger = rootLogger.child({ component: "review-stream" });
+const streamRedis = createClient(REDIS_OPTIONS);
+streamRedis.on("error", (err: unknown) => {
+  // Emitted on every failed reconnect attempt as well (≤ one per 3 s backoff).
+  streamLogger.warn({ err }, "Review stream Redis client error");
+});
+const reviewStream = createReviewStreamPublisher(new RedisReviewStreamSink(streamRedis), streamLogger);
 const reviewConsumer = new ReviewConsumer(
   (delivery) =>
     handleReviewDelivery(delivery, {
@@ -75,6 +94,7 @@ const reviewConsumer = new ReviewConsumer(
       workerId,
       logger: reviewLogger,
       shutdownSignal: shutdownController.signal,
+      stream: reviewStream,
     }),
   reviewLogger,
   {
@@ -148,6 +168,11 @@ async function start(): Promise<void> {
   await PG.start();
   if (isShuttingDown) return;
 
+  // Not awaited: retries in the background (reconnectStrategy) without blocking the startup.
+  streamRedis.connect().catch((err: unknown) => {
+    streamLogger.warn({ err }, "Review stream Redis connect failed; live review text off");
+  });
+
   // Rejects after the startup retry budget (~15 s) → exit 1 below.
   connection = await connectRabbitMq({
     url,
@@ -194,6 +219,7 @@ async function shutdown(reason: string, exitCode = 0): Promise<void> {
     // graceful close. Release PG (may not have started) and exit right away.
     logger.warn({ reason }, "Worker stopping during startup");
     await PG.closeConnection().catch(() => undefined);
+    if (streamRedis.isOpen) streamRedis.destroy();
     await metricsServer?.close().catch(() => undefined);
     await flushTracing(logger);
     process.exit(exitCode);
@@ -235,6 +261,8 @@ async function shutdown(reason: string, exitCode = 0): Promise<void> {
     ]);
     await publishChannel.close();
     if (connection !== null) await connection.close();
+    // After the drain: the last `end` appends are done. destroy() = no wait for the server.
+    if (streamRedis.isOpen) streamRedis.destroy();
     await PG.closeConnection();
     // Last: scrapes keep working while the worker drains.
     if (metricsServer !== null) await metricsServer.close();

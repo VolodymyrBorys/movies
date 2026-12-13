@@ -15,6 +15,7 @@ import type {
   ReviewJobProcessing,
 } from "../modules/reviews/review-job-processing.repository.ts";
 import { parseReviewRequestedMessage } from "../modules/reviews/review-messages.ts";
+import type { ReviewStreamPublisher } from "../modules/reviews/review-stream.ts";
 
 // Review consumer logic (P5.4): one `review.requested` delivery → job state + ack decision.
 //
@@ -72,6 +73,11 @@ export interface ReviewHandlerDeps {
    * after it fired is released with its attempt refunded and requeued, not retried.
    */
   shutdownSignal?: AbortSignal;
+  /**
+   * Live text of each attempt to a Redis Stream (review-stream.ts). Optional: without it the
+   * generation runs exactly as before. Best-effort, never changes the delivery outcome.
+   */
+  stream?: ReviewStreamPublisher;
 }
 
 /**
@@ -218,57 +224,70 @@ async function processReviewDelivery(
       break;
   }
 
-  const { attempts, leaseToken } = claim;
+  // Destructured: narrowing of `claim` doesn't reach into the nested functions below.
+  const { attempts, leaseToken, movie } = claim;
+  const stream = deps.stream?.open(jobId, attempts);
 
   try {
-    let result: MovieReviewResult;
-    const endGeneration = reviewGenerationDuration.startTimer();
+    return await generateAndSettle();
+  } finally {
+    // After the job row was updated (or the update failed): `end` tells readers to look at
+    // PostgreSQL. Bounded by the Redis command timeout per append; never throws.
+    await stream?.end();
+  }
+
+  async function generateAndSettle(): Promise<ReviewOutcome> {
     try {
-      const deadline = AbortSignal.timeout(settings.generationDeadlineMs);
-      // Attributes: attempt and model only — never the movie text or the generated review.
-      result = await withSpan(
-        "review generate",
-        { attributes: { "review.attempt": attempts } },
-        async (span) => {
-          const generated = await deps.generator.generate({
-            ...claim.movie,
-            signal:
-              deps.shutdownSignal === undefined
-                ? deadline
-                : AbortSignal.any([deadline, deps.shutdownSignal]),
-          });
-          span.setAttribute("review.model", generated.model);
-          return generated;
-        },
-      );
-      endGeneration({ outcome: "ok" });
-    } catch (error) {
-      endGeneration({ outcome: "error" });
-      // Any failure after the shutdown abort counts as the abort: the generator may surface
-      // it as its own error type. LAB: simplified — a real failure racing the abort is
-      // refunded too.
-      if (deps.shutdownSignal?.aborted === true) return await releaseForShutdown(error);
-      return await handleGenerationError(error);
-    }
+      let result: MovieReviewResult;
+      const endGeneration = reviewGenerationDuration.startTimer();
+      try {
+        const deadline = AbortSignal.timeout(settings.generationDeadlineMs);
+        // Attributes: attempt and model only — never the movie text or the generated review.
+        result = await withSpan(
+          "review generate",
+          { attributes: { "review.attempt": attempts } },
+          async (span) => {
+            const generated = await deps.generator.generate({
+              ...movie,
+              signal:
+                deps.shutdownSignal === undefined
+                  ? deadline
+                  : AbortSignal.any([deadline, deps.shutdownSignal]),
+              ...(stream ? { onDelta: stream.onDelta } : {}),
+            });
+            span.setAttribute("review.model", generated.model);
+            return generated;
+          },
+        );
+        endGeneration({ outcome: "ok" });
+      } catch (error) {
+        endGeneration({ outcome: "error" });
+        // Any failure after the shutdown abort counts as the abort: the generator may surface
+        // it as its own error type. LAB: simplified — a real failure racing the abort is
+        // refunded too.
+        if (deps.shutdownSignal?.aborted === true) return await releaseForShutdown(error);
+        return await handleGenerationError(error);
+      }
 
-    if (await deps.jobs.complete(jobId, leaseToken, result)) {
+      if (await deps.jobs.complete(jobId, leaseToken, result)) {
+        delivery.ack();
+        log.info({ attempts, model: result.model, result: "succeeded" }, "Review generated");
+        return "succeeded";
+      }
+
+      // Our lease expired and another consumer took the job over: its outcome counts.
       delivery.ack();
-      log.info({ attempts, model: result.model, result: "succeeded" }, "Review generated");
-      return "succeeded";
+      log.warn({ attempts, result: "lease_lost" }, "Review result discarded: lease lost");
+      return "lease_lost";
+    } catch (error) {
+      // Writing the outcome failed (PostgreSQL). The job stays `running` with our lease; the
+      // retry copy finds it lease_busy until the lease expires, then takes it over (one more
+      // attempt, a billable duplicate if generation had succeeded).
+      return retryLater(settings.infrastructureTier, 0, "infrastructure_retry", {
+        attempts,
+        err: error,
+      });
     }
-
-    // Our lease expired and another consumer took the job over: its outcome counts.
-    delivery.ack();
-    log.warn({ attempts, result: "lease_lost" }, "Review result discarded: lease lost");
-    return "lease_lost";
-  } catch (error) {
-    // Writing the outcome failed (PostgreSQL). The job stays `running` with our lease; the
-    // retry copy finds it lease_busy until the lease expires, then takes it over (one more
-    // attempt, a billable duplicate if generation had succeeded).
-    return retryLater(settings.infrastructureTier, 0, "infrastructure_retry", {
-      attempts,
-      err: error,
-    });
   }
 
   /**

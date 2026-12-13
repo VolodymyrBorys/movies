@@ -12,6 +12,10 @@ import { metricValue } from "../test/metric-value.ts";
 import { RagInputError, RagUpstreamError } from "../modules/rag/rag.errors.ts";
 import type { ReviewGenerator } from "../modules/reviews/review-generator.ts";
 import type {
+  ReviewStreamPublisher,
+  ReviewStreamWriter,
+} from "../modules/reviews/review-stream.ts";
+import type {
   ClaimResult,
   ReviewJobProcessing,
 } from "../modules/reviews/review-job-processing.repository.ts";
@@ -87,6 +91,8 @@ function setup(options: {
   releaseForShutdown?: boolean | Error;
   fail?: boolean | Error;
   shutdownSignal?: AbortSignal;
+  /** Records stream open/end into `calls` (live review text). */
+  stream?: boolean;
 } = {}) {
   const calls: string[] = [];
   const answer = <T>(name: string, value: T | Error | undefined, fallback: T) => {
@@ -110,6 +116,19 @@ function setup(options: {
     ),
   };
 
+  const onDelta = vi.fn();
+  const stream: ReviewStreamPublisher = {
+    open: vi.fn((_jobId: string, attempt: number) => {
+      calls.push(`stream:open:${attempt}`);
+      return {
+        onDelta,
+        end: async () => {
+          calls.push("stream:end");
+        },
+      } as unknown as ReviewStreamWriter;
+    }),
+  };
+
   const delivery = new FakeDelivery();
   const run = async (target: FakeDelivery = delivery) => {
     const outcome = await handleReviewDelivery(target, {
@@ -118,11 +137,12 @@ function setup(options: {
       workerId: WORKER_ID,
       logger,
       ...(options.shutdownSignal !== undefined ? { shutdownSignal: options.shutdownSignal } : {}),
+      ...(options.stream === true ? { stream } : {}),
     });
     return { outcome, actions: target.actions, calls };
   };
 
-  return { jobs, generator, delivery, run };
+  return { jobs, generator, delivery, run, stream, onDelta };
 }
 
 const [tier10s, tier30s, tier2m, tier5m] = REVIEW_RETRY_TIERS;
@@ -475,6 +495,53 @@ describe("handleReviewDelivery", () => {
     } finally {
       vi.useRealTimers();
     }
+  });
+});
+
+describe("live review text stream", () => {
+  it("opens one writer per claimed attempt, passes its onDelta, ends it after the job row is written", async () => {
+    const { run, generator, stream, onDelta } = setup({ stream: true, claim: claimed(3) });
+
+    const { outcome, calls } = await run();
+
+    expect(outcome).toBe("succeeded");
+    expect(calls).toEqual(["claim", "stream:open:3", "generate", "complete", "stream:end"]);
+    expect(stream.open).toHaveBeenCalledWith(JOB_ID, 3);
+    expect(generator.generate).toHaveBeenCalledWith(expect.objectContaining({ onDelta }));
+  });
+
+  it("ends the writer after a failed attempt is released for retry", async () => {
+    const { run } = setup({ stream: true, generate: new RagUpstreamError("generate", "503", { retryable: true }) });
+
+    const { outcome, calls } = await run();
+
+    expect(outcome).toBe("retry_scheduled");
+    expect(calls).toEqual(["claim", "stream:open:1", "generate", "release", "stream:end"]);
+  });
+
+  it("ends the writer when storing the result fails (infrastructure retry)", async () => {
+    const { run } = setup({ stream: true, complete: new Error("pg down") });
+
+    const { outcome, calls } = await run();
+
+    expect(outcome).toBe("infrastructure_retry");
+    expect(calls).toEqual(["claim", "stream:open:1", "generate", "complete", "stream:end"]);
+  });
+
+  it("opens no writer when nothing is generated", async () => {
+    const { run, stream } = setup({ stream: true, claim: { kind: "terminal", status: "succeeded" } });
+
+    await run();
+
+    expect(stream.open).not.toHaveBeenCalled();
+  });
+
+  it("without a publisher the generator gets no onDelta", async () => {
+    const { run, generator } = setup();
+
+    await run();
+
+    expect(vi.mocked(generator.generate).mock.calls[0]?.[0]).not.toHaveProperty("onDelta");
   });
 });
 

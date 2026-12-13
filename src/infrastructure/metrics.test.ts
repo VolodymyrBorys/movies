@@ -27,6 +27,13 @@ describe("metrics registry at startup", () => {
     for (const outcome of ["completed", "budget_exhausted", "stopped", "error"]) {
       expect(text).toContain(`idempotency_keys_cleanup_runs_total{outcome="${outcome}",service="movies-api"} 0`);
     }
+    for (const outcome of ["ok", "error", "skipped"]) {
+      expect(text).toContain(`review_stream_publish_total{outcome="${outcome}",service="movies-api"} 0`);
+    }
+    for (const outcome of ["done", "not_found", "cap", "client_closed", "shutdown", "busy"]) {
+      expect(text).toContain(`review_stream_sessions_total{outcome="${outcome}",service="movies-api"} 0`);
+    }
+    expect(text).toContain(`review_stream_read_errors_total{service="movies-api"} 0`);
     // P12.6: never the failure reason as a label (/v1/metrics is public; enumeration).
     expect(text).not.toMatch(/auth_logins_total\{[^}]*(unknown_user|wrong_password)/);
     for (const result of ["hit", "miss", "error"]) {

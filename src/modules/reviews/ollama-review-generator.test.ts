@@ -42,6 +42,18 @@ describe("OllamaReviewGenerator", () => {
     expect(request.messages[1]!.content.match(/<\/movie>/g)).toHaveLength(1);
   });
 
+  it("streams only when the caller passes onDelta (onContentDelta), result unchanged", async () => {
+    const client = scriptedClient(async () => ({ content: "ok" }));
+    const onDelta = vi.fn();
+    const generator = new OllamaReviewGenerator(client);
+
+    await expect(generator.generate({ ...MOVIE, onDelta })).resolves.toEqual({ review: "ok", model: "qwen3:8b" });
+    await generator.generate(MOVIE);
+
+    expect(client.chat.mock.calls[0]![0]).toHaveProperty("onContentDelta", onDelta);
+    expect(client.chat.mock.calls[1]![0]).not.toHaveProperty("onContentDelta");
+  });
+
   it("passes the caller's signal through", async () => {
     const client = scriptedClient(async () => ({ content: "ok" }));
     const controller = new AbortController();

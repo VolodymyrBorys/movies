@@ -5,11 +5,10 @@ import {
   REVIEW_SYSTEM_INSTRUCTION,
   REVIEW_TEMPERATURE,
   buildReviewPrompt,
-  type MovieReviewInput,
   type MovieReviewResult,
 } from "../rag/generation/movie-review-generation.service.ts";
 import { RagInputError, RagUpstreamError } from "../rag/rag.errors.ts";
-import type { ReviewGenerator } from "./review-generator.ts";
+import type { ReviewGenerationInput, ReviewGenerator } from "./review-generator.ts";
 
 // Review generation on local Ollama (REVIEW_GENERATOR=ollama, the default since 2026-12-13).
 // Same system instruction, prompt (delimiters neutralized), temperature and output bound as
@@ -60,7 +59,7 @@ export class OllamaReviewGenerator implements ReviewGenerator {
     );
   }
 
-  async generate(input: MovieReviewInput): Promise<MovieReviewResult> {
+  async generate(input: ReviewGenerationInput): Promise<MovieReviewResult> {
     if (!input.title.trim()) {
       throw new RagInputError("Movie title cannot be empty");
     }
@@ -73,6 +72,8 @@ export class OllamaReviewGenerator implements ReviewGenerator {
           { role: "user", content: buildReviewPrompt(input) },
         ],
         ...(input.signal ? { signal: input.signal } : {}),
+        // Live text: Ollama streams NDJSON; the result is still the assembled whole.
+        ...(input.onDelta ? { onContentDelta: input.onDelta } : {}),
       });
       content = result.content.trim();
     } catch (error: unknown) {

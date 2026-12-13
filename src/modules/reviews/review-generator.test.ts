@@ -18,6 +18,16 @@ import {
 const MOVIE = { title: "Heat", description: null, releaseYear: 1995, durationMinutes: 170 };
 
 describe("FakeReviewGenerator", () => {
+  it("streams word-sized pieces through onDelta that add up to the review", async () => {
+    const generator = new FakeReviewGenerator({ latencyMs: 0, failureRate: 0, random: () => 0.9 });
+    const pieces: string[] = [];
+
+    const result = await generator.generate({ ...MOVIE, onDelta: (text) => pieces.push(text) });
+
+    expect(pieces.length).toBeGreaterThan(1);
+    expect(pieces.join("")).toBe(result.review);
+  });
+
   it("returns a fake review when the draw is above the failure rate", async () => {
     const generator = new FakeReviewGenerator({ latencyMs: 0, failureRate: 0.5, random: () => 0.9 });
 

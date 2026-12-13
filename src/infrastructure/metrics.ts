@@ -315,6 +315,53 @@ for (const result of MESSAGE_OUTBOX_EVENT_RESULTS) messageOutboxEventsTotal.inc(
 for (const outcome of REVIEW_DELIVERY_OUTCOMES) reviewDeliveriesTotal.inc({ outcome }, 0);
 for (const outcome of ["ok", "error"] as const) reviewGenerationDuration.zero({ outcome });
 
+// Live review text (2026-12-13, src/modules/reviews/review-stream.ts + review-events.ts).
+// Worker side: appends to the per-job Redis Stream. skipped = Redis not connected.
+export const REVIEW_STREAM_PUBLISH_OUTCOMES = ["ok", "error", "skipped"] as const;
+export type ReviewStreamPublishOutcome = (typeof REVIEW_STREAM_PUBLISH_OUTCOMES)[number];
+
+export const reviewStreamPublishTotal = new Counter({
+  name: "review_stream_publish_total",
+  help: "Appends of live review text to Redis Streams (worker), by outcome",
+  labelNames: ["outcome"] as const,
+  registers: [metricsRegistry],
+});
+
+// API side: SSE sessions of GET /v1/review-events/:id.
+export const REVIEW_STREAM_SESSION_OUTCOMES = [
+  "done", // terminal job state sent (from PostgreSQL)
+  "not_found", // job missing (before or during the stream)
+  "cap", // closed at the per-connection time cap; EventSource reconnects with Last-Event-ID
+  "client_closed", // the client went away
+  "shutdown", // API shutting down
+  "busy", // refused: too many open streams in this process (503, no stream)
+] as const;
+export type ReviewStreamSessionOutcome = (typeof REVIEW_STREAM_SESSION_OUTCOMES)[number];
+
+export const reviewStreamSessionsTotal = new Counter({
+  name: "review_stream_sessions_total",
+  help: "Live review text SSE sessions by how they ended",
+  labelNames: ["outcome"] as const,
+  registers: [metricsRegistry],
+});
+
+export const reviewStreamConnections = new Gauge({
+  name: "review_stream_connections",
+  help: "Open live review text SSE connections in this process",
+  registers: [metricsRegistry],
+});
+
+// Redis read failures while tailing (the stream degrades to PostgreSQL checks only).
+export const reviewStreamReadErrorsTotal = new Counter({
+  name: "review_stream_read_errors_total",
+  help: "Failed Redis reads of live review text (API)",
+  registers: [metricsRegistry],
+});
+
+for (const outcome of REVIEW_STREAM_PUBLISH_OUTCOMES) reviewStreamPublishTotal.inc({ outcome }, 0);
+for (const outcome of REVIEW_STREAM_SESSION_OUTCOMES) reviewStreamSessionsTotal.inc({ outcome }, 0);
+reviewStreamReadErrorsTotal.inc(0);
+
 // --- RAG -------------------------------------------------------------------
 // Stage values mirror RagStage in src/modules/rag/rag.errors.ts (kept literal here so
 // infrastructure doesn't import modules).

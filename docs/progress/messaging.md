@@ -390,6 +390,20 @@ REVIEW_GENERATOR=fake REVIEW_FAKE_LATENCY_MS=60000 npm run worker
 #    restart (stub): job succeeded with attempts 1
 ```
 
+## Live review text (2026-12-13, step 1 of 2: API + worker)
+
+Plan approved by the owner 2026-12-13 (option A: Redis Streams; viewer+; path `/v1/review-events/:id`). Step 2 (Envoy rule, worker NetworkPolicy egress 6379, UI `EventSource`) is a separate change.
+
+- **Flow:** the generator calls `onDelta(text)` (`ReviewGenerationInput`, `review-generator.ts`; Ollama via `onContentDelta`, fake in word pieces, Gemini stub never) → the review handler opens one `ReviewStreamWriter` per claimed attempt (`src/modules/reviews/review-stream.ts`) → Redis Stream `reviews:stream:{jobId}` (`attempt` / `delta` / `end` entries) → `GET /v1/review-events/:id` (`review-events.ts` + `review-events.controller.ts`) replays and tails it as SSE: `attempt`, `delta` (with the stream id as SSE `id`), `done` (job from PostgreSQL), `error` (`REVIEW_JOB_NOT_FOUND`).
+- **PostgreSQL decides, Redis only previews:** `done` always comes from `review_jobs`; the endpoint checks the row on every `end` entry and at least every 5 s, so a lost `end` (Redis down) delays `done` by ≤ 5 s. `end` is written after the job row update, in a `finally` (every outcome after a claim, incl. retries and infrastructure failures).
+- **Writes are best-effort:** batched (100 ms / 64 chars), chained in order, each bounded by the 100 ms command timeout (`rejectInFlight`), skipped while disconnected, never fail a generation; one warn per attempt. Worker has its own Redis client (not `RedisService`: no list-version bump), connect not awaited — the worker starts without Redis.
+- **Bounded for `noeviction`:** every append is `MULTI XADD … MAXLEN ~ 2000` + `EXPIRE 3600`. A stream ≈ 70 entries per attempt.
+- **Reads:** `XRANGE` with exclusive start `(id` (Redis ≥ 6.2) every 300 ms per open stream, no `BLOCK` (it would hold the shared client's connection and hit its 100 ms timeout). `Last-Event-ID` (validated `\d+-\d+`) resumes after it. Per-process cap 50 streams → 503 `REVIEW_STREAM_BUSY` + `Retry-After: 5`; each connection closed by the server at 150 s (EventSource reconnects), `: ping` every 15 s, `retry: 3000`. LAB: production with many viewers would multiplex through one blocking `XREAD` connection or pub/sub.
+- **Auth:** viewer+ via `protect("viewer")`; GET is safe, so no Origin check; jobs are not per-user (same as `GET /v1/review-jobs/:id`, which stays public).
+- **Metrics:** worker `review_stream_publish_total{outcome=ok|error|skipped}`; API `review_stream_sessions_total{outcome=done|not_found|cap|client_closed|shutdown|busy}`, `review_stream_connections`, `review_stream_read_errors_total`.
+- **Failure modes:** worker crash mid-attempt → the stream stops, the next attempt sends `attempt n+1` (client resets the draft); lease takeover → two attempts may interleave, the client keeps the highest attempt; Redis down → no draft, `done` still arrives; Redis full (`noeviction`) → appends fail (counted), same degradation; a stream counts as one long 200 in `http_requests_total` (LAB, like Ask streaming); draft text is untrusted model output (never logged, rendered as text only).
+- **Verification (assistant):** `npx tsc -p .`; unit tests `review-stream.test.ts`, `review-events.test.ts`, handler/generator/metrics additions. **Owner:** route tests `src/routes/review-events.test.ts` + the new case in `route-protection.test.ts`; integration `src/modules/reviews/review-stream.int.test.ts` (TTL, exclusive start, approximate trim). **Not verified:** live run, through Envoy (step 2).
+
 ## Setup (owner, Homebrew)
 
 ```

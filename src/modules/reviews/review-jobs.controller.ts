@@ -26,7 +26,7 @@ export interface ReviewJobResponse {
   data: ReviewJob;
 }
 
-function toReviewJob(row: ReviewJobRow): ReviewJob {
+export function toReviewJob(row: ReviewJobRow): ReviewJob {
   return {
     id: row.id,
     movieId: row.movie_id,

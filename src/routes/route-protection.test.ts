@@ -117,6 +117,25 @@ describe.each(VIEWER_ROUTES)("%s %s (viewer+)", (method, path) => {
   });
 });
 
+// GET + viewer+ (live review text, SSE): a safe method, so no Origin check — only the session.
+describe("GET /v1/review-events/:id (viewer+, no CSRF check)", () => {
+  const path = "/v1/review-events/not-a-uuid";
+
+  it("401 UNAUTHENTICATED without a session", async () => {
+    const res = await request(app).get(path);
+
+    expect(res.status).toBe(401);
+    expect(res.body.error.code).toBe("UNAUTHENTICATED");
+  });
+
+  it("a viewer passes auth without an Origin header (reaches validation: 400)", async () => {
+    const res = await request(app).get(path).set("Cookie", cookie(VIEWER_TOKEN));
+
+    expect(res.status).toBe(400);
+    expect(authenticate).toHaveBeenCalledWith(VIEWER_TOKEN);
+  });
+});
+
 describe("public routes", () => {
   it.each([
     ["get", "/v1/movies?limit=abc"],
