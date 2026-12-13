@@ -3,6 +3,7 @@ import { getQdrantClient } from "../../../infrastructure/qdrant/qdrant.client.ts
 import type { Schemas } from "@qdrant/js-client-rest";
 import { RagInputError, RagUpstreamError, toUpstreamError } from "../rag.errors.ts";
 import { timeStage } from "../rag-metrics.ts";
+import { mapWithConcurrency } from "../../../utils/map-with-concurrency.ts";
 import { pointIdFor } from "./point-id.ts";
 import type {
   QdrantDocumentPayload,
@@ -16,6 +17,16 @@ import type {
 // Point IDs are deterministic (pointIdFor(documentId, chunkIndex), P7.4): writing the same
 // chunk twice overwrites one point — upserts are idempotent.
 const BATCH_SIZE = 32;
+
+/**
+ * Embed calls in flight per document in `replaceDocumentChunks` (queue ingestion).
+ * Was the whole batch (32): Ollama serves its queue FIFO and almost serially, so a query
+ * embed of search / RAG answer waited behind up to prefetch 2 × 32 = 64 ingestion embeds
+ * (search p95 42 → 911 ms, P7.4 contention run). Now at most 2 × 2 = 4 per worker process.
+ * Cost: slower ingestion. LAB: simplified — per process, no global (cross-process) bound and
+ * no priority for interactive requests; Gemini embeddings never reach this path (stub refuses).
+ */
+const INGEST_EMBED_CONCURRENCY = 2;
 
 export interface QdrantDocumentInput {
   documentId: string;
@@ -140,8 +151,11 @@ export class QdrantDocumentService {
       const indexedAt = new Date().toISOString();
 
       // Embedding errors arrive typed (RagUpstreamError "embed") from the provider.
-      const points: Schemas["PointStruct"][] = await Promise.all(
-        batch.map(async (chunk): Promise<Schemas["PointStruct"]> => {
+      // Bounded (INGEST_EMBED_CONCURRENCY), not the whole batch at once: see the constant.
+      const points: Schemas["PointStruct"][] = await mapWithConcurrency(
+        batch,
+        INGEST_EMBED_CONCURRENCY,
+        async (chunk): Promise<Schemas["PointStruct"]> => {
           const vector = await embeddingService.embedDocument(chunk.content, signal);
           this.validateVector(vector);
 
@@ -155,7 +169,7 @@ export class QdrantDocumentService {
           };
 
           return { id: pointIdFor(documentId, chunk.chunkIndex), vector, payload };
-        }),
+        },
       );
 
       // The Qdrant client has no per-request AbortSignal: check before each write.

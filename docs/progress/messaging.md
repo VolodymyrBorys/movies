@@ -19,7 +19,7 @@ worker process (npm run worker, SERVICE_NAME=movies-worker, /metrics :3002)
                  publish persistent + mandatory → confirm → published_at   (returned / nack / timeout → backoff, PG dead-letter after 20)
                        │
                        ▼
-  movies.events (topic) ──review.requested──▶ reviews.generate (quorum, delivery-limit 10, prefetch 4)
+  movies.events (topic) ──review.requested──▶ reviews.generate (quorum, delivery-limit 10, prefetch 1 ollama / 4 gemini|fake)
                                                  │  consumer: claim job under row lock + per-claim lease token (120 s)
                                                  │  generate (deadline 90 s) → complete / release / fail (guarded)
                     retry copy (confirmed) ◀─────┤  transient → reviews.generate.retry.{10s,30s,2m,5m} ─TTL─▶ back
@@ -389,6 +389,10 @@ REVIEW_GENERATOR=fake REVIEW_FAKE_LATENCY_MS=60000 npm run worker
 #    expected after ~25 s: "drain timed out" → result shutdown_released → "drained" aborted true; job queued, attempts 0
 #    restart (stub): job succeeded with attempts 1
 ```
+
+## Review prefetch per generator (2026-12-13)
+
+Owner-approved. `REVIEW_PREFETCH` (`src/workers/review-handler.ts`): `ollama` 1, `gemini`/`fake` 4; logged as `reviewPrefetch` in "Worker started". Reason: with reviews on local `qwen3:8b` (`de1e256`), prefetch 4 put up to 4 generations into Ollama's FIFO queue, in front of the agent and query embeddings on the same GPU; Ollama has no priorities, so the backlog belongs in RabbitMQ. Cost: one review at a time per worker process (throughput ≈ ÷4 if Ollama served them in parallel at all). LAB: per process — host + kind worker together = 2 (see `docs/running.md`, one-worker rule). The P5 text below (prefetch 4) describes the gemini/fake path. Not verified live (a review run with `reviewPrefetch: 1` in the log, `rabbitmq` unacked ≤ 1 on `reviews.generate`).
 
 ## Live review text (2026-12-13)
 

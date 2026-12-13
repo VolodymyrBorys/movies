@@ -9,6 +9,7 @@ import type { QueueDelivery } from "../messaging/queue-consumer.ts";
 import { retryTierFor, type ReviewRetryTier } from "../messaging/topology.ts";
 import { RagInputError, RagUpstreamError } from "../modules/rag/rag.errors.ts";
 import type { MovieReviewResult } from "../modules/rag/generation/movie-review-generation.service.ts";
+import type { ReviewGeneratorConfig } from "../config/review-generator.ts";
 import type { ReviewGenerator } from "../modules/reviews/review-generator.ts";
 import type {
   ClaimResult,
@@ -32,9 +33,21 @@ import type { ReviewStreamPublisher } from "../modules/reviews/review-stream.ts"
 //   dead-lettered), so without the pause a persistent publish failure is a hot redelivery
 //   loop. The count is bounded by DB attempts on the main path; the pause bounds the rate.
 
+/**
+ * Unacked deliveries per consumer = concurrent generations; per generator kind.
+ * - ollama: 1. One local GPU, shared with the agent and query embeddings; Ollama serves its
+ *   queue FIFO without priorities, so every extra review in flight is latency added to the
+ *   interactive requests. RabbitMQ is the queue instead (2026-12-13).
+ * - gemini / fake: 4 (bounds billable parallelism).
+ * LAB: simplified — per process: two worker processes (host + kind) double it.
+ */
+export const REVIEW_PREFETCH: Readonly<Record<ReviewGeneratorConfig["kind"], number>> = Object.freeze({
+  ollama: 1,
+  gemini: 4,
+  fake: 4,
+});
+
 export const REVIEW_CONSUMER_SETTINGS = Object.freeze({
-  /** Unacked deliveries per consumer = concurrent generations (bounds billable parallelism). */
-  prefetch: 4,
   maxAttempts: 5,
   /** Whole generation incl. the generator's own in-process retries. */
   generationDeadlineMs: 90_000,

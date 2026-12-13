@@ -30,7 +30,11 @@ import {
 } from "./workers/document-ingest-handler.ts";
 import { startOutboxRelay, stopOutboxRelay } from "./workers/outbox-relay-runner.ts";
 import { startOutboxRetention, stopOutboxRetention } from "./workers/outbox-retention-runner.ts";
-import { handleReviewDelivery, REVIEW_CONSUMER_SETTINGS } from "./workers/review-handler.ts";
+import {
+  handleReviewDelivery,
+  REVIEW_CONSUMER_SETTINGS,
+  REVIEW_PREFETCH,
+} from "./workers/review-handler.ts";
 
 // Worker process (P5): the only process that talks to RabbitMQ. The API writes to
 // message_outbox; this process relays it (P5.3), consumes review jobs (P5.4) and, with RAG
@@ -98,7 +102,7 @@ const reviewConsumer = new ReviewConsumer(
     }),
   reviewLogger,
   {
-    prefetch: REVIEW_CONSUMER_SETTINGS.prefetch,
+    prefetch: REVIEW_PREFETCH[reviewGeneratorConfig.kind],
     requeueDelayMs: REVIEW_CONSUMER_SETTINGS.requeueDelayMs,
   },
 );
@@ -202,6 +206,7 @@ async function start(): Promise<void> {
   logger.info(
     {
       reviewGenerator: reviewGeneratorConfig.kind,
+      reviewPrefetch: REVIEW_PREFETCH[reviewGeneratorConfig.kind],
       documentIngestion: documentConsumer !== null,
       workerId,
     },
