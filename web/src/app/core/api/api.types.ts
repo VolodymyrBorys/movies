@@ -94,3 +94,29 @@ export interface ReviewJobResponse {
 export interface ApiErrorBody {
   error: { code: string; message: string };
 }
+
+// --- Agent (POST /v1/agent/ask, src/modules/agent/agent-http.ts) ---------------------------
+
+/** Mirrors AGENT_STOP_REASONS; only these four come with 200 (others are errors). */
+export type AgentStopReason = 'answered' | 'max_steps' | 'budget' | 'context_exhausted';
+export type AgentToolName = 'searchKnowledgeBase' | 'listMovies' | 'getMovie' | 'unknown';
+export type AgentToolCallOutcome =
+  'ok' | 'unknown_tool' | 'invalid_args' | 'timeout' | 'error' | 'skipped';
+
+/** Server limit (MAX_AGENT_QUESTION_LENGTH). */
+export const MAX_AGENT_QUESTION_LENGTH = 2000;
+
+export interface AgentAnswer {
+  /** Untrusted model output; null when the run stopped on a limit. Render as text only. */
+  answer: string | null;
+  stopReason: AgentStopReason;
+  model: string;
+  steps: number;
+  toolCalls: { tool: AgentToolName; outcome: AgentToolCallOutcome }[];
+  usage: { inputTokens: number; outputTokens: number };
+  durationMs: number;
+}
+
+export interface AgentAskResponse {
+  data: AgentAnswer;
+}

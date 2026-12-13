@@ -7,6 +7,7 @@
         @if (!auth.resolved()) {
           <span class="text-muted">…</span>
         } @else if (auth.user(); as user) {
+          <a routerLink="/ask" class="hover:underline">Ask</a>
           <a routerLink="/account" class="hover:underline">
             {{ user.email }} <span class="text-muted">({{ user.role }})</span>
           </a>

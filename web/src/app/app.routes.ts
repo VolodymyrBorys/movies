@@ -15,6 +15,13 @@ export const routes: Routes = [
       import('./features/movies/movie-details-page').then((m) => m.MovieDetailsPage),
   },
   {
+    // P8.6 agent: viewer+ on the server too (POST /v1/agent/ask).
+    path: 'ask',
+    title: 'Ask · Movies',
+    canActivate: [requireRole('viewer')],
+    loadComponent: () => import('./features/ask/ask-page').then((m) => m.AskPage),
+  },
+  {
     path: 'login',
     title: 'Log in · Movies',
     canActivate: [guestOnly],
