@@ -4,7 +4,7 @@ _Read at session start. P10.7 app-level write idempotency closed with open items
 
 Owner order (2026-12-12): P12 Auth → P13 Angular UI → **selected open items** (done: P10.7 incl. f, P11 trivy gate built; session 39 added: Ollama bound, P5.4b, `/v1/metrics` edge block, `EnvoyMetricsMissing`, documents topology int test) → all live drills at the very end.
 
-**Next task:** owner decision on the **`x-canary` restriction, option A** (proposed 2026-12-13, not approved; plan in `phases.md` → Phase 10 → "Open at closure" item 2). If approved: implement as planned there; if not: pick another item from the `phases.md` "Open at closure" lists or start the live round (P8 adversarial re-run, P9 HPA timeline, P11 destroy runbook). Before that (owner): the verification backlog of session 39 (`docs/session-log.md` → Next steps), the first trivy gate run (`ci.yml` job `image`), the open browser items below.
+**Next task:** implement the **`x-canary` restriction, option A** — approved by the owner 2026-12-13 (session 40), refined plan in `phases.md` → Phase 10 → "Open at closure" item 2. Ask the owner first for the two pending decisions there: (a) rate limit 10 req/s per match (recommended; effective 70 over 7 matches) vs 50; (b) strip `x-canary-key` before the upstream if EG v1.9.4 supports it (recommended). After that: another item from the `phases.md` "Open at closure" lists or the live round (P8 adversarial re-run, P9 HPA timeline, P11 destroy runbook). Before that (owner): the verification backlog of session 39 (`docs/session-log.md` → Next steps), the first trivy gate run (`ci.yml` job `image`), the open browser items below.
 
 ## Open side tasks from 2026-12-13 (details in the linked homes)
 
