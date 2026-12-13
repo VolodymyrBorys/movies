@@ -632,6 +632,139 @@ describe("DELETE /v1/movies/:id", () => {
   });
 });
 
+describe("Idempotency-Key (P10.7)", () => {
+  // In-memory stand-in for idempotency_keys (no rollback: these tests never fail mid-way).
+  // Locking and conflict waits are proven against real PostgreSQL in idempotency.int.test.ts.
+  type KeyRow = {
+    request_hash: Buffer;
+    status_code: number | null;
+    response_body: unknown;
+    response_headers: Record<string, string>;
+  };
+  let keys: Map<string, KeyRow>;
+
+  function fakeTransaction(movieRows: { updated?: unknown[]; deleted?: unknown[] } = {}) {
+    const query = vi.fn(async (sql: string, params: unknown[] = []) => {
+      const id = `${params[0]}/${params[1]}`;
+      if (/INSERT INTO idempotency_keys/.test(sql)) {
+        if (keys.has(id)) return { rows: [] };
+        keys.set(id, { request_hash: params[2] as Buffer, status_code: null, response_body: null, response_headers: {} });
+        return { rows: [{ "?column?": 1 }] };
+      }
+      if (/SELECT request_hash/.test(sql)) return { rows: keys.has(id) ? [keys.get(id)] : [] };
+      if (/UPDATE idempotency_keys/.test(sql)) {
+        const row = keys.get(id)!;
+        row.status_code = params[2] as number;
+        row.response_body = params[3] === null ? null : JSON.parse(params[3] as string);
+        row.response_headers = JSON.parse(params[4] as string);
+        return { rows: [] };
+      }
+      if (/DELETE FROM idempotency_keys/.test(sql)) {
+        keys.delete(id);
+        return { rows: [] };
+      }
+      if (/INSERT INTO movies/.test(sql)) {
+        return {
+          rows: [{ id: ID1, title: params[0], description: params[1], release_year: params[2],
+            duration_minutes: params[3], created_at: "2026-11-19T10:00:00.123456Z", status: params[4], version: 1 }],
+        };
+      }
+      if (/UPDATE movies/.test(sql)) return { rows: movieRows.updated ?? [] };
+      if (/DELETE FROM movies/.test(sql)) return { rows: movieRows.deleted ?? [] };
+      return { rows: [] };
+    });
+    transaction.mockImplementation(async (callback) => callback({ query } as never));
+    return query;
+  }
+
+  const movie = { title: "Arrival", releaseYear: 2016, durationMinutes: 116 };
+
+  beforeEach(() => {
+    keys = new Map();
+  });
+
+  // Non-ASCII here is Latin-1 ("é"): Node's HTTP client refuses anything wider in a header
+  // before sending (Cyrillic is covered by the parseIdempotencyKey unit test).
+  it.each([["has space"], ["x".repeat(256)], ["café"]])(
+    "rejects key %j with 400 before any storage access",
+    async (key) => {
+      const res = await api.post("/v1/movies").set("Idempotency-Key", key).send(movie);
+
+      expect(res.status).toBe(400);
+      expect(res.body.error.code).toBe("VALIDATION_ERROR");
+      expect(transaction).not.toHaveBeenCalled();
+    },
+  );
+
+  it("POST: claims the key first, stores the 201 and replays it without a second write", async () => {
+    const query = fakeTransaction();
+
+    const first = await api.post("/v1/movies").set("Idempotency-Key", "create-1").send(movie);
+    const second = await api.post("/v1/movies").set("Idempotency-Key", "create-1").send(movie);
+
+    expect(first.status).toBe(201);
+    expect(first.headers["idempotent-replayed"]).toBeUndefined();
+    const sqls = query.mock.calls.map(([sql]) => sql);
+    expect(sqls.filter((sql) => /INSERT INTO movies/.test(sql))).toHaveLength(1);
+    expect(sqls[0]).toMatch(/INSERT INTO idempotency_keys/);
+
+    expect(second.status).toBe(201);
+    expect(second.headers["idempotent-replayed"]).toBe("true");
+    expect(second.headers.location).toBe(first.headers.location);
+    expect(second.headers.etag).toBe(first.headers.etag);
+    expect(second.body).toEqual(first.body);
+    // Immediate invalidation only after the real write.
+    expect(invalidate).toHaveBeenCalledTimes(1);
+  });
+
+  it("POST: the same key with another body is 422 and writes nothing", async () => {
+    const query = fakeTransaction();
+    await api.post("/v1/movies").set("Idempotency-Key", "create-2").send(movie);
+
+    const res = await api
+      .post("/v1/movies")
+      .set("Idempotency-Key", "create-2")
+      .send({ ...movie, title: "Other" });
+
+    expect(res.status).toBe(422);
+    expect(res.body.error.code).toBe("IDEMPOTENCY_KEY_REUSED");
+    expect(query.mock.calls.filter(([sql]) => /INSERT INTO movies/.test(sql))).toHaveLength(1);
+  });
+
+  it("PATCH: replays the stored 200 with its ETag", async () => {
+    fakeTransaction({ updated: [{ id: ID1, status: "published", version: 5 }] });
+
+    const first = await api.patch(`/v1/movies/${ID1}`).set("Idempotency-Key", "p-1").send({ status: "published" });
+    const second = await api.patch(`/v1/movies/${ID1}`).set("Idempotency-Key", "p-1").send({ status: "published" });
+
+    expect(second.status).toBe(200);
+    expect(second.headers["idempotent-replayed"]).toBe("true");
+    expect(second.headers.etag).toBe('"5"');
+    expect(second.body).toEqual(first.body);
+  });
+
+  it("PATCH: a 404 is not stored, the key is released", async () => {
+    const query = fakeTransaction({ updated: [] });
+
+    const res = await api.patch(`/v1/movies/${ID1}`).set("Idempotency-Key", "p-2").send({ status: "published" });
+
+    expect(res.status).toBe(404);
+    expect(query.mock.calls.at(-1)![0]).toMatch(/DELETE FROM idempotency_keys/);
+    expect(keys.size).toBe(0);
+  });
+
+  it("DELETE: a retry after the 204 gets 204 again (replayed), not 404", async () => {
+    fakeTransaction({ deleted: [{ id: ID1 }] });
+
+    await api.delete(`/v1/movies/${ID1}`).set("Idempotency-Key", "d-1");
+    const second = await api.delete(`/v1/movies/${ID1}`).set("Idempotency-Key", "d-1");
+
+    expect(second.status).toBe(204);
+    expect(second.headers["idempotent-replayed"]).toBe("true");
+    expect(second.text).toBe("");
+  });
+});
+
 describe("HTTP metrics route label", () => {
   // Express matches paths case-insensitively and req.baseUrl keeps the client's casing.
   // Regression: `/V1/movies` must be counted as route="/v1/movies", otherwise SLO rules and

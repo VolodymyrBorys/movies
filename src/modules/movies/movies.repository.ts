@@ -58,6 +58,14 @@ export interface NewMovie {
   status: string;
 }
 
+/** Runs `work` in the caller's transaction when given one, otherwise in a new transaction. */
+function inTransaction<T>(
+  client: PoolClient | undefined,
+  work: (client: PoolClient) => Promise<T>,
+): Promise<T> {
+  return client === undefined ? PG.transaction(work) : work(client);
+}
+
 class MoviesRepository {
   private async enqueueListInvalidation(
     client: PoolClient,
@@ -167,11 +175,11 @@ class MoviesRepository {
     return result.rows[0] ?? null;
   }
 
-  async createMovie(movie: NewMovie): Promise<MovieDetailsRow> {
-    // LAB: simplified — POST is not idempotent: a client retry after a lost response
-    // creates a duplicate. Production would accept an Idempotency-Key and store it with
-    // a unique constraint (planned with edge retries, roadmap P10).
-    return PG.transaction(async (client) => {
+  /** @param client run inside this transaction (P10.7 idempotency); otherwise its own one. */
+  async createMovie(movie: NewMovie, client?: PoolClient): Promise<MovieDetailsRow> {
+    // Not idempotent by itself: a retry without an Idempotency-Key creates a duplicate
+    // (P10.7: the key is claimed in the same transaction, src/modules/idempotency/).
+    return inTransaction(client, async (client) => {
       const result = await client.query<MovieDetailsRow>(
         `
           INSERT INTO movies (title, description, release_year, duration_minutes, status, version)
@@ -208,8 +216,9 @@ class MoviesRepository {
     id: string,
     status: string,
     expectedVersions: number[] | null,
+    client?: PoolClient,
   ): Promise<UpdateMovieResult> {
-    return PG.transaction(async (client) => {
+    return inTransaction(client, async (client) => {
       // Compare-and-set in ONE statement. Under READ COMMITTED a concurrent UPDATE of the
       // same row makes this one wait for the row lock, then re-check the WHERE against the
       // committed new version (EvalPlanQual): the loser sees version + 1 → 0 rows → 412.
@@ -247,8 +256,8 @@ class MoviesRepository {
     });
   }
 
-  async deleteMovie(id: string): Promise<string | null> {
-    return PG.transaction(async (client) => {
+  async deleteMovie(id: string, client?: PoolClient): Promise<string | null> {
+    return inTransaction(client, async (client) => {
       const result = await client.query<{ id: string }>(
         `
           DELETE FROM movies

@@ -166,6 +166,32 @@ export const authSessionsCleanupRunsTotal = new Counter({
 authSessionsCleanupDeletedTotal.inc(0);
 for (const outcome of OUTBOX_RETENTION_OUTCOMES) authSessionsCleanupRunsTotal.inc({ outcome }, 0);
 
+// --- Write idempotency (P10.7) ---------------------------------------------------
+// Only requests that carried an Idempotency-Key. A duplicate that timed out waiting for an
+// in-flight original (lock_timeout → 503 RESOURCE_LOCKED) is not counted here: it shows up
+// in http_requests_total as a 503 on the route.
+export const IDEMPOTENCY_ROUTES = ["movies_create", "movies_update", "movies_delete"] as const;
+export type IdempotencyRoute = (typeof IDEMPOTENCY_ROUTES)[number];
+
+export const IDEMPOTENCY_OUTCOMES = [
+  "executed", // first request: written and its 2xx outcome stored with the key
+  "replayed", // a stored outcome was returned, nothing written
+  "not_stored", // the request ended without a 2xx (404/412): key released, nothing written
+  "key_reused", // same key, different request → 422
+] as const;
+export type IdempotencyOutcome = (typeof IDEMPOTENCY_OUTCOMES)[number];
+
+export const idempotencyRequestsTotal = new Counter({
+  name: "idempotency_requests_total",
+  help: "Write requests with an Idempotency-Key, by route and outcome",
+  labelNames: ["route", "outcome"] as const,
+  registers: [metricsRegistry],
+});
+
+for (const route of IDEMPOTENCY_ROUTES) {
+  for (const outcome of IDEMPOTENCY_OUTCOMES) idempotencyRequestsTotal.inc({ route, outcome }, 0);
+}
+
 // --- Worker process (P5.5): message_outbox relay and review consumer ---------
 // Recorded only in the worker (service="movies-worker"); the API exposes them at 0.
 // Value lists mirror src/workers/outbox-relay.ts and src/workers/review-handler.ts (kept
