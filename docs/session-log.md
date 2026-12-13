@@ -3,40 +3,35 @@
 Last session only; rewritten on each save. Previous checkpoints: `docs/sessions/archive/` (history, not read at session start).
 "owner" = verified by the repository owner outside the assistant sandbox. Plan: `docs/learning-roadmap.md`, active phase: `docs/learning/current-phase.md`; per-topic details: `docs/progress/`.
 
-## 2026-12-13 (session 38) · P10.7 closed (cleanup + UI key), trivy gate, live review text (Redis Streams → SSE → UI)
+## 2026-12-13 (session 39) · Ollama concurrency bound, P5.4b review job reconciliation, `any` removed
 
-Branch `p3-session-27-save`. Commits: `faebf5e` (P10.7 d cleanup), `cfdfe14` (P10.7 closure), `2116eb6` (trivy gate), `ddd544f` + `cd5cec0` (live review text steps 1–2), `81a7236` (P10.7 f), saves `27cd528`, `71974ea`, `796f0f5` — all pushed by the owner; this save not pushed. `.env.example` = the owner's uncommitted change (unreadable in the sandbox, untouched).
+Branch `p3-session-27-save`. Commits: `67e2d65` (Ollama bound), `996293c` (P5.4b), `1c9cc25` (Redis `unknown` + dead retry cap), `ab3c17c` (PG params `unknown[]`), this save — none pushed (owner). Untracked, owner's: `.env.example` change (unreadable in the sandbox), two k6 summaries `docs/perf/runs/2026-12-13T1{3-42-48,4-12-01}*-search-contention.json` (not committed: both runs invalid, see Findings).
 
 ### Completed
-- P10.7 d: worker cleanup of expired idempotency keys (`src/workers/idempotency-cleanup.ts`, batches of 1000, SKIP LOCKED); P10.7 closed with open items → `phases.md` → Phase 10 → P10.7.
-- P10.7 f: UI sends `Idempotency-Key` on the status PATCH; uncertain outcomes (0/5xx) retried 2× with the same key, then "Retry"; 4xx never retried (`web/src/app/features/movies/save-retry.ts`). Only drill g open.
-- P11 open item 3: trivy gate in `ci.yml` job `image` (CRITICAL, fixable, every PR/push) + `.trivyignore` (rules only, empty).
-- Live review text: worker → Redis Stream `reviews:stream:{jobId}` → `GET /v1/review-events/:id` (SSE, viewer+) → UI draft; HTTPRoute rule `events` (rule/4); worker egress 6379; kind API tag `live-review.1`.
+- Ollama concurrency: ingestion embeds ≤ 2 per document (`INGEST_EMBED_CONCURRENCY`, hand-written `mapWithConcurrency` in `src/utils/`), review prefetch per generator (`REVIEW_PREFETCH`: ollama 1, gemini/fake 4) → `docs/progress/rag.md` → Ollama contention, `messaging.md` → "Review prefetch per generator".
+- P5.4b reconciliation of stuck review jobs: migration `1797171495622` (`state_changed_at`, `reconcile_count`, partial index), every transition sets `state_changed_at`, `src/workers/review-reconciliation.ts` in the retention loop (15 min → re-enqueue via outbox, `failed` after 3), shared `insertReviewRequested`, metrics `review_reconciliation_*` → `messaging.md` → P5.4b.
+- No explicit `any` left in non-test `src`: `REDIS.get/set` (`unknown` + stated cast in `movies.service.ts`), `PG.writeQuery/readQuery` params `unknown[]`; dead 5 min cap removed from both `retryDelayMs` (effective 256 s unchanged).
+- CLAUDE.md current state updated (P7.4 bound, review prefetch, reconciliation); `implementation-status.md`, `phases.md` (P4 #7, P5.4b, P7 #3), `current-phase.md`.
 
-### Decisions (owner; reasoning in the linked homes)
-- Trivy: CRITICAL only, fixable only, gate on every push; red from the daily DB accepted → `docs/progress/cloud.md` §7.
-- Live text: Redis Streams (not a PG column / RabbitMQ), viewer+, own prefix `/v1/review-events` → `docs/progress/messaging.md` → "Live review text".
-- P10.7 f: automatic retries + "Retry" button (over button-only) → `docs/progress/ui.md` → Edit.
-- Assistant choices, stated and not objected to: `XRANGE` polling instead of blocking `XREAD`; UI on HttpClient + `SseParser` instead of `EventSource`.
+### Decisions (owner)
+- Embed bound N = 2 per document, review prefetch 1 for Ollama (one array `/api/embed` call per batch rejected: holds Ollama for the whole batch).
+- P5.4b: migration approved; T = 15 min, max 3 re-enqueues, then `failed` (over "signal only"), run in the existing 10-min loop.
 
 ### Findings
-- Cleanup vs key takeover is safe under READ COMMITTED (SKIP LOCKED + `FOR UPDATE` re-check) — `kubernetes.md` → P10.7.
-- The worker had no Redis before; live text added that dependency (NetworkPolicy, own client, startup not blocked).
-- First `deploy.sh` changed nothing: `newTag` was still `p13.8` → `ROUTE_NOT_FOUND` through Envoy.
-- With the key, a retry of a committed attempt gets the replayed 200 instead of a 412 against our own change.
-- `npx vitest -c vitest.integration.config.ts …` without `.env` fails at startup; use `npm run test:integration -- <file>`. zsh globs `?` in unquoted URLs.
-- Tooling incident: a Python one-liner opened a file for write before reading it and truncated `movie-details-page.ts`; restored from HEAD, edits re-applied.
+- Both `k6:contention` re-runs after `67e2d65` are invalid: `ingest_active{window:contention}` 0 % and 5.6 % (≥ 80 % required) — ingestion did not overlap the window; p95 ~40 ms in both windows says nothing about the bound. Suspects: rounds failing behind `> /dev/null`, the kind worker consuming `documents.ingest`, only one round indexing.
+- Reconciliation is a time heuristic: a broker backlog > 15 min (prefetch 1 → 50 reviews ≈ 17 min) gets duplicate messages and, after ≥ 45 min, a false `failed` (no extra generation).
+- After `migrate:up` every non-terminal job gets `state_changed_at` = migration time → re-enqueued ~15 min after the new worker starts (real Ollama generations).
 
 ### Verification
-- Assistant: `npx tsc -p .` clean; `npm test` 1123 passed, failures only in the 11 port-binding files (EPERM); `ng test` 140/140, `ng lint`, prettier; `ci.yml` YAML parse + trivy flags vs local 0.77.0 `--help`; `kubectl kustomize deploy/k8s/{gateway,app}` render.
-- Owner: `idempotency-cleanup.int.test.ts`, `review-stream.int.test.ts` passed; route tests `movies`/`agent`/`route-protection`/`review-events` passed; kind: review stream through Envoy `attempt` → `delta` → `done`; gateway apply under `k6:rollout` 18001/18001, 0 failed.
-- Not verified: trivy gate on GitHub; UI review draft and P10.7 f retry in the browser; kind `movies-web` not rebuilt since P10.7 f; kind worker logs free of Redis errors; Ask stream buffering through Envoy; kubeconform and actionlint (unavailable in the sandbox).
+- Assistant: `npx tsc -p .` clean after each commit; `npm test` 1137 passed (+14 new: `map-with-concurrency` 8, embed-peak regression 1, `review-reconciliation` 5), failures only in the 11 port-binding files (EPERM); embed-peak test mutation-checked (limit 32 → fails `expected 32 to be 2`).
+- Owner: reported "все ок" twice without output — not recorded as verification.
+- Not verified: `review-reconciliation.int.test.ts` (8 cases) + review int tests after the migration; `migrate:up` on the app DB; a valid `k6:contention` run; worker log `reviewPrefetch: 1` and ≤ 1 unacked on `reviews.generate`; ingest throughput with the bound; kind (new image tag needed for both changes + the migration Job).
 
 ### Known issues / carried over
-- A review stream counts as one long 200 in `http_requests_total` (LAB); stream cap per process (replicas × 50).
-- Review worker prefetch 4 → up to 4 Ollama calls on one GPU next to the agent.
-- P10.7 g drill; canary on `p9.5`; `*.tfplan` to delete; P13/P12/P1–P11 open items (`ui.md`, `auth.md`, `phases.md`).
+- Limits are per process (host + kind worker double them); no reconciliation alert yet (candidate `increase(review_reconciliation_total[1h]) > 0`); reconciled messages carry no trace context.
+- From session 38: trivy gate first GitHub run, UI review draft + P10.7 f retry in the browser, `movies-web` rebuild, P10.7 g drill, canary on `p9.5`, `*.tfplan` to delete.
 
 ### Next steps
-1. Owner: `git push`; read the first trivy gate run (fix or reasoned, expiring `.trivyignore` entry); rebuild `movies-web` + `kubectl -n movies rollout restart deploy/movies-web`; check the review draft and the PATCH retry in the browser.
-2. Owner decision: no code-only item left in the selected list — pick new open items (`phases.md` "Open at closure") or start the live round (P8 adversarial re-run, P9 HPA timeline, P11 destroy runbook, then all drills).
+1. Owner: `git push`; `npm run test:integration -- src/workers/review-reconciliation.int.test.ts src/modules/reviews src/routes/review-jobs.int.test.ts`; before `npm run migrate:up` on the app DB: `SELECT status, count(*) FROM review_jobs WHERE status IN ('queued','running') GROUP BY 1`.
+2. Owner: valid `k6:contention` (kind worker scaled to 0, host worker restarted on `67e2d65`+, first ingest round without `> /dev/null`, check `document_ingest_chunks_total` grows); compare contention p95 with 911 ms.
+3. Next code-only candidates: integration test of the `documents.ingest` topology (P7 #6), reconciliation alert; or the live round (P8 adversarial, P9 HPA timeline, P11 destroy runbook).
