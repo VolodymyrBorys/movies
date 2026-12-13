@@ -16,6 +16,7 @@ _Code is the source of truth. Phase plans are **plans**, not a description of wh
 | `docs/learning/implementation-status.md` | Implemented / gaps / missing; testing strategy | no |
 | `docs/learning/target-architecture.md` | Learning objectives, target architecture | no |
 | `docs/progress/<topic>.md` | Technical source of truth per topic (`messaging`, `rag`, `postgres`, `observability`, `tracing`, `agent`, `kubernetes`, `cloud`, `auth`, `ui`); perf: `docs/perf/baseline.md` | when the task needs it |
+| `docs/running.md` | How to run: host vs kind mode, one-worker rule, configuration switches, symptoms → cause | when starting/configuring processes |
 | `docs/sessions/archive/` | Past session logs, roadmap snapshot | no (history only) |
 
 ## 1. Vision
