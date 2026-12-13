@@ -474,3 +474,22 @@ describe("runAgent: streaming events (onEvent)", () => {
     expect(d.requests[0]!.onContentDelta).toBeUndefined();
   });
 });
+
+describe("runAgent: per-run thinking", () => {
+  it.each([
+    [true, true],
+    [false, false],
+  ])("think=%s goes to every model call", async (think, expected) => {
+    const d = deps([tools(call("lookup", { word: "heat" })), answer("done")]);
+
+    await runAgent({ question: "q", think }, d);
+
+    expect(d.requests.map((r) => r.think)).toEqual([expected, expected]);
+  });
+
+  it("without think the client's server-side mode applies (no override sent)", async () => {
+    const d = deps([answer("x")]);
+    await runAgent({ question: "q" }, d);
+    expect("think" in d.requests[0]!).toBe(false);
+  });
+});

@@ -46,7 +46,7 @@ const BUSY_RETRY_AFTER_SECONDS = 15;
 const REQUEST_DEADLINE_MARGIN_MS = 5_000;
 
 export const askAgent = async (req: Request, res: Response) => {
-  const { question } = res.locals.validatedBody as AgentAskBody;
+  const { question, think } = res.locals.validatedBody as AgentAskBody;
 
   const release = gate.tryAcquire();
   if (!release) {
@@ -63,7 +63,7 @@ export const askAgent = async (req: Request, res: Response) => {
     });
 
     const result = await runAgent(
-      { question, signal },
+      { question, signal, ...(think === undefined ? {} : { think }) },
       { ...deps, log: logger.child({ component: "agent", requestId: String(req.id) }) },
     );
 
@@ -86,7 +86,7 @@ export const askAgent = async (req: Request, res: Response) => {
  * http_requests_total; its real outcome is in agent_runs_total{stop_reason} and the log line.
  */
 export const askAgentStream = async (req: Request, res: Response) => {
-  const { question } = res.locals.validatedBody as AgentAskBody;
+  const { question, think } = res.locals.validatedBody as AgentAskBody;
 
   const release = gate.tryAcquire();
   if (!release) {
@@ -117,7 +117,12 @@ export const askAgentStream = async (req: Request, res: Response) => {
 
   try {
     const result = await runAgent(
-      { question, signal, onEvent: (event) => write(formatRunEvent(event)) },
+      {
+        question,
+        signal,
+        onEvent: (event) => write(formatRunEvent(event)),
+        ...(think === undefined ? {} : { think }),
+      },
       { ...deps, log: logger.child({ component: "agent", requestId: String(req.id) }) },
     );
 

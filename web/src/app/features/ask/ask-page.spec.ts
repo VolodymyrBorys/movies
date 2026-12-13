@@ -68,6 +68,22 @@ describe('AskPage', () => {
 
   afterEach(() => backend.verify());
 
+  it('"Thorough answer" (unchecked by default) adds think: true to the request', async () => {
+    const checkbox = root.querySelector<HTMLInputElement>('input[type=checkbox]');
+    expect(checkbox?.checked).toBe(false);
+
+    await ask('fast');
+    const fast = backend.expectOne(URL);
+    expect(fast.request.body).toEqual({ question: 'fast' });
+    await finish(fast, answer());
+
+    checkbox!.click();
+    await ask('careful');
+    const careful = backend.expectOne(URL);
+    expect(careful.request.body).toEqual({ question: 'careful', think: true });
+    await finish(careful, answer());
+  });
+
   it('sends nothing for an empty or blank question', async () => {
     await ask('   ');
     backend.expectNone(URL);

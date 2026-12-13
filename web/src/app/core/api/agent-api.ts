@@ -28,23 +28,23 @@ export type AgentStreamEvent =
 export class AgentApi {
   private readonly http = inject(HttpClient);
 
-  askStream(question: string): Observable<AgentStreamEvent> {
+  /**
+   * @param options.think true = the model reasons before answering (slower first word, usually
+   *   more careful); omitted = server default (AGENT_THINK, off).
+   */
+  askStream(question: string, options: { think?: boolean } = {}): Observable<AgentStreamEvent> {
     return defer(() => {
       const parser = new SseParser();
       let consumed = 0;
       let done = false;
 
       return this.http
-        .post(
-          '/v1/agent/ask/stream',
-          { question },
-          {
-            observe: 'events',
-            reportProgress: true,
-            responseType: 'text',
-            headers: { Accept: 'text/event-stream' },
-          },
-        )
+        .post('/v1/agent/ask/stream', options.think ? { question, think: true } : { question }, {
+          observe: 'events',
+          reportProgress: true,
+          responseType: 'text',
+          headers: { Accept: 'text/event-stream' },
+        })
         .pipe(
           mergeMap((event: HttpEvent<string>) => {
             let text: string | undefined;

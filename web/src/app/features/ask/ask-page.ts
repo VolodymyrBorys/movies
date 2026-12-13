@@ -48,6 +48,8 @@ export class AskPage {
   protected readonly maxLength = MAX_AGENT_QUESTION_LENGTH;
   protected readonly form = inject(NonNullableFormBuilder).group({
     question: ['', [Validators.required, Validators.maxLength(MAX_AGENT_QUESTION_LENGTH)]],
+    /** Off by default: thinking delays the first word by ~15 s on the local model. */
+    thorough: [false],
   });
 
   protected readonly state = signal<AskState>({ kind: 'idle' });
@@ -79,7 +81,8 @@ export class AskPage {
     const startedAt = Date.now();
     this.state.set({ kind: 'asking', startedAt, draft: '', activity: 'Thinking…' });
     this.startTicker(startedAt);
-    this.request = this.api.askStream(question).subscribe({
+    const think = this.form.controls.thorough.value;
+    this.request = this.api.askStream(question, think ? { think: true } : {}).subscribe({
       next: (event) => this.apply(question, event),
       error: (error: unknown) => {
         this.stopTicker();

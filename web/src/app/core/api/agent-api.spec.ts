@@ -57,6 +57,16 @@ describe('AgentApi.askStream', () => {
     ]);
   });
 
+  it('sends think: true only when asked (default: server decides, thinking off)', () => {
+    api.askStream('a').subscribe();
+    api.askStream('b', { think: true }).subscribe();
+    const [plain, thorough] = backend.match(URL);
+    expect(plain!.request.body).toEqual({ question: 'a' });
+    expect(thorough!.request.body).toEqual({ question: 'b', think: true });
+    plain!.flush(frame('done', result));
+    thorough!.flush(frame('done', result));
+  });
+
   it('an error event becomes an ApiError with the server code', async () => {
     const events = firstValueFrom(api.askStream('Hi?').pipe(toArray()));
     backend

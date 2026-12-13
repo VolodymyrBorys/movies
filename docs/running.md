@@ -85,7 +85,8 @@ Set them in `.env` (loaded by every `npm run` script via `--env-file-if-exists`)
 | `OLLAMA_URL`, `OLLAMA_CHAT_MODEL` | API (agent, embeddings), worker (reviews) | `http://127.0.0.1:11434`, `qwen3:8b` | one Ollama for everything |
 | `EMBEDDING_PROVIDER` | API, worker | **`ollama`** \| `gemini` | embedding model + Qdrant collection (`technical_documents_nomic` vs `technical_documents`); `gemini` needs `GEMINI_API_KEY` |
 | `RAG_ANSWER_GENERATOR` | API | **`stub`** \| `fault` | `fault` = fake Gemini client with latency/503s (`RAG_FAULT_*`) for drills |
-| `AGENT_*` | API | see `src/config/agent.ts` | steps, timeouts, thinking, concurrency of the agent |
+| `AGENT_THINK` | API | `on` \| **`off`** \| `omit` | server default for the agent's thinking (off since 2026-12-13: ~15 s less before the first word); a request overrides it with `"think": true` — the UI checkbox "Thorough answer" on `/ask` |
+| other `AGENT_*` | API | see `src/config/agent.ts` | steps, timeouts, concurrency of the agent |
 | `RATE_LIMIT_*` | API | see `src/config/rate-limit.ts` | per-user/global limits of billable routes and login |
 | `OTEL_*` | API, worker | unset = no tracing | set by the `*:otel` scripts |
 

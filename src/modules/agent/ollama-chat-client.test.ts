@@ -139,6 +139,18 @@ describe("OllamaChatClient request", () => {
   });
 
   it.each([
+    ["off", true, true],
+    ["on", false, false],
+    ["omit", true, true],
+  ] as const)("a per-call think overrides the client mode (%s → request %s → %s)", async (mode, override, expected) => {
+    const { client: c, calls } = client(async () => json(200, ollamaResponse()), { think: mode });
+
+    await c.chat({ messages: USER, think: override });
+
+    expect((calls[0] as Call).body["think"]).toBe(expected);
+  });
+
+  it.each([
     ["off", false],
     ["omit", undefined],
   ] as const)("think=%s sends think=%s", async (think, expected) => {

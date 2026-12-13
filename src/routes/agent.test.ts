@@ -111,10 +111,23 @@ describe("POST /v1/agent/ask", () => {
   });
 
   it.each([
+    ["omitted → server default (no override)", {}, undefined],
+    ["true → thinking for this run", { think: true }, true],
+    ["false", { think: false }, false],
+  ])("think %s is passed to the run", async (_name, extra, expected) => {
+    await api.post(PATH).send({ question: "q", ...extra });
+
+    const input = runAgent.mock.calls[0]![0] as { think?: boolean };
+    expect(input.think).toBe(expected);
+    expect("think" in input).toBe(expected !== undefined);
+  });
+
+  it.each([
     ["empty question", { question: "   " }],
     ["missing question", {}],
     ["unknown field (limits are server config)", { question: "q", maxSteps: 10 }],
     ["too long", { question: "x".repeat(2_001) }],
+    ["think not a boolean", { question: "q", think: "true" }],
   ])("400 for %s, without running the agent or the limiter", async (_name, body) => {
     const response = await api.post(PATH).send(body);
 

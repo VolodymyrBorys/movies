@@ -21,6 +21,17 @@
       {{ form.controls.question.value.length }} / {{ maxLength }}
     </p>
 
+    <label class="mt-3 flex items-start gap-2 text-sm">
+      <input type="checkbox" formControlName="thorough" class="mt-0.5" />
+      <span>
+        Thorough answer
+        <span class="text-muted block text-xs"
+          >The model reasons before answering: more careful, but the answer starts later (often 15 s
+          or more).</span
+        >
+      </span>
+    </label>
+
     <div class="mt-3 flex items-center gap-3">
       <button
         type="submit"

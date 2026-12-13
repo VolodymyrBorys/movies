@@ -141,6 +141,11 @@ export interface AgentRunInput {
   signal?: AbortSignal;
   /** Streams the run; without it the model is called with stream: false. */
   onEvent?: (event: AgentRunEvent) => void;
+  /**
+   * Thinking for every model call of this run (`think: true` from the request: slower, usually
+   * more careful tool use). Omitted = the server's AGENT_THINK mode.
+   */
+  think?: boolean;
 }
 
 const MAX_RECORDED_NAME = 64;
@@ -155,6 +160,8 @@ export async function runAgent(input: AgentRunInput, deps: AgentDependencies): P
     deps.log?.info(
       {
         stopReason: result.stopReason,
+        // Requested per run, or null = server default (AGENT_THINK).
+        think: input.think ?? null,
         steps: result.steps.length,
         durationMs: Math.round(result.durationMs),
         promptTokens: result.usage.promptTokens,
@@ -236,6 +243,7 @@ async function runLoop(input: AgentRunInput, deps: AgentDependencies): Promise<A
               ...(toolsOffered ? { tools } : {}),
               signal,
               ...(onContentDelta ? { onContentDelta } : {}),
+              ...(input.think === undefined ? {} : { think: input.think }),
             }),
           );
           break;

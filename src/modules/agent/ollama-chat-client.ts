@@ -98,6 +98,8 @@ export interface ChatRequest {
    * thinking or tool calls). The returned ChatResult is still the whole turn.
    */
   onContentDelta?: (text: string) => void;
+  /** Per-call thinking override; omitted = the client's `think` mode. */
+  think?: boolean;
 }
 
 // --- Wire format --------------------------------------------------------------------------
@@ -375,7 +377,11 @@ export class OllamaChatClient {
             })),
           }
         : {}),
-      ...(this.think === "omit" ? {} : { think: this.think === "on" }),
+      ...(request.think !== undefined
+        ? { think: request.think }
+        : this.think === "omit"
+          ? {}
+          : { think: this.think === "on" }),
       options: {
         num_ctx: this.numCtx,
         ...(this.temperature === undefined ? {} : { temperature: this.temperature }),
