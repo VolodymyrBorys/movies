@@ -60,12 +60,21 @@ export class MoviesApi {
   /**
    * PATCH with `If-Match`: 412 PRECONDITION_FAILED (ApiError) means someone else changed the movie
    * since `etag` was read — reload, show the current state, let the user decide. Never retried here.
+   * `idempotencyKey` (P10.7): the caller reuses it for retries of the SAME body + etag; the server
+   * then replays the first committed outcome instead of writing twice.
    */
-  update(id: string, body: UpdateMovieBody, etag: string): Observable<VersionedStatusUpdate> {
+  update(
+    id: string,
+    body: UpdateMovieBody,
+    etag: string,
+    idempotencyKey?: string,
+  ): Observable<VersionedStatusUpdate> {
+    const headers: Record<string, string> = { 'If-Match': etag };
+    if (idempotencyKey !== undefined) headers['Idempotency-Key'] = idempotencyKey;
     return this.http
       .patch<MovieStatusUpdateResponse>(`/v1/movies/${encodeURIComponent(id)}`, body, {
         observe: 'response',
-        headers: { 'If-Match': etag },
+        headers,
       })
       .pipe(
         map((res) => {

@@ -6,6 +6,12 @@ import type { MovieDetails, SessionUser } from '../../core/api/api.types';
 import { AuthStore } from '../../core/auth/auth-store';
 import { admin, flushMe, httpTestingProviders, viewer } from '../../core/auth/test-helpers';
 import { MovieDetailsPage } from './movie-details-page';
+import { SAVE_RETRY_CONFIG, type SaveRetryConfig } from './save-retry';
+
+// Real timers with tiny delays (fake timers stall zoneless `whenStable`). Most tests run without
+// automatic retries; the P10.7 f describe turns them on.
+let retryConfig: SaveRetryConfig = { retries: 0, baseDelayMs: 1, maxDelayMs: 5 };
+const sleep = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
 
 const movie: MovieDetails = {
   id: '00000000-0000-4000-8000-000000000001',
@@ -71,6 +77,7 @@ describe('MovieDetailsPage — admin status edit (If-Match / 412)', () => {
           withComponentInputBinding(),
         ),
         ...httpTestingProviders(),
+        { provide: SAVE_RETRY_CONFIG, useFactory: () => retryConfig },
       ],
     });
     backend = TestBed.inject(HttpTestingController);
@@ -174,8 +181,8 @@ describe('MovieDetailsPage — admin status edit (If-Match / 412)', () => {
 
   it.each([
     [403, 'FORBIDDEN', {}, 'does not allow changing movies'],
-    [503, 'RESOURCE_LOCKED', { 'Retry-After': '2' }, 'Try again in 2 s'],
-    [503, 'DEPENDENCY_UNAVAILABLE', {}, 'Reload to see whether the change was applied'],
+    [503, 'RESOURCE_LOCKED', { 'Retry-After': '2' }, 'Retry in 2 s'],
+    [503, 'DEPENDENCY_UNAVAILABLE', {}, 'Retrying is safe'],
   ])('explains a %i %s', async (status, code, headers, text) => {
     await open(admin);
     choose('published');
@@ -217,5 +224,145 @@ describe('MovieDetailsPage — admin status edit (If-Match / 412)', () => {
     expect(root.querySelector('h1')?.textContent).toContain('Dune');
     expect(root.textContent).toContain('9');
     expect(root.textContent).not.toContain('Saved');
+  });
+
+  describe('Idempotency-Key and safe retries (P10.7 f)', () => {
+    const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/;
+    const keyOf = (req: TestRequest) => req.request.headers.get('Idempotency-Key');
+    const retryButton = () =>
+      [...root.querySelectorAll('button')].find((b) => b.textContent?.trim() === 'Retry');
+    const unavailable = (req: TestRequest) =>
+      req.flush(
+        { error: { code: 'DEPENDENCY_UNAVAILABLE', message: 'x' } },
+        { status: 503, statusText: 'x' },
+      );
+    const saved = (req: TestRequest, version: number, replayed = false) =>
+      req.flush(
+        { data: { id: movie.id, status: 'published', version } },
+        {
+          headers: replayed
+            ? { ETag: `"${version}"`, 'Idempotent-Replayed': 'true' }
+            : { ETag: `"${version}"` },
+        },
+      );
+
+    /** Waits (real time) for the next PATCH: automatic retries are timer-driven. */
+    async function nextPatch(): Promise<TestRequest> {
+      for (let i = 0; i < 200; i++) {
+        const [req] = backend.match((r) => r.method === 'PATCH' && r.url === url);
+        if (req) return req;
+        await sleep(2);
+      }
+      throw new Error('no PATCH');
+    }
+
+    beforeEach(() => {
+      retryConfig = { retries: 2, baseDelayMs: 1, maxDelayMs: 5 };
+    });
+    afterEach(() => {
+      retryConfig = { retries: 0, baseDelayMs: 1, maxDelayMs: 5 };
+    });
+
+    it('sends a key with every PATCH; a new change gets a new key', async () => {
+      await open(admin);
+      choose('published');
+      clickSave();
+      const first = expectPatch('"3"', 'published');
+      expect(keyOf(first)).toMatch(UUID);
+      saved(first, 4);
+      await settle();
+
+      choose('archived');
+      clickSave();
+      const second = expectPatch('"4"', 'archived');
+      expect(keyOf(second)).toMatch(UUID);
+      expect(keyOf(second)).not.toBe(keyOf(first));
+      second.flush(
+        { data: { id: movie.id, status: 'archived', version: 5 } },
+        { headers: { ETag: '"5"' } },
+      );
+      await settle();
+    });
+
+    it('retries an uncertain failure with the identical request and applies the replayed result', async () => {
+      await open(admin);
+      choose('published');
+      clickSave();
+      const first = expectPatch('"3"', 'published');
+      unavailable(first);
+
+      const retried = await nextPatch();
+      expect(keyOf(retried)).toBe(keyOf(first));
+      expect(retried.request.headers.get('If-Match')).toBe('"3"');
+      expect(retried.request.body).toEqual({ status: 'published' });
+      // The first attempt had committed: the server replays it (no 412 for our own change).
+      saved(retried, 4, true);
+      await settle();
+
+      expect(badge()).toBe('published');
+      expect(root.textContent).toContain('Saved — version 4.');
+      expect(root.querySelector('[role=alert]')).toBeNull();
+    });
+
+    it('after the automatic retries gives up, Retry resends the same request with the same key', async () => {
+      await open(admin);
+      choose('published');
+      clickSave();
+      const first = expectPatch('"3"', 'published');
+      first.error(new ProgressEvent('error')); // network failure: status 0
+      unavailable(await nextPatch());
+      unavailable(await nextPatch());
+      await settle();
+
+      expect(root.querySelector('[role=alert]')?.textContent).toContain('Retrying is safe');
+      retryButton()?.click();
+      const manual = await nextPatch();
+      expect(keyOf(manual)).toBe(keyOf(first));
+      expect(manual.request.headers.get('If-Match')).toBe('"3"');
+      saved(manual, 4, true);
+      await settle();
+      expect(badge()).toBe('published');
+      expect(retryButton()).toBeUndefined();
+    });
+
+    it('Save of the same change after an uncertain failure reuses the key', async () => {
+      retryConfig = { retries: 0, baseDelayMs: 1, maxDelayMs: 5 };
+      await open(admin);
+      choose('published');
+      clickSave();
+      const first = expectPatch('"3"', 'published');
+      unavailable(first);
+      await settle();
+
+      clickSave();
+      const again = expectPatch('"3"', 'published');
+      expect(keyOf(again)).toBe(keyOf(first));
+      saved(again, 4);
+      await settle();
+    });
+
+    it('never retries a definite answer (412) and uses a new key for the next attempt', async () => {
+      await open(admin);
+      choose('published');
+      clickSave();
+      const first = expectPatch('"3"', 'published');
+      first.flush(
+        { error: { code: 'PRECONDITION_FAILED', message: 'x' } },
+        { status: 412, statusText: 'x' },
+      );
+      backend
+        .expectOne((r) => r.method === 'GET' && r.url === url)
+        .flush({ data: { ...movie, version: 4 } }, { headers: { ETag: '"4"' } });
+      await settle();
+      await sleep(20);
+      backend.expectNone((r) => r.method === 'PATCH');
+      expect(retryButton()).toBeUndefined();
+
+      clickSave();
+      const next = expectPatch('"4"', 'published');
+      expect(keyOf(next)).not.toBe(keyOf(first));
+      saved(next, 5);
+      await settle();
+    });
   });
 });

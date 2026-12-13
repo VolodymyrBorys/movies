@@ -728,7 +728,7 @@ Steps:
 - [x] e. Docs: `kubernetes.md` → P10.7, `implementation-status.md`, CLAUDE.md "Current state", this section.
 
 Open at closure:
-1. **f (optional, owner to decide):** UI sends a key on create/edit and retries with the same key.
+1. ~~**f**~~ → **done 2026-12-13 (owner: auto + button):** the UI sends `Idempotency-Key` on the status PATCH (the only UI write; no create/delete in the UI) and retries uncertain outcomes with the same key — details `docs/progress/ui.md` → Edit. Live check in the browser not reported.
 2. **g (drill, owner, live — with the other drills at the end):** P10.6 d with a key → 1 commit + replays; an edge retry racing an in-flight write → 503.
 3. Route tests after the `café` fix (`src/routes/movies.test.ts`) — re-run not reported.
 4. No cancel-on-disconnect; a request without a key still duplicates (LAB); replay equal as JSON, not byte-equal (`jsonb`).
