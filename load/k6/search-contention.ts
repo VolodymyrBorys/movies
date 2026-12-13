@@ -18,12 +18,20 @@
 //
 //   npm run k6:contention              (defaults below; params after --)
 //
-// Owner, one terminal (worker with EMBEDDING_PROVIDER=ollama, API with RAG config):
-//   npm run k6:contention & sleep 65; for i in $(seq 1 10); do npm run -s ingest:documents -- eval/corpus --force > /dev/null; sleep 1; done; wait
+// Owner, one terminal (host worker with EMBEDDING_PROVIDER=ollama, API with RAG config; the
+// kind worker scaled to 0 — it consumes documents.ingest from the same broker and the probe
+// reads only the host worker):
+//   kubectl -n movies scale deploy/movies-worker --replicas=0
+//   npm run k6:contention & sleep 65; for i in $(seq 1 15); do b=$(curl -s localhost:3002/metrics | awk '/^document_ingest_deliveries_total.*outcome="indexed"/{print $2}'); npm run -s ingest:documents -- eval/corpus --force > /dev/null; t=0; while [ "$(curl -s localhost:3002/metrics | awk '/^document_ingest_deliveries_total.*outcome="indexed"/{print $2}')" -lt $((b+6)) ] && [ $t -lt 60 ]; do sleep 1; t=$((t+1)); done; done; wait
+//   kubectl -n movies scale deploy/movies-worker --replicas=1
 // (sleep 65, not 60: k6 start-up + setup take a moment, and the baseline control fails if
-// the first indexed chunk lands in its last probe. sleep 1 between rounds: the first run
-// (2026-12-03) slept 10 s, a round indexes for ~12 s, so only 72% of contention probes saw
-// ingestion and the ≥ 80% control failed; 10 rounds × ~13 s still outlast the window.)
+// the first indexed chunk lands in its last probe.) Each round waits until the host worker
+// has indexed all 6 corpus files (cap 60 s), then starts the next: rounds back to back, never
+// overlapping. History: 2026-12-03 `sleep 10` between rounds → 72% < 80%; then `sleep 1` →
+// three runs on 2026-12-13 at 0–5.6%: the rounds were only queued (the CLI returns at once),
+// so each newer version superseded the queued older one (`superseded` 40, ~one real round of
+// indexing per loop), and the kind worker took 4 of 6 documents. ~7 s per round (6 × 2.2 s
+// / prefetch 2) → 15 rounds outlast the 90 s window.
 // (--force makes a new version each round → real re-indexing of ~297 chunks; points are
 // overwritten in place, the collection's content doesn't change.)
 
