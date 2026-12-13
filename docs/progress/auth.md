@@ -129,7 +129,7 @@ Tests: unit (sandbox, `npx vitest run`): 1029 passed; the 192 failures are all `
 
 ## Open items (at closure 2026-12-12)
 
-- `/v1/metrics` of the API is reachable from outside through Envoy (HTTPRoute rule `default` matches every path) — pre-existing since P10.2 and already listed in `implementation-status.md` 4.2; P12 adds a reason not to leave it (any per-user/per-reason series would leak). Fix candidates: exclude it at the edge (a route rule answering 404 / a `HTTPRouteFilter`), or serve metrics on a separate port like the worker. Infra change → separate approved task.
+- ~~`/v1/metrics` of the API is reachable from outside through Envoy~~ — blocked at the edge 2026-12-13 (owner-approved option A over a separate metrics port): HTTPRoute `movies-api` rule `metrics-deny` (rule/5, `Exact /v1/metrics`, any method, beats `x-canary`) → Envoy Gateway `HTTPRouteFilter` `directResponse` 404 with the API's `ROUTE_NOT_FOUND` body. Scrapes unaffected (agent → pods, host Prometheus → :3000). Not verified live (owner: `kubectl apply -k deploy/k8s/gateway`, `curl -sk https://127.0.0.1:8443/v1/metrics` → 404). Still public on the API port (host mode, pod IP).
 - Behind Envoy `req.ip` is Envoy's address (no `trust proxy`): the per-IP login bucket is shared by all clients in kind.
 - k6 login storm (T12: scrypt saturating the libuv threadpool, latency of other routes, RSS) not run — deferred to the end with the other long drills.
 - No alert on login failures (credential stuffing): `auth_logins_total{outcome="failure"}` exists; threshold needs real traffic. `RateLimitGlobalExhausted` already fires for `route="auth_login"`.

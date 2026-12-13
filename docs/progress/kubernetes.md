@@ -324,6 +324,8 @@ Open (P10.5):
 
 ## P10.6 Edge timeouts, retries, rate limit (plan approved 2026-12-08; steps a–e run by the owner 2026-12-08)
 
+_2026-12-13: rule/5 `metrics-deny` (`Exact /v1/metrics` → Envoy `directResponse` 404, `metrics-deny-filter.yaml`, no backend) appended; weighted rules stay 0/2/3/4 — `docs/progress/auth.md` → Open items._
+
 Files: `deploy/k8s/gateway/http-route.yaml` (rules `default` / `canary-header` / `reads` / `slow` with `timeouts.request`, `299b3dd`), `deploy/k8s/gateway/backend-traffic-policy.yaml` (BackendTrafficPolicies `movies-api-reads`: retries + local rate limit; `movies-api-default`: local rate limit; `05778af`, `0d3f6ff`, `470874a`), one-command drills `deploy/k8s/gateway/drills/p10-6-*.sh` (facts, b-timeouts, c-retry-get, inspect, d-retry-patch, e-ratelimit). Step-by-step numbers: `docs/learning/current-phase.md` → P10.6.
 
 Rules (Gateway API precedence: exact path > longest prefix > method > most headers — not rule order; EG names clusters `rule/<index>`, rule names don't change that):

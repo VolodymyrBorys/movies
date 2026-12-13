@@ -31,9 +31,11 @@
 # Canary weights are repeated in every weighted rule (default, reads, slow, events): a drill
 # patches /spec/rules/{0,2,3,4}/backendRefs/1/weight together.
 #
-# LAB: simplified — /healthz, /readyz and /v1/metrics are reachable from outside, as they were
-# through the NodePort. Production would route only the public API and keep probes and metrics
-# internal (separate path matches, or a separate internal listener).
+#   metrics-deny   Exact /v1/metrics → 404 from Envoy itself (2026-12-13), no backend
+#
+# LAB: simplified — /healthz and /readyz are reachable from outside, as they were through the
+# NodePort (drills use them). Production would keep probes internal too (separate internal
+# listener). /v1/metrics is blocked at the edge since 2026-12-13 (rule metrics-deny).
 apiVersion: gateway.networking.k8s.io/v1
 kind: HTTPRoute
 metadata:
@@ -155,3 +157,17 @@ spec:
         - name: movies-api-canary
           port: 3000
           weight: 0
+    # 2026-12-13 — metrics stay internal: Envoy answers 404 itself (metrics-deny-filter.yaml), no
+    # backend. Exact beats `default`'s PathPrefix /v1 and `canary-header`'s header-only match, so
+    # `x-canary: always` doesn't bypass it. Any method (no method match). Appended as rule/5.
+    # LAB: Exact only — the API serves metrics on /v1/metrics only; a new metrics path needs a
+    # match here too.
+    - name: metrics-deny
+      matches:
+        - path: { type: Exact, value: /v1/metrics }
+      filters:
+        - type: ExtensionRef
+          extensionRef:
+            group: gateway.envoyproxy.io
+            kind: HTTPRouteFilter
+            name: metrics-deny

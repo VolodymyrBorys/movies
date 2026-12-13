@@ -1,0 +1,22 @@
+# 2026-12-13 — /v1/metrics is not served through the edge (auth.md open item; was reachable by
+# anyone since P10.2: rule `default` matches PathPrefix /v1). Referenced by the HTTPRoute
+# movies-api rule `metrics-deny` (ExtensionRef → Envoy answers itself, the API never sees it).
+# Same body as the API's own 404 (src/app.ts, ROUTE_NOT_FOUND): to a client the path simply
+# does not exist. Prometheus is unaffected: the in-cluster agent scrapes the pods directly
+# (deploy/k8s/monitoring), the host Prometheus scrapes the host API on :3000.
+#
+# Envoy Gateway extension (gateway.envoyproxy.io/v1alpha1, CRD from install.yaml v1.9.4: the
+# schema was checked against the pinned file — statusCode int, body.type Inline + inline).
+# `Accepted` is not proof (P10.6): verify with curl → 404.
+apiVersion: gateway.envoyproxy.io/v1alpha1
+kind: HTTPRouteFilter
+metadata:
+  name: metrics-deny
+  namespace: movies
+spec:
+  directResponse:
+    statusCode: 404
+    contentType: application/json
+    body:
+      type: Inline
+      inline: '{"error":{"code":"ROUTE_NOT_FOUND","message":"Route not found"}}'
