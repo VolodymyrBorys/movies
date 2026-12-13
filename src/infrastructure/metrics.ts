@@ -192,6 +192,23 @@ for (const route of IDEMPOTENCY_ROUTES) {
   for (const outcome of IDEMPOTENCY_OUTCOMES) idempotencyRequestsTotal.inc({ route, outcome }, 0);
 }
 
+// Expired-key cleanup (worker, P10.7 d): same run outcomes as outbox retention.
+export const idempotencyKeysCleanupDeletedTotal = new Counter({
+  name: "idempotency_keys_cleanup_deleted_total",
+  help: "Expired idempotency keys deleted by the worker's cleanup",
+  registers: [metricsRegistry],
+});
+
+export const idempotencyKeysCleanupRunsTotal = new Counter({
+  name: "idempotency_keys_cleanup_runs_total",
+  help: "Idempotency key cleanup runs by outcome",
+  labelNames: ["outcome"] as const,
+  registers: [metricsRegistry],
+});
+
+idempotencyKeysCleanupDeletedTotal.inc(0);
+for (const outcome of OUTBOX_RETENTION_OUTCOMES) idempotencyKeysCleanupRunsTotal.inc({ outcome }, 0);
+
 // --- Worker process (P5.5): message_outbox relay and review consumer ---------
 // Recorded only in the worker (service="movies-worker"); the API exposes them at 0.
 // Value lists mirror src/workers/outbox-relay.ts and src/workers/review-handler.ts (kept

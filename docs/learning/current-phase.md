@@ -20,12 +20,12 @@ Owner order (2026-12-12): P12 Auth → P13 Angular UI → **selected open items*
 - [x] **a. Migration** (approved 2026-12-13): `migrations/1797148785506_idempotency_keys.sql` (SQL reviewed by the owner before the file was written). Applied to the app DB by the owner 2026-12-13.
 - [x] **b. App** (2026-12-13, `0354e3e`): `src/modules/idempotency/` (`runIdempotent`, `idempotency-http.ts`), `movies.responses.ts`, repository writes take an optional `client`, metric `idempotency_requests_total{route,outcome}`, `resetState` truncates `idempotency_keys`. Details + failure modes: `docs/progress/kubernetes.md` → P10.7. Assistant: `tsc`, `idempotency.test.ts` 24/24. Route tests: first owner run 1 failure (Cyrillic header refused by Node's HTTP client → test uses `café`); **re-run not reported**.
 - [x] **c. Integration tests** (`idempotency.int.test.ts`; `npm run test:integration` passed, owner 2026-12-13, count not recorded) — incl. `lock_timeout` bounds the unique-conflict wait (`55P03`).
-- [ ] **d. Retention** in the worker + metrics (pattern of `src/workers/session-cleanup.ts`: batched delete of `expires_at < now()`, index `idempotency_keys_expires_at_idx` exists; run/deleted counters pre-created at 0).
+- [x] **d. Retention** (2026-12-13): `src/workers/idempotency-cleanup.ts` in the worker's retention loop (pattern of `session-cleanup.ts`), metrics `idempotency_keys_cleanup_{deleted,runs}_total`; details + races: `kubernetes.md` → P10.7. Assistant: `tsc`, unit tests; `idempotency-cleanup.int.test.ts` **not run yet (owner)**.
 - [ ] **e. Docs:** done — `kubernetes.md` → P10.7 + P10.6 table/open line, `implementation-status.md`, CLAUDE.md "Current state" line (2026-12-13); **open** — `phases.md` → Phase 10 open item 1 at P10.7 closure.
 - [ ] **f. (optional, owner to decide later)** UI sends a key on create/edit and retries with the same key.
 - [ ] **g. Drill (owner, live; at the end with the other drills):** P10.6 d with a key → 1 commit + replays; an edge retry racing an in-flight write → 503.
 
-**Next task:** step d (retention) — plan in one message, then implement; then step e (CLAUDE.md line) and P10.7 closure (move to `phases.md` → Phase 10).
+**Next task:** owner runs `idempotency-cleanup.int.test.ts`; then CLAUDE.md line ("no retention yet" → cleanup) and P10.7 closure (move to `phases.md` → Phase 10; f and g stay open).
 
 ## Side tasks done 2026-12-13 (owner-approved; details in the linked homes)
 

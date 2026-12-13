@@ -1,4 +1,5 @@
 import { setTimeout as sleep } from "node:timers/promises";
+import { runIdempotencyCleanup } from "./idempotency-cleanup.ts";
 import { runOutboxRetention } from "./outbox-retention.ts";
 import { runSessionCleanup } from "./session-cleanup.ts";
 
@@ -7,6 +8,7 @@ import { runSessionCleanup } from "./session-cleanup.ts";
 // LAB: simplified — fixed interval, no jitter between replicas, no leader election.
 // P12.6: the same loop also deletes expired sessions (session-cleanup.ts) — same cadence and
 // batching; a separate timer would add a second shutdown path for no benefit.
+// P10.7 d: and expired idempotency keys (idempotency-cleanup.ts), for the same reason.
 
 const intervalMs = 10 * 60_000;
 
@@ -18,6 +20,7 @@ async function runLoop(): Promise<void> {
   while (!stopping) {
     await runOutboxRetention({}, () => stopping);
     if (!stopping) await runSessionCleanup({}, () => stopping);
+    if (!stopping) await runIdempotencyCleanup({}, () => stopping);
     if (stopping) break;
 
     wakeUp = new AbortController();
