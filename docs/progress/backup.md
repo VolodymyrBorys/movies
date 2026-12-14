@@ -68,3 +68,42 @@ Findings:
 3. **`repmgr/` inside the data directory** (225 files: sources, `.o`, docs) — copied into every backup. Not PostgreSQL's; moving it out is the owner's call.
 
 How-to (make a backup, restore to a time, return lost rows, full-loss procedure): `docs/backup-restore.md` (restore steps not yet run — C3 validates them).
+
+## C3 — PITR drill (`scripts/c3-pitr-drill.sh`)
+
+Scenario: database `pitr_drill` on the primary, table `important` (10 000 rows) → T = `now()` → 2 s → "accidental" `DROP TABLE important`; restore a copy of the cluster on :5440 with target T, pause at the end, archive off; check the table.
+
+### (a) `pgbackrest restore --type=time` (owner run 2026-12-14, `docs/perf/runs/c3-pitr-pgbackrest-20261214T183147.txt`) — **PASS**
+
+| | value |
+| --- | --- |
+| backup used | full `20261214-181656F` (taken 15 min before T) |
+| files restored | 2 237 ms (977 MB on disk) |
+| start → replay paused at T | 925 ms, 14 WAL segments fetched with `archive-get` |
+| **RTO** (files + replay) | **3.2 s** |
+| stop point | "recovery stopping before commit of transaction 56130, time 18:31:51.99" = the DROP; last replayed commit 18:31:47.8 (the CREATE) — T was 18:31:49.95 |
+| result | `important` with 10 000 rows on :5440 after promote, absent on the primary |
+| WAL archived after the DROP | 1.1 s after `pg_switch_wal()` (the archiver, not `archive_timeout`, set the RPO here) |
+
+Findings:
+1. **Reading the table touched by the stop transaction blocks while paused.** Replay stops at the first *commit* after the target, but the records before it are replayed — including the `AccessExclusiveLock` the `DROP` takes. While paused, the startup process holds that lock for a transaction that never commits, so `SELECT … FROM important` waited forever (run 1 hung at step 4 until the owner ran `pg_wal_replay_resume()`). Other tables read fine. Reading that table needs promote (the open transaction is rolled back). Script and guide fixed (`lock_timeout`, show the lock, promote, then read).
+2. **RTO 3.2 s is for a fresh backup** (14 segments to replay). Replay time grows with the WAL since the backup — a restore from the June 2025 backup would have replayed ~1400 segments. The backup schedule, not the tool, decides RTO.
+3. `WARN: unknown group 'admin' in backup manifest mapped to current group` — files in the data directory belong to macOS group `admin` (likely the `repmgr/` tree); harmless here.
+
+### (b) native: `pg_basebackup -Fp` + `recovery.signal` + `restore_command = pgbackrest archive-get` (owner run 2026-12-14, `docs/perf/runs/c3-pitr-native-20261214T184017.txt`) — **PASS**
+
+| | native | (a) pgBackRest |
+| --- | --- | --- |
+| base backup | plain, 2 972 ms, 1.0 GB stored, `pg_verifybackup` OK | full gzip, 12.1 s (C2), 194 MB stored |
+| files restored | **1 341 ms** (`cp -R` of 1.0 GB) | 2 237 ms (decompress 194 MB → 977 MB) |
+| start → paused at T | 851 ms, 3 segments (backup taken seconds before T) | 925 ms, 14 segments |
+| **RTO** | **2.2 s** | 3.2 s |
+| read of `important` while paused | `canceling statement due to lock timeout`; `AccessExclusiveLock held by startup` | (hung — run before the fix) |
+| promote (`pg_wal_replay_resume()` → not in recovery) | 296 ms | — |
+| result | 10 000 rows after promote | 10 000 rows |
+
+Findings:
+1. **The trade-off is storage vs restore speed, not correctness:** the uncompressed plain backup restores ~0.9 s faster (a copy, no decompression) but stores ×5 more (1.0 GB vs 194 MB) and has no retention. Plain + no compression was also 4× faster to take than the tar.gz in C2 (3.0 s vs 13.7 s): gzip at one core dominates, not I/O.
+2. Both paths fetch WAL the same way (`archive-get`): what `pgbackrest restore` adds is choosing the backup set for the target, writing `restore_command` / `recovery.signal` / target settings, `--archive-mode=off`, and decompression — the recovery itself is PostgreSQL's in both.
+3. **Lock finding confirmed** with the fixed script: the lock of the uncommitted stop transaction is held by the `startup` process; reads of other tables are unaffected; promote releases it.
+4. Replay was < 1 s in both runs because the backups were minutes old; RTO for this cluster is dominated by copying ~1 GB until the WAL since the backup grows — C4 (incremental) and a backup schedule bound that.
