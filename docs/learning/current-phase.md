@@ -1,55 +1,32 @@
-# Current phase: none selected
+# Current phase: V — Video playback (planned 2026-12-14; D1–D5 approved, V1 decisions pending)
 
-_Read at session start. P10.7 app-level write idempotency closed with open items 2026-12-13 (owner; `phases.md` → Phase 10 → P10.7, `docs/progress/kubernetes.md` → P10.7; step f — UI key — done the same day, only drill g open). P13 Angular UI closed with open items 2026-12-12 (`phases.md` → Phase 13, `docs/progress/ui.md`)._
+_Read at session start. Previous work: phase C Backup + PITR closed with open items 2026-12-14 (`phases.md` → Phase C, `docs/progress/backup.md`); the "selected open items" round incl. board rank, live board B1–B7 and the 2026-12-13 side tasks moved to `phases.md` → "Selected open items round" (open there: kind deploy of `board-live`, B7 disruption drills). Owner order (2026-12-12): all live drills at the very end._
 
-Owner order (2026-12-12): P12 Auth → P13 Angular UI → **selected open items** (done: P10.7 incl. f, P11 trivy gate built; session 39 added: Ollama bound, P5.4b, `/v1/metrics` edge block, `EnvoyMetricsMissing`, documents topology int test) → all live drills at the very end.
+**Next task:** V1.0 recon (owner runs the 3 commands below) + owner decides V1-a…d → assistant records them here and starts V1.1. In parallel (owner): PR `board-live` → `master`; kind on a new image (`docs/practices.md` §2.1: API + canary, before relying on the live board). Owner backlog: `docs/session-log.md` → Known issues.
 
-**Next task:** none selected — owner to choose. Phase **C: Backup + PITR closed with open items 2026-12-14** (`phases.md` → Phase C, `docs/progress/backup.md`). Live board closed with open items 2026-12-14 (below: B7 disruption drills + kind 500 streams → the live round at the end). Later: `phases.md` "Open at closure" items / the live round (P8 adversarial re-run, P9 HPA timeline, P11 destroy runbook). Owner backlog: `docs/session-log.md` → Known issues.
+## V: Video playback (owner request 2026-12-14: "like Spotify loads songs, we load videos"; plan approved)
 
-Done 2026-12-14 (session 41): **`x-canary` restriction** (option A: api key + 10 req/s per match) — applied and verified in kind by the owner (`docs/progress/kubernetes.md` → "`x-canary` restriction"; open there: canary log-header check, route tests).
-Done 2026-12-14 (session 42): **trivy gate first run** red → cross-spawn bumped, 4 nginx CVEs accepted until 2026-12-28 → green on PR #24 (`docs/progress/cloud.md` §7).
-Done 2026-12-14 (session 43): **board rank rollout** finished (below); **CI `integration` job** (PG/Redis/RabbitMQ service containers, all `*.int.test.ts`; PR #28 green per owner); **`movies-web` on the official nginx 1.30.9** — `.trivyignore` emptied (`cloud.md` §7).
+Goal: production-shaped video delivery — bytes never go through the Node API (it only signs short-lived URLs); object storage, HTTP Range/206, later an HLS transcoding pipeline on the existing queue/outbox machinery, adaptive bitrate, player QoE metrics. Out of scope: real CDN, DRM, live streaming.
 
-## Live board (owner request 2026-12-14: "B"; plan approved: D1 viewer+, D2 `rank` in board items, D3 keep the 1 s outbox poll; closed with open items 2026-12-14)
+Decisions (owner, 2026-12-14): **D1** synthetic video from `ffmpeg testsrc2` (timer in frame → seeking is checkable; no licence), optionally Big Buck Bunny (CC-BY). **D2** MinIO from P11 (`infra/local/compose.yml`, 127.0.0.1:9000), own bucket `movies-media` + own least-privilege user; the OpenTofu state bucket untouched. **D3** dependencies: `@aws-sdk/client-s3` + `@aws-sdk/s3-request-presigner` (API), `hls.js` (UI), `ffmpeg` (host + worker image; image size and trivy findings to watch). **D4** table `media_assets` + outbox events (expand-only migration; from V2/V3). **D5** scope V1–V4, V5 optional.
 
-Other users' changes appear on an open board. Mechanism, decisions, failure modes: `docs/progress/ui.md` → "Live board". Branch `board-live` (6 commits `3783e3f`…`819c3f0`, **not pushed**; the commits were first made on `ci-integration-nginx` by mistake — `board-live` was moved onto them, see session log).
+| Stage | What | Proof |
+| --- | --- | --- |
+| V1 | storage + direct playback: one shared video for all movies, `GET /v1/movies/:id/playback` → presigned URL, `<video>` plays from MinIO | 206 + seeking; API serves only JSON; expired → 403 |
+| V2 | browser upload via presigned multipart → outbox `video.uploaded` | 1 GB upload bypasses the API; resume after a break |
+| V3 | worker `ffmpeg` → HLS 240/480/720p, deterministic keys, state in PG, retries, reconciliation, metrics | kill the worker mid-job → `ready`, no duplicates |
+| V4 | `hls.js` ABR + QoE beacons (startup, rebuffer, switches) | throttled network → down-switch; QoE in Grafana |
+| V5 (opt.) | segment cache in front of MinIO + signed access for the whole HLS stream | repeat view never hits MinIO; unsigned → 403 |
 
-- [x] B1 producer: outbox handler → Redis Stream `movies:board:events` (`3783e3f`)
-- [x] B2 `GET /v1/board-events` SSE, per-process fan-out hub, catch-up / `reset` (`4f0c8ea`)
-- [x] B3 `rank` in board items, cache prefix `movies:v3:board:` (`88942c5`)
-- [x] B4 Envoy rule `events` matches `/v1/board-events` (`fa8052b`)
-- [x] B5 UI: live events by version, queue during save/load, indicator (`7498ae7`)
-- [ ] Owner: `npm run test:integration -- src/workers/cache-invalidation.int.test.ts src/routes/board-events.int.test.ts src/routes/movies-board.int.test.ts`; `npm test -- src/routes/route-protection.test.ts`; push + PR (CI: `integration`, `ng test`)
-- [ ] Owner: kind — new API tag (`deploy/k8s/shared/kustomization.yaml`, now `board-rank.1`), rebuild `movies-web` + `rollout restart`, `kubectl apply -k deploy/k8s/gateway`; two browsers: move in one, see it in the other (~1 s)
-- [x] B6 (assistant, 2026-12-14, uncommitted): `observability/prometheus/rules/board.rules.yml` — `BoardEventLagHigh` (p95 > 5 s, ≥ 5 events/5m, for 10m), `BoardStreamResets` (> 10 % of stream ends, > 3/5m, for 10m; a Redis-restart burst doesn't fire); promtool tests `tests/board.rules.test.yml` (8 cases, mutation-checked); inhibition `RedisDown`/`OutboxBacklogTooOld`/`PostgresDown` → board alerts (`alertmanager.yml`); Grafana row "Live board (B6)" in `movies-api.json`; runbooks in `observability.md`. Owner: `up -d --force-recreate alertmanager` (single-file bind mount), Prometheus `curl -X POST localhost:9090/-/reload` (rules dir is a directory mount), check that the row renders in Grafana
-- [ ] B7 (owner drills; fan-out done 2026-12-14 → `docs/progress/ui.md` → "B7 fan-out drill": run 1 lost 21/60 writes to old-build kind API/canary consumers → rule `docs/practices.md` §2.1; run 2 host only: 11 940/11 940 delivered, p95 923 ms, resume OK. Open: Redis restart, API rollout with open streams, 500 streams on kind with the new image): fan-out script `scripts/board-fanout-drill.ts` 200–500 SSE connections (PATCH → delivery p95; hypothesis ≤ 1.5 s, dominated by the 1 s poll), Redis restart (all streams `reset` → reload), API rollout with open streams
+### V1 plan (proposed 2026-12-14; decisions V1-a…d pending)
 
-## Board rank rollout (owner request 2026-12-14; done 2026-12-14 — PRs #24, #26 PATCH fix, #27 contract, #28 kind tag)
+Flow: UI → `GET /v1/movies/:id/playback` (viewer+) → API computes a SigV4 presigned GET locally (no network) for `MEDIA_PUBLIC_ENDPOINT` → `{url, expiresAt}` → `<video src>` → Range requests to the same origin → dev proxy :4200 / Envoy :8443 → MinIO :9000 (206). SigV4 signs `Host`: the URL is presigned for the public origin and the proxy keeps `Host` (`changeOrigin: false`) so MinIO validates against the same host.
 
-Board view with Jira-like columns per status and manual card order. Design and decisions: `docs/progress/postgres.md` → "Board rank"; UI: `docs/progress/ui.md` → "Board view"; rollout order + owner commands: `docs/practices.md` §3 (single home of the steps' state).
+Pending decisions (assistant recommends the first option each): **V1-a** same origin via proxy/edge (no CORS, CSP `media-src 'self'`, no mixed content in kind) vs CORS + direct MinIO; **V1-b** playback for viewer+ vs public; **V1-c** TTL 15 min + the player refreshes an expired URL and resumes at `currentTime` vs a long TTL (shareable); **V1-d** bucket/user via an `mc` script vs OpenTofu (needs a MinIO provider — MinIO has no AWS IAM API).
 
-- [x] 1 Expand migration `1797232821405` (nullable `rank numeric`, `movies_rank_finite` NOT VALID)
-- [x] 2 Dual write (INSERT / status change → top of the column)
-- [x] 3 Backfill script `scripts/backfill-movie-rank.ts` (no version bump — owner)
-- [x] 4 Index migration `1797233377065` (CONCURRENTLY `(status, rank, id)`)
-- [x] Owner: integration tests (`movies-board`, `movies`, `rank-backfill`) + route tests `movies.test.ts` — passed 2026-12-14 after fixing a 500 on every PATCH (`42P08`, `$2` varchar vs text; PR #26)
-- [x] Owner: app DB — P5.4b, rank column, backfill (1 000 009 rows ranked, 0 NULL), index (`indisvalid = true`) — 2026-12-14. Open: HOT/dead tuples after the backfill (`n_tup_upd`, `n_tup_hot_upd`, `n_dead_tup`), `EXPLAIN` of a column page (query in `docs/practices.md` §3 — the first attempt sorted the unaliased `rank::text` column)
-- [x] 5 Contract: migrations `1797237973392` (5a) / `1797237973393` (5b), backfill script/module + transitional tests deleted (2026-12-14). Owner: int tests passed (after `TRUNCATE` of `movies_test`: leftover NULL-rank rows failed 5b's VALIDATE with 23514 — rolled back cleanly); app DB `\d movies` → `rank numeric NOT NULL DEFAULT (- EXTRACT(epoch FROM clock_timestamp()))`, `movies_rank_finite` validated
-- [x] 6 API: board read + `position` move
-- [x] 7 UI board (`?view=board`)
-- [x] Owner: kind image bump (`movies:board-rank.1` + `movies-web` rebuilt, 2026-12-14; migrate Job completed, API/web pods ready) and board working in the browser via `https://127.0.0.1:8443` (owner, 2026-12-14). Not reported: "Move…" keyboard path, 409 reload with two tabs, CSP console with the CDK drag preview
-
-## Open side tasks from 2026-12-13 (details in the linked homes)
-
-- **kind image `board-rank.1`** (deployed by the owner 2026-12-14) carries all code up to PR #27 — incl. the Ollama bound, P5.4b and the PATCH fix below; the migrate Job ran (nothing pending: the app DB was migrated by hand).
-- **Reviews on local Ollama** (`de1e256`) → `docs/progress/messaging.md`. (The kind worker runs it since image `live-review.1`.)
-- **Ollama concurrency bound** (2026-12-13, owner-approved): review prefetch 1 for `ollama` (`docs/progress/messaging.md` → "Review prefetch per generator"), ingestion embeds ≤ 2 per document (`docs/progress/rag.md` → Ollama contention). Verified (owner, 2026-12-13): `k6:contention` contention p95 911 → 106 ms (100% overlap), ingestion 0 failures, 2.24 s/document. In kind since `board-rank.1`; worker log `reviewPrefetch: 1` not reported.
-- **Ask answer streaming** `POST /v1/agent/ask/stream` (`933bc30`) → `docs/progress/agent.md` → "Ask streaming". Route tests (`agent.test.ts`, `route-protection.test.ts`) passed (owner, 2026-12-13); the Envoy rule was applied with the gateway kustomization under `k6:rollout` (0 failed, 2026-12-13). Open: buffering through Envoy not checked.
-- **Live review text** (approved 2026-12-13: option A Redis Streams, viewer+, `GET /v1/review-events/:id`) → `docs/progress/messaging.md` → "Live review text". Step 1 (`ddd544f`) and step 2 (`cd5cec0`) done; route + integration tests passed (owner); stream verified in kind through Envoy (owner; API tag `live-review.1` — the first `deploy.sh` changed nothing because `newTag` was still `p13.8`); gateway apply under `k6:rollout`: 0 failed of 18001. **Not reported:** UI draft in the browser; kind worker logs free of Redis errors.
-- **P10.7 f — UI idempotency key** (`81a7236`) → `docs/progress/ui.md` → Edit. **Not verified:** in the browser (PG stopped → Save → Retry → exactly one new version); kind `movies-web` rebuilt 2026-12-14 (board deploy), so the code is there.
-- **P5.4b reconciliation of stuck review jobs** (2026-12-13, owner-approved, migration `1797171495622`) → `docs/progress/messaging.md` → P5.4b; alert `ReviewJobsReconciled`. Migration applied on the app DB (owner, 2026-12-14, before the rank column); int tests now run in CI `integration` (PR #28 green per owner). **Not verified:** a reconciliation seen live (`review_reconciliation_total`).
-- **`/v1/metrics` blocked at the edge** (`d510401`, rule `metrics-deny`) → `docs/progress/auth.md` → Open items. Verified live (owner): 404 + `ROUTE_NOT_FOUND`, also with `x-canary`. Not reported: agent targets still up.
-- **Alerts `ReviewJobsReconciled`, `EnvoyMetricsMissing`** → `docs/progress/observability.md` (runbooks). promtool-tested; Prometheus not recreated, never seen firing live.
-- **Documents topology int test** (`6d9db8c`, `src/messaging/document-topology.int.test.ts`) — runs in CI `integration` since PR #28 (green per owner).
-
-Done the same day (no open items here): UI Ask screen `/ask` (`102484c`), agent thinking switch (`3fe3e4f`), run guide `docs/running.md` (`e26adda`); `trust proxy` recorded as not applicable in kind (`auth.md` → Open items).
+- [ ] V1.0 recon (owner, read-only): `ffmpeg -version | head -1`; `docker compose -f infra/local/compose.yml --env-file infra/local/.env ps`; `curl -s -o /dev/null -w 'minio live: %{http_code}\n' http://127.0.0.1:9000/minio/health/live`
+- [ ] V1.1 `scripts/media/`: sample video (`testsrc2`, 10 min, 720p, H.264/AAC, `+faststart`); `mc` setup: bucket `movies-media`, read-only user (`s3:GetObject` on the bucket — a presigned URL carries exactly the signer's rights), upload (owner runs)
+- [ ] V1.2 API: `src/config/media.ts` (null when unset → 503 `MEDIA_NOT_CONFIGURED`), `GET /v1/movies/:id/playback` (viewer+, 404 unknown movie, `Cache-Control: no-store`), unit tests of a real presign with fake keys (host, TTL, signature); `npm install` of the two `@aws-sdk/*` packages by the owner
+- [ ] V1.3 UI: "Watch" on movie details → `<video>`; refresh-on-expiry; dev proxy `/movies-media`
+- [ ] V1.4 drill (owner): 200/206 `Content-Range`, seeking, expired → 403, tampered → 403, TTL 30 s → automatic refresh, API metrics show only JSON
+- [ ] V1.5 kind (later): Envoy rule `/movies-media` → MinIO (ExternalName, no request timeout), CSP `media-src 'self'`

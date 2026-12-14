@@ -1028,3 +1028,53 @@ Production mapping (→ `docs/progress/cloud.md` at the end): RDS automated back
 - pgBackRest block incremental (`repo1-block` + `repo1-bundle`) not tried; the 58 MB of the native incremental not split into blocks vs streamed WAL.
 - No `archive-push` log file in the pgBackRest log directory (cause unknown); `data_checksums = off`; foreign `repmgr/` tree (225 files) inside the data directory is copied into every backup.
 - Native backups under `~/pg-backup/` (C2–C4, several GB) are the owner's to remove.
+
+### Selected open items round (2026-12-12 → 2026-12-14; owner order: P12 → P13 → selected open items → live drills at the end; moved from `current-phase.md` 2026-12-14, session 44)
+
+Done 2026-12-14 (session 41): **`x-canary` restriction** (option A: api key + 10 req/s per match) — applied and verified in kind by the owner (`docs/progress/kubernetes.md` → "`x-canary` restriction"; open there: canary log-header check, route tests).
+Done 2026-12-14 (session 42): **trivy gate first run** red → cross-spawn bumped, 4 nginx CVEs accepted until 2026-12-28 → green on PR #24 (`docs/progress/cloud.md` §7).
+Done 2026-12-14 (session 43): **board rank rollout** finished (below); **CI `integration` job** (PG/Redis/RabbitMQ service containers, all `*.int.test.ts`; PR #28 green per owner); **`movies-web` on the official nginx 1.30.9** — `.trivyignore` emptied (`cloud.md` §7).
+
+#### Live board (owner request 2026-12-14: "B"; plan approved: D1 viewer+, D2 `rank` in board items, D3 keep the 1 s outbox poll; closed with open items 2026-12-14)
+
+Other users' changes appear on an open board. Mechanism, decisions, failure modes: `docs/progress/ui.md` → "Live board". Branch `board-live` (B1–B5 `3783e3f`…`819c3f0`, then B6/B7/fixes; pushed up to `7c80d2c` by the owner, CI green; not merged — later commits of session 44 not pushed).
+
+- [x] B1 producer: outbox handler → Redis Stream `movies:board:events` (`3783e3f`)
+- [x] B2 `GET /v1/board-events` SSE, per-process fan-out hub, catch-up / `reset` (`4f0c8ea`)
+- [x] B3 `rank` in board items, cache prefix `movies:v3:board:` (`88942c5`)
+- [x] B4 Envoy rule `events` matches `/v1/board-events` (`fa8052b`)
+- [x] B5 UI: live events by version, queue during save/load, indicator (`7498ae7`)
+- [x] Owner (2026-12-14): int tests `cache-invalidation`, `board-events`, `movies-board` + `route-protection` green after two gap-detection fixes (`7c80d2c`: XINFO reply is an object; `max-deleted-entry-id` ignores MAXLEN trims → new gap rule; reset reason `catchup_failed`); pushed, CI green. PR to `master` not opened yet
+- [ ] Owner: kind — new API tag (`deploy/k8s/shared/kustomization.yaml`, now `board-rank.1`), rebuild `movies-web` + `rollout restart`, `kubectl apply -k deploy/k8s/gateway`; two browsers: move in one, see it in the other (~1 s)
+- [x] B6 (assistant, 2026-12-14, `e9691fb`): `observability/prometheus/rules/board.rules.yml` — `BoardEventLagHigh` (p95 > 5 s, ≥ 5 events/5m, for 10m), `BoardStreamResets` (> 10 % of stream ends, > 3/5m, for 10m; a Redis-restart burst doesn't fire); promtool tests `tests/board.rules.test.yml` (8 cases, mutation-checked); inhibition `RedisDown`/`OutboxBacklogTooOld`/`PostgresDown` → board alerts (`alertmanager.yml`); Grafana row "Live board (B6)" in `movies-api.json`; runbooks in `observability.md`. Owner: `up -d --force-recreate alertmanager` (single-file bind mount), Prometheus `curl -X POST localhost:9090/-/reload` (rules dir is a directory mount), check that the row renders in Grafana
+- [ ] B7 (owner drills; fan-out done 2026-12-14 → `docs/progress/ui.md` → "B7 fan-out drill": run 1 lost 21/60 writes to old-build kind API/canary consumers → rule `docs/practices.md` §2.1; run 2 host only: 11 940/11 940 delivered, p95 923 ms, resume OK. drill marks for disruptions `f8dac29` (Enter / SIGUSR2). Open: Redis restart and API restart with open streams — the two labelled runs had no disruption (no mark, no resets/errors), 500 streams on kind with the new image): fan-out script `scripts/board-fanout-drill.ts` 200–500 SSE connections (PATCH → delivery p95; hypothesis ≤ 1.5 s, dominated by the 1 s poll), Redis restart (all streams `reset` → reload), API rollout with open streams
+
+#### Board rank rollout (owner request 2026-12-14; done 2026-12-14 — PRs #24, #26 PATCH fix, #27 contract, #28 kind tag)
+
+Board view with Jira-like columns per status and manual card order. Design and decisions: `docs/progress/postgres.md` → "Board rank"; UI: `docs/progress/ui.md` → "Board view"; rollout order + owner commands: `docs/practices.md` §3 (single home of the steps' state).
+
+- [x] 1 Expand migration `1797232821405` (nullable `rank numeric`, `movies_rank_finite` NOT VALID)
+- [x] 2 Dual write (INSERT / status change → top of the column)
+- [x] 3 Backfill script `scripts/backfill-movie-rank.ts` (no version bump — owner)
+- [x] 4 Index migration `1797233377065` (CONCURRENTLY `(status, rank, id)`)
+- [x] Owner: integration tests (`movies-board`, `movies`, `rank-backfill`) + route tests `movies.test.ts` — passed 2026-12-14 after fixing a 500 on every PATCH (`42P08`, `$2` varchar vs text; PR #26)
+- [x] Owner: app DB — P5.4b, rank column, backfill (1 000 009 rows ranked, 0 NULL), index (`indisvalid = true`) — 2026-12-14. Open: HOT/dead tuples after the backfill (`n_tup_upd`, `n_tup_hot_upd`, `n_dead_tup`), `EXPLAIN` of a column page (query in `docs/practices.md` §3 — the first attempt sorted the unaliased `rank::text` column)
+- [x] 5 Contract: migrations `1797237973392` (5a) / `1797237973393` (5b), backfill script/module + transitional tests deleted (2026-12-14). Owner: int tests passed (after `TRUNCATE` of `movies_test`: leftover NULL-rank rows failed 5b's VALIDATE with 23514 — rolled back cleanly); app DB `\d movies` → `rank numeric NOT NULL DEFAULT (- EXTRACT(epoch FROM clock_timestamp()))`, `movies_rank_finite` validated
+- [x] 6 API: board read + `position` move
+- [x] 7 UI board (`?view=board`)
+- [x] Owner: kind image bump (`movies:board-rank.1` + `movies-web` rebuilt, 2026-12-14; migrate Job completed, API/web pods ready) and board working in the browser via `https://127.0.0.1:8443` (owner, 2026-12-14). Not reported: "Move…" keyboard path, 409 reload with two tabs, CSP console with the CDK drag preview
+
+#### Open side tasks from 2026-12-13 (details in the linked homes)
+
+- **kind image `board-rank.1`** (deployed by the owner 2026-12-14) carries all code up to PR #27 — incl. the Ollama bound, P5.4b and the PATCH fix below; the migrate Job ran (nothing pending: the app DB was migrated by hand).
+- **Reviews on local Ollama** (`de1e256`) → `docs/progress/messaging.md`. (The kind worker runs it since image `live-review.1`.)
+- **Ollama concurrency bound** (2026-12-13, owner-approved): review prefetch 1 for `ollama` (`docs/progress/messaging.md` → "Review prefetch per generator"), ingestion embeds ≤ 2 per document (`docs/progress/rag.md` → Ollama contention). Verified (owner, 2026-12-13): `k6:contention` contention p95 911 → 106 ms (100% overlap), ingestion 0 failures, 2.24 s/document. In kind since `board-rank.1`; worker log `reviewPrefetch: 1` not reported.
+- **Ask answer streaming** `POST /v1/agent/ask/stream` (`933bc30`) → `docs/progress/agent.md` → "Ask streaming". Route tests (`agent.test.ts`, `route-protection.test.ts`) passed (owner, 2026-12-13); the Envoy rule was applied with the gateway kustomization under `k6:rollout` (0 failed, 2026-12-13). Open: buffering through Envoy not checked.
+- **Live review text** (approved 2026-12-13: option A Redis Streams, viewer+, `GET /v1/review-events/:id`) → `docs/progress/messaging.md` → "Live review text". Step 1 (`ddd544f`) and step 2 (`cd5cec0`) done; route + integration tests passed (owner); stream verified in kind through Envoy (owner; API tag `live-review.1` — the first `deploy.sh` changed nothing because `newTag` was still `p13.8`); gateway apply under `k6:rollout`: 0 failed of 18001. **Not reported:** UI draft in the browser; kind worker logs free of Redis errors.
+- **P10.7 f — UI idempotency key** (`81a7236`) → `docs/progress/ui.md` → Edit. **Not verified:** in the browser (PG stopped → Save → Retry → exactly one new version); kind `movies-web` rebuilt 2026-12-14 (board deploy), so the code is there.
+- **P5.4b reconciliation of stuck review jobs** (2026-12-13, owner-approved, migration `1797171495622`) → `docs/progress/messaging.md` → P5.4b; alert `ReviewJobsReconciled`. Migration applied on the app DB (owner, 2026-12-14, before the rank column); int tests now run in CI `integration` (PR #28 green per owner). **Not verified:** a reconciliation seen live (`review_reconciliation_total`).
+- **`/v1/metrics` blocked at the edge** (`d510401`, rule `metrics-deny`) → `docs/progress/auth.md` → Open items. Verified live (owner): 404 + `ROUTE_NOT_FOUND`, also with `x-canary`. Not reported: agent targets still up.
+- **Alerts `ReviewJobsReconciled`, `EnvoyMetricsMissing`** → `docs/progress/observability.md` (runbooks). promtool-tested; Prometheus not recreated, never seen firing live.
+- **Documents topology int test** (`6d9db8c`, `src/messaging/document-topology.int.test.ts`) — runs in CI `integration` since PR #28 (green per owner).
+
+Done the same day (no open items here): UI Ask screen `/ask` (`102484c`), agent thinking switch (`3fe3e4f`), run guide `docs/running.md` (`e26adda`); `trust proxy` recorded as not applicable in kind (`auth.md` → Open items).
