@@ -4,9 +4,25 @@ _Read at session start. P10.7 app-level write idempotency closed with open items
 
 Owner order (2026-12-12): P12 Auth → P13 Angular UI → **selected open items** (done: P10.7 incl. f, P11 trivy gate built; session 39 added: Ollama bound, P5.4b, `/v1/metrics` edge block, `EnvoyMetricsMissing`, documents topology int test) → all live drills at the very end.
 
-**Next task:** another item from the `phases.md` "Open at closure" lists or the live round (P8 adversarial re-run, P9 HPA timeline, P11 destroy runbook). Before that (owner): the verification backlog of session 39 (`docs/session-log.md` → Next steps), the first trivy gate run (`ci.yml` job `image`), the open browser items below.
+**Next task:** finish the **board rank rollout** below (owner: integration tests + app-DB migrations/backfill → assistant: contract step 5). Then another item from the `phases.md` "Open at closure" lists or the live round (P8 adversarial re-run, P9 HPA timeline, P11 destroy runbook). Owner backlog of sessions 39–41: `docs/session-log.md` → Known issues.
 
 Done 2026-12-14 (session 41): **`x-canary` restriction** (option A: api key + 10 req/s per match) — applied and verified in kind by the owner (`docs/progress/kubernetes.md` → "`x-canary` restriction"; open there: canary log-header check, route tests).
+Done 2026-12-14 (session 42): **trivy gate first run** red → cross-spawn bumped, 4 nginx CVEs accepted until 2026-12-28 → green on PR #24 (`docs/progress/cloud.md` §7).
+
+## Board rank rollout (owner request 2026-12-14; merged in PR #24)
+
+Board view with Jira-like columns per status and manual card order. Design and decisions: `docs/progress/postgres.md` → "Board rank"; UI: `docs/progress/ui.md` → "Board view"; rollout order + owner commands: `docs/practices.md` §3 (single home of the steps' state).
+
+- [x] 1 Expand migration `1797232821405` (nullable `rank numeric`, `movies_rank_finite` NOT VALID)
+- [x] 2 Dual write (INSERT / status change → top of the column)
+- [x] 3 Backfill script `scripts/backfill-movie-rank.ts` (no version bump — owner)
+- [x] 4 Index migration `1797233377065` (CONCURRENTLY `(status, rank, id)`)
+- [ ] Owner: integration tests (`movies-board`, `movies`, `rank-backfill`) + route tests `movies.test.ts`
+- [ ] Owner: app DB — dual-write code running → `migrate:up -- 1` (P5.4b first if pending) → backfill (`--dry-run`, then real; `pg_stat_user_tables` before/after, `VACUUM (ANALYZE)`) → `migrate:up -- 1` (index) → `indisvalid`; `EXPLAIN (ANALYZE, BUFFERS)` of a column page
+- [ ] 5 Contract (assistant, only after the backfill): 5a DEFAULT + `CHECK (rank IS NOT NULL) NOT VALID`, 5b VALIDATE + `SET NOT NULL` (SQL approved 2026-12-14: `docs/progress/postgres.md` → "Board rank" → Contract SQL); same commit deletes the backfill script/module and the transitional tests (owner decision)
+- [x] 6 API: board read + `position` move
+- [x] 7 UI board (`?view=board`)
+- [ ] Owner: browser check (drag, "Move…", 409 reload, CSP console in kind), kind image bump (`movies` + `movies-web`)
 
 ## Open side tasks from 2026-12-13 (details in the linked homes)
 

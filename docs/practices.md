@@ -101,15 +101,15 @@ status column; "top" without a position = `-extract(epoch FROM clock_timestamp()
 
 | # | Step | Who | State |
 | --- | --- | --- | --- |
-| 1 | Migration `1797232821405_movies_rank.sql` (nullable column, `movies_rank_finite` NOT VALID) | assistant | written |
-| 2 | Dual write in `movies.repository.ts` (INSERT → top; status change → top of the new column) | assistant | written |
-| 3 | Backfill `scripts/backfill-movie-rank.ts` (+ `src/modules/movies/rank-backfill.ts`) | assistant | written |
-| 4 | Migration `1797233377065_movies_status_rank_id_idx.ts` (CONCURRENTLY) | assistant | written |
+| 1 | Migration `1797232821405_movies_rank.sql` (nullable column, `movies_rank_finite` NOT VALID) | assistant | merged (PR #24) |
+| 2 | Dual write in `movies.repository.ts` (INSERT → top; status change → top of the new column) | assistant | merged (PR #24) |
+| 3 | Backfill `scripts/backfill-movie-rank.ts` (+ `src/modules/movies/rank-backfill.ts`) | assistant | merged (PR #24) |
+| 4 | Migration `1797233377065_movies_status_rank_id_idx.ts` (CONCURRENTLY) | assistant | merged (PR #24) |
 | — | Integration tests of steps 1–3 | owner | open |
 | — | App DB: deploy dual write → `migrate:up -- 1` (step 1) → backfill → `migrate:up -- 1` (step 4) | owner | open |
 | 5 | Contract: 5a default + `movies_rank_not_null` NOT VALID; 5b VALIDATE + SET NOT NULL; delete the backfill script and transitional tests | assistant, after the backfill | not written |
-| 6 | API: board read (`GET /v1/movies?status=&sort=rank`, cache prefix `movies:v2:board:`, label `movies_board`) + move (`position: {aboveId, belowId}` in PATCH; one neighbour = directly next to it, the other side read from the DB; 409 `POSITION_CONFLICT`, metric `movies_rank_scale`); int tests `src/routes/movies-board.int.test.ts` | assistant | written, int/route tests open (owner) |
-| 7 | UI board: `/movies?view=board` (`web/src/app/features/movies/movie-board.*`, CDK drag-drop, "Move…" select for keyboard, one move at a time, reload on 409/412) | assistant | written; `ng test` / e2e / browser open (owner) |
+| 6 | API: board read (`GET /v1/movies?status=&sort=rank`, cache prefix `movies:v2:board:`, label `movies_board`) + move (`position: {aboveId, belowId}` in PATCH; one neighbour = directly next to it, the other side read from the DB; 409 `POSITION_CONFLICT`, metric `movies_rank_scale`); int tests `src/routes/movies-board.int.test.ts` | assistant | merged (PR #24); int/route tests open (owner) |
+| 7 | UI board: `/movies?view=board` (`web/src/app/features/movies/movie-board.*`, CDK drag-drop, "Move…" select for keyboard, one move at a time, reload on 409/412) | assistant | merged (PR #24); `ng test` green in CI; e2e / browser open (owner) |
 
 Owner commands, in order:
 
