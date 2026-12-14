@@ -27,6 +27,9 @@
 #     ETag now gets 412 for a write that DID happen.
 # The lab policy is deleted on exit (trap). The row's version bumps are not rolled back (LAB).
 set -uo pipefail
+# P12.5: PATCH needs an admin session — AUTH_EMAIL + exported AUTH_PASSWORD (scripts/lib/auth-session.sh);
+# the kind api pods use the host DB, so the CLI-created user works here too.
+source "$(dirname "$0")/../../../../scripts/lib/auth-session.sh"
 
 CTX="${CTX:-kind-movies}"
 BASE_URL="${BASE_URL:-https://127.0.0.1:8443}"
@@ -67,6 +70,7 @@ stat() {
   echo "${v:-0}"
 }
 
+auth_login "$BASE_URL" -k || exit 1
 ID="$(curl -sk "$BASE_URL/v1/movies?limit=1" | grep -o '"id":"[^"]*"' | head -n 1 | cut -d'"' -f4)"
 [[ -n "$ID" ]] || { echo "no movie id from the list" >&2; exit 1; }
 echo "movie: $ID"
@@ -93,7 +97,7 @@ SQL
   local hdr=()
   [[ -n "$if_match" ]] && hdr=(-H "If-Match: $if_match")
   res="$(curl -sk -o "$OUT/patch-$name.json" -w '%{http_code} %{time_total}s' -X PATCH \
-    -H 'content-type: application/json' ${hdr[@]+"${hdr[@]}"} \
+    "${AUTH_HEADERS[@]}" -H 'content-type: application/json' ${hdr[@]+"${hdr[@]}"} \
     --data '{"status":"published"}' "$BASE_URL/v1/movies/$ID")"
   wait "$lock_pid"
   sleep 2.5 # let the queued UPDATEs finish (statement_timeout 2 s)
@@ -159,5 +163,6 @@ k -n movies logs -l app.kubernetes.io/component=api --since=2m --prefix 2>/dev/n
       grep -oE '(^\[[^]]*\])|"(statusCode|responseTime|msg)":[^,}]*' <<<"$line" | paste -sd' ' -
     done
 
+auth_logout "$BASE_URL" -k
 echo
 echo "All output: $OUT"

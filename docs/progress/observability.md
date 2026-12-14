@@ -85,7 +85,7 @@ Record outcomes (time to fire, time to resolve, surprises) at the bottom of this
 ## Known limitations
 
 - Single Prometheus, local volume, 7d retention; no remote storage, no HA.
-- Alertmanager has only a `null` receiver: alerts are visible in its UI, nothing is sent.
+- Alertmanager has a `null` receiver for every alert except `Watchdog` (webhook to the local `scripts/deadman.ts`, P1.3): alerts are visible in its UI, nothing is sent out. Inhibit rules since P1.1.
 - `/v1/metrics` is unauthenticated and on the same port as the API.
 - Thresholds (5% errors, 500 ms p99, 120 s outbox age) are guesses until P2 load tests.
 - Node.js default metrics carry a double prefix (`nodejs_nodejs_*`) because the app registers them with `prefix: "nodejs_"`. Renaming would change metric names; left as is.
@@ -311,7 +311,7 @@ Prometheus cannot scrape an exporter container; `pg_up`/`redis_up` disappear ins
 
 Redis answered `OOM` (at `maxmemory` with `noeviction`, `observability/prometheus/rules/redis.rules.yml`, P4.4). `noeviction` is deliberate: any evicting policy silently resets the rate limiter (`docs/progress/redis.md` → P4.4). Effects: `rag/answer`, review POST, `agent/ask` → 503 `RATE_LIMIT_UNAVAILABLE` (`RateLimiterUnavailable` fires too); list pages are not cached any more → uncached pages hit the PostgreSQL primary on every read (`Movies cache write failed` in API logs; `cache_requests_total` does not show it).
 1. `redis-cli INFO memory` (`used_memory_human`, `maxmemory_human`) and `redis-cli --bigkeys` / the census of `scripts/p4-redis-recon.sh`: what fills memory — list pages of many versions (write bursts), limiter buckets (many client IPs), foreign keys?
-2. Relief: raise `maxmemory` (`CONFIG SET`, then persist in `redis.conf`), or delete orphaned list pages of old versions (`SCAN` `movies:v1:list:v<old>:*` + `UNLINK`; they expire within 75 s anyway). Never switch to an evicting policy as a fix — it turns 503s into an unlimited billable endpoint.
+2. Relief: raise `maxmemory` (`CONFIG SET`, then persist in `redis.conf`), or delete orphaned list pages of old versions (`SCAN` `movies:v2:list:v<old>:*` + `UNLINK`; they expire within 75 s anyway). Never switch to an evicting policy as a fix — it turns 503s into an unlimited billable endpoint.
 3. Local Redis has `maxmemory 0` — this fires only if someone set a limit (e.g. a killed P4.4 drill: `CONFIG GET maxmemory`).
 
 ### PostgresReplicaReplayStalled
@@ -366,6 +366,13 @@ Prometheus cannot scrape the broker (`rabbitmq` or `rabbitmq-detailed` job). `Re
 1. Inspect (management UI → Queues → `reviews.generate.dlq` → Get messages, ack mode "Nack message requeue true"): `x-death[0].reason` = `rejected` (handler: invalid message, permanent error, attempts exhausted) or `delivery_limit` (repeated crashes before ack).
 2. Per `jobId`: `SELECT id, status, attempts, last_error FROM review_jobs WHERE id = '<jobId>';` — `failed`/`succeeded`/`superseded` = nothing to do; `queued`/`running` = stuck (review finding 1) → manual recovery SQL in `docs/progress/messaging.md` → P5.4 → Failure modes.
 3. Purge the DLQ once every message is accounted for (`rabbitmqctl purge_queue reviews.generate.dlq`).
+
+### ReviewJobsReconciled
+
+The worker's reconciliation (P5.4b, `src/workers/review-reconciliation.ts`) handled review jobs with no state change for 15 min in the last hour; label `action`: `requeued` (new `review.requested` via `message_outbox`) or `failed` (given up after 3 re-enqueues). Resolves by itself after 1h.
+1. Which jobs: worker log `Stuck review jobs reconciled` (`requeuedJobIds`, `failedJobIds`); or `SELECT id, status, attempts, reconcile_count, last_error, state_changed_at FROM review_jobs WHERE reconcile_count > 0 ORDER BY state_changed_at DESC LIMIT 20;`
+2. Why the message was lost: `MessageOutboxDeadLetters` (relay never published), `ReviewDeadLetterQueueNotEmpty` (broker delivery-limit), a deleted queue. Or not lost: `ReviewQueueBacklog` firing too = backlog older than 15 min (prefetch 1 on Ollama) → duplicates, no extra generations; `failed` then means a false failure after ≥ 45 min.
+3. `failed` jobs: the user can POST again (a failed job doesn't block a new one).
 
 ### ReviewQueueBacklog
 
@@ -433,6 +440,13 @@ An Envoy proxy of Gateway `movies` (kind) holds a certificate with < 20 days lef
 2. cert-manager: `kubectl -n cert-manager get pods`, controller log; Issuer `movies-ca` Ready (needs Secret `movies-ca`). Renew in place: Certificate status condition `Issuing=True` (`cmctl renew`). **Never delete Secret `movies-tls` under traffic** — 503 `NC` until reissued (P10.3/P10.4).
 3. Not movies-tls (still far from expiry): the metric is the minimum over all certificates, assumed to include Envoy's xDS client certificate from Envoy Gateway's certgen → re-run `deploy/k8s/platform/install.sh` (certgen Job) and restart the proxy.
 
+### EnvoyMetricsMissing
+
+A cluster (kind) remote-writes metrics but no Envoy target of Gateway `movies` is up for 5 min (2026-12-13; rule `envoy.rules.yml`). Either the edge is down (every request through :8443 fails) or it is not scraped (Envoy alerts and the "Edge — Envoy" dashboard row are blind). Silent when kind is off (host mode).
+1. Edge serving? `curl -sk -o /dev/null -w '%{http_code}\n' https://127.0.0.1:8443/v1/movies` → 200 = scrape problem only; otherwise edge down.
+2. Proxy pods: `kubectl -n envoy-gateway-system get pods -l gateway.envoyproxy.io/owning-gateway-name=movies` (Running/Ready?); controller `kubectl -n envoy-gateway-system logs deploy/envoy-gateway` (translation errors drop listeners).
+3. Scrape: agent targets (`kubectl -n monitoring port-forward deploy/prometheus-agent 9090` → `/targets`, job `envoy`): no target = discovery keep-rule no longer matches (pod labels `gateway.envoyproxy.io/owning-gateway-*` or port name `metrics` changed after an Envoy Gateway upgrade — `deploy/k8s/monitoring/prometheus.yml`); target down = scrape error (Role in `envoy-gateway-system`, port 19001).
+
 ### RateLimiterUnavailable
 
 Limiter calls to Redis fail; the two billable routes answer 503 `RATE_LIMIT_UNAVAILABLE` (fail-closed, owner decision P7.5). Cache paths and readiness are unaffected.
@@ -441,6 +455,40 @@ Limiter calls to Redis fail; the two billable routes answer 503 `RATE_LIMIT_UNAV
 3. Recovery is automatic when Redis answers again (client reconnects with jitter; the script reloads on `NOSCRIPT`).
 
 ---
+
+### Watchdog
+
+Always firing by design (`rules/watchdog.rules.yml`, P1.3). Alertmanager routes it to `node scripts/deadman.ts` on the host every minute (`group_interval`/`repeat_interval` 1m, `send_resolved: false`). The alarm is the **absence** of beats: the receiver prints `ALARM` after `DEADMAN_TIMEOUT_S` (180 s) without one.
+Expected detection: Alertmanager down → ~timeout (3 min); Prometheus down → Alertmanager keeps the last Watchdog until its `endsAt` (Prometheus sends 4 × max(eval interval, 1m) = 4 min ahead), so ~4 + 3 = ~7 min.
+1. `docker compose … ps prometheus alertmanager` — both up? Prometheus `/-/ready`, Alertmanager `/-/ready`.
+2. Prometheus UI → Alerts: `Watchdog` firing? If not, rule evaluation is broken (rule file not loaded, evaluation errors in `prometheus_rule_evaluation_failures_total`).
+3. Alertmanager: `alertmanager_notifications_failed_total{integration="webhook"}` / logs — webhook unreachable (`host.docker.internal:9099`)? Receiver not running?
+LAB: nobody watches the receiver; production uses an external heartbeat service in another failure domain.
+
+## Alert inventory (P1.0, 2026-12-12)
+
+Which alerts have been **seen firing live** (Prometheus/Alertmanager, not promtool). Sources: drill log below, `docs/progress/*.md`, and the owner's Prometheus query `count by (alertname) (count_over_time(ALERTS{alertstate="firing"}[7d]))` on 2026-12-12 (7d retention → older events invisible; the value is the number of distinct label sets, not a duration). promtool unit tests exist for every rule file; "not seen" means only "never observed live".
+
+| Alert | Live evidence | Status |
+| --- | --- | --- |
+| `Watchdog` (P1.3) | always firing; heartbeat loss detected live with Alertmanager stopped 2026-12-12 (ALARM 55 s after stop with a 60 s timeout) | ✅ (Prometheus-stopped case not run) |
+| `MoviesApiDown` | drill 2026-11-19 (fire 62 s pending, resolve ~10 s); ALERTS 7d | ✅ fired + resolved |
+| `RedisDown` | drill 2026-11-17 (62 s, resolve 20 s); ALERTS 7d | ✅ |
+| `CacheErrors` | drill 2026-11-17 (300 s, resolves after the 5m window); ALERTS 7d | ✅ |
+| `PostgresReplicaReplayStalled` | P3.6f 2026-12-11 (`postgres.md`); ALERTS 7d | ✅ |
+| `WorkerDown` | ALERTS 7d only — no drill record (likely the worker stopped during P2 runs; hypothesis) | ◐ fired, resolve/timing not recorded |
+| `RateLimiterUnavailable` | ALERTS 7d only — no drill record (likely P4.3 stalled-Redis drills; hypothesis) | ◐ |
+| `PostgresDown` | fired 2026-11-17 only as a **false positive** (exporter pointed at a non-existent DB) | ◐ real outage not seen → P1.2 |
+| `OutboxBacklogTooOld` | — | ⏳ P1.4 |
+| `HighErrorRatio`, `HighLatencyP99`, `MoviesListAvailabilityBudgetBurnFast/Slow`, `MoviesListLatencyBudgetBurnFast/Slow` | — | ⏳ P1.5 (fast only; slow burn needs hours/days) |
+| `PgPoolWaiting` | — (P3.5 lock drill: alert not recorded) | ⏳ candidate in P1.5 |
+| `OutboxBacklogStale`, `OutboxDeadLetters` | — | ⏳ not planned in P1 |
+| `RabbitMqDown`, `ReviewConsumersMissing`, `ReviewQueueBacklog`, `ReviewDeadLetterQueueNotEmpty`, `MessageOutboxBacklogTooOld/Stale`, `MessageOutboxDeadLetters`, `DocumentIngestFailures`, `DocumentIngestDeadLetterQueueNotEmpty`, `ReviewJobsReconciled` (P5.4b, 2026-12-13) | — (P5 live drills deferred) | ⏳ P5 open items |
+| `RagGenerationFailing`, `RagUpstreamRetries`, `RateLimitGlobalExhausted`, `RagAnswer*BudgetBurn*` | — (P7.6 drills deferred) | ⏳ P7 open items |
+| `RedisRejectingWritesOOM` | — (P4.4: not seen firing) | ⏳ P4 open items |
+| `PostgresReplicaLagHigh`, `PostgresReplicationSlotInactive`, `PostgresReplicationSlotRetainingWal`, `PostgresReplicationMetricsMissing` | — | ⏳ P3 open items |
+| `ExporterDown` | — | ⏳ cheap: stop one exporter (candidate in P1.2) |
+| `EnvoyCertExpiringSoon`, `EnvoyMetricsMissing` (2026-12-13) | — (kind only) | ⏳ P10 open items |
 
 ## Drill log
 
@@ -494,3 +542,32 @@ _(date · drill · fired after · resolved after · notes)_
   Also: `brew services stop` ended with "unexpected postmaster exit" → not a clean fast
   shutdown (hypothesis: launchd SIGTERM = smart shutdown, then SIGKILL); decide how to stop
   PG before the `PostgresDown` drill.
+- 2026-12-12 · P1.2 PostgreSQL stopped, run 1 (partial) · stop: `launchctl bootout
+  gui/$UID/homebrew.mxcl.postgresql@17 &` + 1 s later `pg_ctl stop -m fast` → clean stop in
+  ~1 s (no "unexpected postmaster exit"; launchd's `keepalive` defeated by the bootout) ·
+  down 07:20:46–07:24:21 UTC (3.5 min — shorter than planned) · `/readyz` 503 with
+  `postgres_write=down`, `postgres_read=up` (read target = replica, still running) ·
+  `PostgresDown` pending 16 s after stop → firing after 62 s; `OutboxBacklogStale` and
+  `MessageOutboxBacklogStale` firing after 122 s pending (~3.2 min after stop);
+  `HighErrorRatio` pending at +45 s, never fired (PG back before its `for: 5m`) · app
+  survived (2026-11-19 fix holds) · **finding: GET by id returned 500, not 503** —
+  connection-refused errors are not mapped by `fromDatabaseError` (`src/utils/errors.ts`
+  maps only `55P03`, statement timeout, pool timeouts) · not proven: inhibition (Alertmanager
+  checked before the Stale alerts fired: only `PostgresDown`), resolve timings (watcher
+  summary not captured). After `brew services start` the launchd label is
+  `sh.brew.postgresql@17` (was `homebrew.mxcl.…`) — check `launchctl list | grep postgres`
+  before the next bootout. Fix: refused/lost PG connections → 503 (`fromDatabaseError`,
+  unit-tested; not re-checked live — run 2 skipped by the owner).
+- 2026-12-12 · P1.1 inhibition, synthetic (owner) · posted `PostgresDown`,
+  `OutboxBacklogStale`, `HighErrorRatio` (label `drill=p1-1`) to `/api/v2/alerts` →
+  `OutboxBacklogStale suppressed inhibitedBy=1`, `PostgresDown` and `HighErrorRatio` active
+  (symptoms are never inhibited). Proves the Alertmanager config, not the timing in a real
+  outage.
+- 2026-12-12 · P1.3 Watchdog, Alertmanager stopped (owner, receiver with
+  `DEADMAN_TIMEOUT_S=60`) · first heartbeat 11 s after the receiver started (bound to
+  127.0.0.1 → `host.docker.internal` from the container reaches the host loopback on Docker
+  Desktop: hypothesis confirmed) · last beat 08:08:24, Alertmanager stopped 08:08:33 →
+  `ALARM` 08:09:28 (64 s after the last beat, 55 s after the stop) · started 08:09:32 →
+  `RECOVERED` 08:10:25 (53 s: Prometheus re-sends the firing Watchdog within its 1m resend
+  delay, `group_wait: 0s`). Not run: Prometheus-stopped case (expected ~4 min `endsAt` +
+  timeout; skipped by the owner).

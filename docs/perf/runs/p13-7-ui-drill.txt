@@ -1,0 +1,10 @@
+UI http://localhost:4200 (origin http://localhost:4200), user you@example.io
+PASS U1 GET / serves the app (200)
+PASS U1 index.html contains <app-root>
+PASS U1 deep link falls back to index.html (200)
+PASS U2 anonymous /me through the proxy (200)
+PASS U2 body is {user:null}
+PASS U2 Cache-Control (no-store)
+FAIL U3 login with the UI origin (expected 200, got 401)
+     login error: INVALID_CREDENTIALS
+SUMMARY: 1 failed (stopping: login failed — check AUTH_EMAIL / AUTH_PASSWORD in THIS shell)

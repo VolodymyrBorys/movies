@@ -45,6 +45,10 @@
 # RAG_NOT_CONFIGURED without RAG config is fine — the limiter runs before that check).
 # Redis is unpaused on exit (trap), even on Ctrl+C.
 set -uo pipefail
+# P12.5: PATCH needs an admin session, POST /v1/rag/answer viewer+ — AUTH_EMAIL + exported
+# AUTH_PASSWORD (scripts/lib/auth-session.sh). Login happens BEFORE the pause (it needs the
+# limiter, i.e. Redis); the session lookup during the pause is a PostgreSQL query, unaffected.
+source "$(dirname "$0")/lib/auth-session.sh"
 export LC_ALL=C   # printf %f: the owner's locale uses a decimal comma (2026-12-11 run)
 
 BASE_URL="${BASE_URL:-http://127.0.0.1:3000}"
@@ -80,6 +84,7 @@ metric() {  # sum of cache_requests_total{cache="movies_list",result=<r>} on the
 
 # --- preflight
 curl -fsS -o /dev/null "$BASE_URL/readyz" || { echo "API not ready at $BASE_URL" >&2; exit 1; }
+auth_login "$BASE_URL" || exit 1
 [[ "$(rc PING)" == PONG ]] || { echo "Redis PING failed at $REDIS_URL" >&2; exit 1; }
 LIST="$BASE_URL/v1/movies?limit=20&sort=desc"
 curl -fsS "$LIST" -o "$OUT/list.json" || { echo "list GET failed" >&2; exit 1; }
@@ -107,8 +112,8 @@ P1=$(( P0 + PAUSE_MS ))
 # --- probes, 200 ms into the pause, in parallel
 perl -MTime::HiRes=usleep -e 'usleep(200_000)'
 timed "by-id" "$BASE_URL/v1/movies/$A" &
-timed "patch" -X PATCH -H 'content-type: application/json' -d "{\"status\":\"$STATUS\"}" "$BASE_URL/v1/movies/$A" &
-timed "rag-answer" -X POST -H 'content-type: application/json' \
+timed "patch" -X PATCH "${AUTH_HEADERS[@]}" -H 'content-type: application/json' -d "{\"status\":\"$STATUS\"}" "$BASE_URL/v1/movies/$A" &
+timed "rag-answer" -X POST "${AUTH_HEADERS[@]}" -H 'content-type: application/json' \
   -d '{"question":"How does the outbox relay behave during a broker alarm?"}' "$BASE_URL/v1/rag/answer" &
 timed "readyz" "$BASE_URL/readyz" &
 curl -s --max-time 20 "$BASE_URL/readyz" -o "$OUT/readyz.json" &
@@ -137,4 +142,5 @@ grep '^list ' "$OUT/timed" | P0="$P0" P1="$P1" perl -ne '
             join(",", map { "$_×$c{$w}{$_}" } sort keys %{$c{$w}}) } }'
 echo
 echo "cache counters delta: hit +$(( ${HIT1%.*} - ${HIT0%.*} )) miss +$(( ${MISS1%.*} - ${MISS0%.*} )) error +$(( ${ERR1%.*} - ${ERR0%.*} ))"
+auth_logout "$BASE_URL"
 echo "raw timings: $OUT/timed"

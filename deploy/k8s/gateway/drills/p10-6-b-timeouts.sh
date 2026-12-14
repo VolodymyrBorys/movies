@@ -9,13 +9,19 @@
 #   2. starts `npm run k6:rollout` (100 req/s × 3 min via Envoy) in the background;
 #   3. at +30 s applies deploy/k8s/gateway (the route change happens under load);
 #   4. route status per parent; Envoy route timeouts + cluster names (admin port-forward);
-#   5. 5 × GET /v1/movies with `x-canary: always` → must land on the canary cluster;
+#   5. 5 × GET /v1/movies with `x-canary: always` + `x-canary-key` → must land on the canary
+#      cluster (2026-12-14: needs `export CANARY_KEY`, scripts/lib/canary-key.sh);
 #   6. one timed POST /v1/agent/ask (needs Ollama) → expected 200 (or the app's own error),
 #      not the edge 504 at 15 s;
 #   7. waits for k6 and prints its summary (pass = 0 failed).
 # Changes: only the HTTPRoute movies-api (rollback: `git checkout <prev> -- deploy/k8s/gateway/http-route.yaml`
 # and apply again). Output files: a fresh directory under $TMPDIR (printed at the end).
 set -uo pipefail
+# P12.5: POST /v1/agent/ask needs a session (viewer+) — AUTH_EMAIL + exported AUTH_PASSWORD
+# (scripts/lib/auth-session.sh); the kind api pods use the host DB (CLI-created user).
+source "$(dirname "$0")/../../../../scripts/lib/auth-session.sh"
+source "$(dirname "$0")/../../../../scripts/lib/canary-key.sh"
+canary_key_init || exit 1 # fail before any change if CANARY_KEY is unset
 
 CTX="${CTX:-kind-movies}"
 BASE_URL="${BASE_URL:-https://127.0.0.1:8443}"
@@ -37,7 +43,7 @@ fi
 OUT="$(mktemp -d "${TMPDIR:-/tmp}/p10-6-b.XXXXXX")"
 PIDS=()
 # ${arr[@]+...}: macOS /bin/bash 3.2 treats an empty array as unbound under `set -u`.
-cleanup() { for p in ${PIDS[@]+"${PIDS[@]}"}; do kill "$p" 2>/dev/null; done; }
+cleanup() { for p in ${PIDS[@]+"${PIDS[@]}"}; do kill "$p" 2>/dev/null; done; canary_key_cleanup; }
 trap cleanup EXIT
 
 ENVOY_POD="$(k -n envoy-gateway-system get pod \
@@ -84,10 +90,10 @@ echo "--- Envoy clusters of the route (membership = endpoints):"
 curl -s --get --data-urlencode 'filter=^cluster\.httproute/movies/movies-api/.*\.membership_total$' "$ADMIN/stats"
 
 echo
-echo "==> 5/7 5 × GET /v1/movies with x-canary: always"
+echo "==> 5/7 5 × GET /v1/movies with x-canary: always + x-canary-key"
 CANARY_BEFORE="$(curl -s --get --data-urlencode 'filter=^cluster\.httproute/movies/movies-api/rule/1\.upstream_rq_total$' "$ADMIN/stats" | awk '{print $2}')"
 for _ in 1 2 3 4 5; do
-  curl -sk -o /dev/null -w '%{http_code} ' -H 'x-canary: always' "$BASE_URL/v1/movies?limit=1"
+  curl -sk -o /dev/null -w '%{http_code} ' -H 'x-canary: always' "${CANARY_HEADERS[@]}" "$BASE_URL/v1/movies?limit=1"
 done
 echo
 CANARY_AFTER="$(curl -s --get --data-urlencode 'filter=^cluster\.httproute/movies/movies-api/rule/1\.upstream_rq_total$' "$ADMIN/stats" | awk '{print $2}')"
@@ -96,14 +102,16 @@ echo "rule/1 (canary-header) upstream_rq_total: ${CANARY_BEFORE:-absent} → ${C
 echo
 echo "==> 6/7 timed POST /v1/agent/ask (max 200 s)"
 START="$(date -u +%H:%M:%S)"
+auth_login "$BASE_URL" -k || exit 1
 RESULT="$(curl -sk --max-time 200 -o "$OUT/agent-body.json" \
   -w '%{http_code} %{time_total}' \
-  -H 'content-type: application/json' \
+  "${AUTH_HEADERS[@]}" -H 'content-type: application/json' \
   --data "{\"question\":\"$QUESTION\"}" \
   "$BASE_URL/v1/agent/ask")" || RESULT="$RESULT (curl exit $?)"
 echo "started $START UTC → http_code time_total: $RESULT"
 echo "--- response body (first 400 chars):"
 head -c 400 "$OUT/agent-body.json"; echo
+auth_logout "$BASE_URL" -k
 
 echo
 echo "==> 7/7 waiting for k6"

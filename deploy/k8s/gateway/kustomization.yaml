@@ -25,8 +25,13 @@ resources:
   - pki.yaml # P10.3: cert-manager Issuers/Certificates (needs cert-manager from install.sh)
   - gateway.yaml
   - http-route.yaml
+  - metrics-deny-filter.yaml # 2026-12-13: /v1/metrics → 404 at the edge (rule metrics-deny)
+  - web-route.yaml # P13.8: UI on the same origin (PathPrefix /)
   - http-redirect.yaml # P10.3 step c: http listener → 301 https
-  - backend-traffic-policy.yaml # P10.6 c: edge retries on the `reads` rule only
+  - backend-traffic-policy.yaml # P10.6 c: edge retries on the `reads` rule only; rate limits
+  # 2026-12-14: `x-canary` needs `x-canary-key`. Secret movies/canary-access-keys (owner, never
+  # in git) must exist before applying this kustomization — see the file header.
+  - canary-security-policy.yaml
 
 labels:
   - pairs:

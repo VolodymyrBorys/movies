@@ -157,14 +157,14 @@ export class PgService {
 
   async writeQuery<R extends QueryResultRow = QueryResultRow>(
     sql: string,
-    params?: any[],
+    params?: unknown[],
   ): Promise<QueryResult<R>> {
     return this.writePool.query<R>(sql, params);
   }
 
   async readQuery<R extends QueryResultRow = QueryResultRow>(
     sql: string,
-    params?: any[],
+    params?: unknown[],
   ): Promise<QueryResult<R>> {
     return this.readPool.query<R>(sql, params);
   }

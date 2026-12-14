@@ -1,4 +1,5 @@
-# App-owned route: everything on the Gateway's `https` listener → Service movies-api:3000.
+# App-owned route: /v1 on the Gateway's `https` listener → Service movies-api:3000 (P13.8: was
+# everything; the rest now goes to the UI, web-route.yaml).
 # P10.3: step b attached it to both listeners (HTTPS verified with no gap on :8080); step c
 # detached it from `http`, which now only redirects (gateway/http-to-https).
 # No matches = PathPrefix "/". Envoy sends to the Service's endpoints (pod IPs, via EDS), not
@@ -6,10 +7,14 @@
 #
 # P10.6 — rules split by request class so the edge can treat them differently (names are the
 # `sectionName` a BackendTrafficPolicy targets):
-#   default        everything not matched below, incl. all writes — short timeout, NEVER retried
-#   canary-header  `x-canary: always` → canary only (P10.5 b)
+#   default        every /v1 request not matched below, incl. all writes — short timeout, NEVER
+#                  retried. P13.8: PathPrefix /v1 + Exact /healthz, /readyz (was no match = "/");
+#                  everything else on the listener belongs to the UI (HTTPRoute movies-web)
+#   canary-header  `x-canary: always` + `x-canary-key` → canary only (P10.5 b; key 2026-12-14)
 #   reads          GET /v1/movies*, /v1/review-jobs* — idempotent, the only class retries may cover
 #   slow           POST /v1/rag/answer, /v1/agent/ask — long timeout, no retries (billable/GPU)
+#   events         GET /v1/review-events/* — live review text (SSE, 2026-12-13): long timeout, no
+#                  retries (a retried stream would only restart it), no rate limit policy
 # Rules keep their index (EG names Envoy clusters httproute/movies/movies-api/rule/<index>):
 # new rules are appended, so rule/0 (default) and rule/1 (canary-header) keep their stats.
 #
@@ -23,12 +28,14 @@
 # does not matter. A rule with a longer path or a method beats one with only a header, so
 # canary-header mirrors every path/method match of the other rules plus the header.
 #
-# Canary weights are repeated in every weighted rule (default, reads, slow): a drill patches
-# /spec/rules/{0,2,3}/backendRefs/1/weight together.
+# Canary weights are repeated in every weighted rule (default, reads, slow, events): a drill
+# patches /spec/rules/{0,2,3,4}/backendRefs/1/weight together.
 #
-# LAB: simplified — /healthz, /readyz and /v1/metrics are reachable from outside, as they were
-# through the NodePort. Production would route only the public API and keep probes and metrics
-# internal (separate path matches, or a separate internal listener).
+#   metrics-deny   Exact /v1/metrics → 404 from Envoy itself (2026-12-13), no backend
+#
+# LAB: simplified — /healthz and /readyz are reachable from outside, as they were through the
+# NodePort (drills use them). Production would keep probes internal too (separate internal
+# listener). /v1/metrics is blocked at the edge since 2026-12-13 (rule metrics-deny).
 apiVersion: gateway.networking.k8s.io/v1
 kind: HTTPRoute
 metadata:
@@ -50,6 +57,12 @@ spec:
     - name: default
       timeouts:
         request: 10s
+      matches:
+        - path: { type: PathPrefix, value: /v1 }
+        # Probes stay with the API through the edge, as before P13.8: drills check
+        # `$BASE_URL/readyz` (p3-*, p4-*, p12-*); via the UI route it would answer index.html, 200.
+        - path: { type: Exact, value: /healthz }
+        - path: { type: Exact, value: /readyz }
       backendRefs:
         - name: movies-api
           port: 3000
@@ -62,8 +75,10 @@ spec:
     # P10.5 b — header route: `x-canary: always` → canary only, to smoke-test it before it gets
     # any weight. Requires deploy/k8s/canary applied and Ready first. One timeout for all its
     # matches (the longest, so agent/RAG calls to the canary are not cut).
-    # LAB: simplified — any client can send the header; production restricts it (internal
-    # listener, or strip it at the edge for external traffic).
+    # 2026-12-14: restricted — Envoy requires `x-canary-key` on this rule (401 without it, key
+    # stripped before the upstream; canary-security-policy.yaml) and rate-limits it to 10 req/s
+    # per match (backend-traffic-policy.yaml movies-api-canary). Rule name = the policies'
+    # sectionName: renaming it detaches both. LAB: static shared key, still on the public listener.
     - name: canary-header
       timeouts:
         request: 160s
@@ -79,6 +94,12 @@ spec:
           headers: [{ name: x-canary, value: always }]
         - path: { type: Exact, value: /v1/agent/ask }
           method: POST
+          headers: [{ name: x-canary, value: always }]
+        - path: { type: Exact, value: /v1/agent/ask/stream }
+          method: POST
+          headers: [{ name: x-canary, value: always }]
+        - path: { type: PathPrefix, value: /v1/review-events }
+          method: GET
           headers: [{ name: x-canary, value: always }]
         - headers: [{ name: x-canary, value: always }]
       backendRefs:
@@ -107,6 +128,11 @@ spec:
           method: POST
         - path: { type: Exact, value: /v1/agent/ask }
           method: POST
+        # SSE answer of the same run (2026-12-13): without this match it falls into `default`
+        # (PathPrefix /v1, 10 s) and Envoy cuts the stream mid-answer. The 160 s cap covers the
+        # whole stream; the app sends a ": ping" every 15 s, far below Envoy's 5 min idle timeout.
+        - path: { type: Exact, value: /v1/agent/ask/stream }
+          method: POST
       backendRefs:
         - name: movies-api
           port: 3000
@@ -114,3 +140,36 @@ spec:
         - name: movies-api-canary
           port: 3000
           weight: 0
+    # Live review text (2026-12-13, src/modules/reviews/review-events.ts): without this rule the
+    # stream falls into `default` (PathPrefix /v1, 10 s) and Envoy cuts it. Own prefix, not
+    # /v1/review-jobs/:id/events: `reads` (PathPrefix /v1/review-jobs, 10 s, retries) would win
+    # by prefix, and regex precedence is implementation-specific. The app closes each stream at
+    # 150 s (EventSource reconnects with Last-Event-ID), heartbeats every 15 s (≪ Envoy's 5 min
+    # idle timeout); 160 s here is the backstop. Appended as rule/4: earlier indices unchanged.
+    - name: events
+      timeouts:
+        request: 160s
+      matches:
+        - path: { type: PathPrefix, value: /v1/review-events }
+          method: GET
+      backendRefs:
+        - name: movies-api
+          port: 3000
+          weight: 90
+        - name: movies-api-canary
+          port: 3000
+          weight: 0
+    # 2026-12-13 — metrics stay internal: Envoy answers 404 itself (metrics-deny-filter.yaml), no
+    # backend. Exact beats `default`'s PathPrefix /v1 and `canary-header`'s header-only match, so
+    # `x-canary: always` doesn't bypass it. Any method (no method match). Appended as rule/5.
+    # LAB: Exact only — the API serves metrics on /v1/metrics only; a new metrics path needs a
+    # match here too.
+    - name: metrics-deny
+      matches:
+        - path: { type: Exact, value: /v1/metrics }
+      filters:
+        - type: ExtensionRef
+          extensionRef:
+            group: gateway.envoyproxy.io
+            kind: HTTPRouteFilter
+            name: metrics-deny

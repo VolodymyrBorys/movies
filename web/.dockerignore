@@ -1,0 +1,17 @@
+# Allow-list (as the API image): only what the build needs reaches the Docker daemon.
+*
+!package.json
+!package-lock.json
+!angular.json
+!tsconfig.json
+!tsconfig.app.json
+!.postcssrc.json
+!public/
+!src/
+!nginx/
+
+# Re-excluded inside the allowed directories (later rules win).
+src/**/*.spec.ts
+src/**/test-helpers.ts
+**/.env*
+**/.DS_Store

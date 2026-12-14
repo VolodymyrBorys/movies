@@ -20,7 +20,7 @@
 #   2. Persistence: RDB `save` on (default 3600 1 300 100 60 10000), AOF off → a restart
 #      restores cache pages, the version key and rate-limit buckets from the last snapshot.
 #   3. role master, 0 replicas.
-#   4. Keys: one `movies:list:version` without TTL; `movies:v1:list:*` pages with TTL ≤ 75 s,
+#   4. Keys: one `movies:list:version` without TTL; `movies:v2:list:*` pages with TTL ≤ 75 s,
 #      mostly of the current version; `rl:{…}` buckets only if a billable endpoint was hit in
 #      the last minutes. Orphaned pages (older versions) only within ≤ 75 s after a write.
 #   5. Clients: API + worker (node-redis; lib-name set if Redis ≥ 7.2) + redis_exporter.
@@ -100,7 +100,7 @@ rc --scan --count 1000 > "$KEYS_FILE"
 section "key census (SCAN of this db: $(wc -l < "$KEYS_FILE" | tr -d ' ') keys)"
 perl -ne 'chomp; my $p;
   if (/^rl:\{([^}]*)\}:(ip|global)/) { $p = "rl:{$1}:$2*" }
-  elsif (/^movies:v1:list:/)         { $p = "movies:v1:list:*" }
+  elsif (/^movies:v2:list:/)         { $p = "movies:v2:list:*" }
   else { my @s = split /:/; $p = @s > 2 ? "$s[0]:$s[1]:*" : $_ }
   $c{$p}++; END { printf "  %7d  %s\n", $c{$_}, $_ for sort { $c{$b} <=> $c{$a} } keys %c }' "$KEYS_FILE"
 
@@ -109,7 +109,7 @@ VER="$(rc GET movies:list:version)"
 echo "  value: ${VER:-<missing>}  ttl: $(rc TTL movies:list:version) (-1 = no TTL, -2 = missing)"
 
 section "list pages by version (current vs orphaned)"
-grep '^movies:v1:list:' "$KEYS_FILE" | CUR="$VER" perl -ne '
+grep '^movies:v2:list:' "$KEYS_FILE" | CUR="$VER" perl -ne '
   $c{$1}++ if /:list:v([^:]+):/;
   END { print "  (none)\n" unless %c;
         printf "  %7d  v%s  %s\n", $c{$_}, $_, ($_ eq $ENV{CUR} ? "<- current" : "orphaned")
@@ -132,7 +132,7 @@ sample_class() {
 }
 
 section "sampled keys (≤ $SAMPLE per class)"
-sample_class "list pages" '^movies:v1:list:'
+sample_class "list pages" '^movies:v2:list:'
 sample_class "rate-limit buckets" '^rl:\{'
 sample_class "other" '^([^mr]|m[^o]|r[^l]|movies:[^v]|movies:v[^1])'
 

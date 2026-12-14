@@ -1,0 +1,14 @@
+# Accepted findings for the CI trivy gate (.github/workflows/ci.yml, job `image`; P11, owner 2026-12-13).
+#
+# The gate fails on CRITICAL vulnerabilities that have a fix (--ignore-unfixed) in movies:ci
+# and movies-web:ci. An entry here is a risk acceptance, not a fix. Rules:
+# - one ID per line, with `exp:YYYY-MM-DD` (trivy reports the finding again after that date);
+# - the line above it says which package/image, why it does not apply or cannot be fixed yet,
+#   who accepted it and when;
+# - prefer bumping the dependency or the base image digest; remove the entry once fixed.
+#
+# Example:
+# # cross-spawn 7.0.6 (movies:ci, node-pkg): Windows-only path; owner, 2026-12-13
+# CVE-0000-00000 exp:2027-01-31
+#
+# Empty on purpose: entries are added only from a real CI/local scan result, never guessed.

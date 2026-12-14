@@ -209,7 +209,7 @@ kubectl -n movies get externalsecret eso-demo                                   
 | `node` | Node 26.13.1 (= Dockerfile base) → `npm ci`, `npx tsc -p .`, `npm test`, `npm run k6:typecheck` |
 | `promtool` | `check rules` + `test rules` in `prom/prometheus:v3.4.0` (digest) |
 | `k8s` | kubeconform v0.8.0 (sha256-verified download) + runner's kubectl → `npm run k8s:validate` |
-| `image` | `docker build` (no push, D2 = a) + trivy 0.77.0 from its image (digest), HIGH/CRITICAL, **report only** (`--exit-code 0`) |
+| `image` | `docker build` of `movies:ci` + `movies-web:ci` (no push, D2 = a) + trivy 0.77.0 from its image (digest), one DB cache per job: per image a HIGH/CRITICAL **report** (`--exit-code 0`), then a **gate** (2026-12-13, owner): `--severity CRITICAL --ignore-unfixed --ignorefile .trivyignore --exit-code 1` on every PR/push (option A); the UI gate runs even if the API gate failed |
 | `tofu` | `fmt -check -recursive infra`; `init -backend=false -lockfile=readonly` + `validate` for `bootstrap`, `envs/kind`, `envs/aws-emulated` |
 | `tofu-plan-aws-emulated` | Moto service container (same digest as `infra/local/compose.yml`, `5050:5000`), local backend via a generated `ci_backend_override.tf`, `plan -out` (not uploaded) — moved to `infra.yml` in P11.6 (§8) |
 
@@ -222,7 +222,7 @@ kubectl -n movies get externalsecret eso-demo                                   
 - Assistant, before commit: workflow YAML parses (6 jobs); local `promtool check rules` + `test rules` SUCCESS (local promtool 3.16.0, CI uses 3.4.0); `tofu fmt -check -recursive infra` exit 0.
 - PR #17 (`p11-iac` → `master`, merged by the owner): run on `667fbba` **success**, all six jobs green (job list and durations via the public GitHub API: kubeconform 8 s, promtool 25 s, node 25 s, tofu validate 33 s, plan 33 s, image + trivy 44 s). The `push` run on `master` (`924990e`) was still running when checked.
 - `plan` summary: `Plan: 5 to add, 0 to change, 0 to destroy.` — read by the owner in the `infra` run 48093549409 (`gh run view --log`, 2026-12-08), the plan job that moved there from `ci.yml`.
-- **Not verified:** the deliberate red run (format error → `tofu` job fails); trivy findings in CI (job is report-only, so green says nothing about vulnerabilities); trivy gate not decided (proposal: `--severity CRITICAL --ignore-unfixed --exit-code 1` + `.trivyignore` with a reason per accepted CVE, after reading the first report).
+- **Not verified:** the deliberate red run (format error → `tofu` job fails); trivy findings in CI before the gate (report-only runs); **trivy gate (2026-12-13) not yet run on GitHub** — flags checked against local trivy 0.77.0 `--help` only, YAML parsed; `.trivyignore` is empty on purpose (no current scan available to the assistant: the sandbox cannot download the trivy DB). Expected first-run risk: a fixable CRITICAL (e.g. cross-spawn in `movies:ci`, 2026-12-04 scan) turns the job red → fix or a reasoned, expiring `.trivyignore` entry. Trade-off accepted: the daily DB can turn CI red without a code change.
 
 ## 8. CD: reviewed plan → approval → apply (P11.6)
 

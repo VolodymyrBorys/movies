@@ -23,10 +23,15 @@ const RateLimitEnvSchema = z.object({
   // cap (AGENT_MAX_CONCURRENT) bounds load, this bounds one client. LAB: guesses.
   RATE_LIMIT_AGENT_ASK_PER_IP_PER_MIN: perMinute.default(6),
   RATE_LIMIT_AGENT_ASK_GLOBAL_PER_MIN: perMinute.default(20),
+  // Login (P12.3, threat T1/T12): online guessing per IP + a global cap well below what the
+  // scrypt threadpool sustains (~20 hashes/s per process, measured P12.2) — a login storm
+  // must not starve other threadpool users. LAB: guesses.
+  RATE_LIMIT_LOGIN_PER_IP_PER_MIN: perMinute.default(10),
+  RATE_LIMIT_LOGIN_GLOBAL_PER_MIN: perMinute.default(300),
 });
 
 /** Rate-limited routes; the value is the metric label and part of the Redis key. */
-export const RATE_LIMITED_ROUTES = ["rag_answer", "movie_review", "agent_ask"] as const;
+export const RATE_LIMITED_ROUTES = ["rag_answer", "movie_review", "agent_ask", "auth_login"] as const;
 export type RateLimitedRoute = (typeof RATE_LIMITED_ROUTES)[number];
 
 export interface RouteLimits {
@@ -63,6 +68,10 @@ export function loadRateLimitConfig(source: NodeJS.ProcessEnv): RateLimitConfig 
     agent_ask: Object.freeze({
       perClient: policy(env.RATE_LIMIT_AGENT_ASK_PER_IP_PER_MIN),
       global: policy(env.RATE_LIMIT_AGENT_ASK_GLOBAL_PER_MIN),
+    }),
+    auth_login: Object.freeze({
+      perClient: policy(env.RATE_LIMIT_LOGIN_PER_IP_PER_MIN),
+      global: policy(env.RATE_LIMIT_LOGIN_GLOBAL_PER_MIN),
     }),
   });
 }

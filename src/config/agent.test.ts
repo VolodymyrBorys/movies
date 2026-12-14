@@ -6,7 +6,7 @@ describe("loadAgentConfig", () => {
     expect(loadAgentConfig({})).toEqual({
       ollamaUrl: "http://127.0.0.1:11434",
       chatModel: "qwen3:8b",
-      think: "on",
+      think: "off",
       turnTimeoutMs: 45_000,
       numCtx: 8_192,
       deadlineMs: 150_000,

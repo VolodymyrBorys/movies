@@ -139,6 +139,18 @@ describe("OllamaChatClient request", () => {
   });
 
   it.each([
+    ["off", true, true],
+    ["on", false, false],
+    ["omit", true, true],
+  ] as const)("a per-call think overrides the client mode (%s → request %s → %s)", async (mode, override, expected) => {
+    const { client: c, calls } = client(async () => json(200, ollamaResponse()), { think: mode });
+
+    await c.chat({ messages: USER, think: override });
+
+    expect((calls[0] as Call).body["think"]).toBe(expected);
+  });
+
+  it.each([
     ["off", false],
     ["omit", undefined],
   ] as const)("think=%s sends think=%s", async (think, expected) => {
@@ -375,5 +387,103 @@ describe("parseToolCall", () => {
   it("passes non-string arguments through for the registry to validate", () => {
     expect(parseToolCall("listMovies", null)).toEqual({ name: "listMovies", ok: true, arguments: null });
     expect(parseToolCall("listMovies", [1])).toEqual({ name: "listMovies", ok: true, arguments: [1] });
+  });
+});
+
+describe("OllamaChatClient streaming (onContentDelta)", () => {
+  const MESSAGES: ChatMessage[] = [{ role: "user", content: "Hi" }];
+
+  /** NDJSON body delivered in the given raw pieces (a line may be split across pieces). */
+  function streamed(pieces: string[]): Response {
+    const encoder = new TextEncoder();
+    return new Response(
+      new ReadableStream<Uint8Array>({
+        start(controller) {
+          for (const piece of pieces) controller.enqueue(encoder.encode(piece));
+          controller.close();
+        },
+      }),
+      { status: 200, headers: { "content-type": "application/x-ndjson" } },
+    );
+  }
+
+  const line = (value: unknown) => `${JSON.stringify(value)}\n`;
+  const doneLine = line({
+    message: { role: "assistant", content: "" },
+    done: true,
+    done_reason: "stop",
+    prompt_eval_count: 40,
+    eval_count: 7,
+  });
+
+  it("sends stream: true, emits text deltas in order and returns the assembled turn", async () => {
+    const first = line({ message: { role: "assistant", content: "", thinking: "hmm" }, done: false });
+    const hello = line({ message: { role: "assistant", content: "Hel" }, done: false });
+    const world = line({ message: { role: "assistant", content: "lo!" }, done: false });
+    // "Hel" line split in the middle of the JSON: must still be parsed once complete.
+    const { client: chat, calls } = client(async () =>
+      streamed([first, hello.slice(0, 10), hello.slice(10) + world, doneLine]),
+    );
+    const deltas: string[] = [];
+
+    const result = await chat.chat({ messages: MESSAGES, onContentDelta: (text) => deltas.push(text) });
+
+    expect(calls[0]!.body.stream).toBe(true);
+    expect(deltas).toEqual(["Hel", "lo!"]);
+    expect(result.content).toBe("Hello!");
+    expect(result.thinkingLength).toBe(3);
+    expect(result.usage).toEqual({ promptTokens: 40, outputTokens: 7 });
+    expect(result.doneReason).toBe("stop");
+  });
+
+  it("collects tool calls from the stream (no text delta for them)", async () => {
+    const call = line({
+      message: { role: "assistant", content: "", tool_calls: [{ function: { name: "listMovies", arguments: { limit: 3 } } }] },
+      done: false,
+    });
+    const { client: chat } = client(async () => streamed([call, doneLine]));
+    const deltas: string[] = [];
+
+    const result = await chat.chat({ messages: MESSAGES, tools: TOOLS, onContentDelta: (t) => deltas.push(t) });
+
+    expect(deltas).toEqual([]);
+    expect(result.toolCalls).toEqual([{ name: "listMovies", ok: true, arguments: { limit: 3 } }]);
+  });
+
+  it("keeps stream: false without a callback", async () => {
+    const { client: chat, calls } = client(async () => json(200, ollamaResponse({}, { content: "x" })));
+    await chat.chat({ messages: MESSAGES });
+    expect(calls[0]!.body.stream).toBe(false);
+  });
+
+  it("an error line after the 200 is a retryable model error", async () => {
+    const { client: chat } = client(async () =>
+      streamed([line({ message: { content: "par" }, done: false }), line({ error: "runner crashed" })]),
+    );
+
+    const error = await chat.chat({ messages: MESSAGES, onContentDelta: () => {} }).catch((e: unknown) => e);
+
+    expect(error).toBeInstanceOf(AgentModelError);
+    expect((error as AgentModelError).retryable).toBe(true);
+    expect((error as AgentModelError).message).toContain("runner crashed");
+  });
+
+  it("a stream that ends without done is a retryable model error", async () => {
+    const { client: chat } = client(async () => streamed([line({ message: { content: "cut" }, done: false })]));
+
+    const error = await chat.chat({ messages: MESSAGES, onContentDelta: () => {} }).catch((e: unknown) => e);
+
+    expect(error).toBeInstanceOf(AgentModelError);
+    expect((error as AgentModelError).retryable).toBe(true);
+  });
+
+  it("a malformed line is a non-retryable invalid_response", async () => {
+    const { client: chat } = client(async () => streamed(["not json\n"]));
+
+    const error = await chat.chat({ messages: MESSAGES, onContentDelta: () => {} }).catch((e: unknown) => e);
+
+    expect(error).toBeInstanceOf(AgentModelError);
+    expect((error as AgentModelError).kind).toBe("invalid_response");
+    expect((error as AgentModelError).retryable).toBe(false);
   });
 });

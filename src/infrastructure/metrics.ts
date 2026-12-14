@@ -132,6 +132,110 @@ for (const table of OUTBOX_RETENTION_TABLES) {
   }
 }
 
+// --- Auth (P12.6) -------------------------------------------------------------
+// Outcome only, never the reason: /v1/metrics is reachable without auth, and a counter split
+// by unknown_user / wrong_password would let an attacker test whether an email exists by
+// watching which series moves (enumeration, threat T3). Reasons are in the logs only.
+// Rate-limited logins are in rate_limit_decisions_total{route="auth_login"}.
+export const AUTH_LOGIN_OUTCOMES = ["success", "failure"] as const;
+export type AuthLoginOutcome = (typeof AUTH_LOGIN_OUTCOMES)[number];
+
+export const authLoginsTotal = new Counter({
+  name: "auth_logins_total",
+  help: "Login attempts that reached the credential check, by outcome",
+  labelNames: ["outcome"] as const,
+  registers: [metricsRegistry],
+});
+
+for (const outcome of AUTH_LOGIN_OUTCOMES) authLoginsTotal.inc({ outcome }, 0);
+
+// Session cleanup (worker, P12.6): same run outcomes as outbox retention.
+export const authSessionsCleanupDeletedTotal = new Counter({
+  name: "auth_sessions_cleanup_deleted_total",
+  help: "Expired sessions deleted by the worker's cleanup (past their absolute expiry)",
+  registers: [metricsRegistry],
+});
+
+export const authSessionsCleanupRunsTotal = new Counter({
+  name: "auth_sessions_cleanup_runs_total",
+  help: "Session cleanup runs by outcome",
+  labelNames: ["outcome"] as const,
+  registers: [metricsRegistry],
+});
+
+authSessionsCleanupDeletedTotal.inc(0);
+for (const outcome of OUTBOX_RETENTION_OUTCOMES) authSessionsCleanupRunsTotal.inc({ outcome }, 0);
+
+// --- Write idempotency (P10.7) ---------------------------------------------------
+// Only requests that carried an Idempotency-Key. A duplicate that timed out waiting for an
+// in-flight original (lock_timeout → 503 RESOURCE_LOCKED) is not counted here: it shows up
+// in http_requests_total as a 503 on the route.
+export const IDEMPOTENCY_ROUTES = ["movies_create", "movies_update", "movies_delete"] as const;
+export type IdempotencyRoute = (typeof IDEMPOTENCY_ROUTES)[number];
+
+export const IDEMPOTENCY_OUTCOMES = [
+  "executed", // first request: written and its 2xx outcome stored with the key
+  "replayed", // a stored outcome was returned, nothing written
+  "not_stored", // the request ended without a 2xx (404/412): key released, nothing written
+  "key_reused", // same key, different request → 422
+] as const;
+export type IdempotencyOutcome = (typeof IDEMPOTENCY_OUTCOMES)[number];
+
+export const idempotencyRequestsTotal = new Counter({
+  name: "idempotency_requests_total",
+  help: "Write requests with an Idempotency-Key, by route and outcome",
+  labelNames: ["route", "outcome"] as const,
+  registers: [metricsRegistry],
+});
+
+for (const route of IDEMPOTENCY_ROUTES) {
+  for (const outcome of IDEMPOTENCY_OUTCOMES) idempotencyRequestsTotal.inc({ route, outcome }, 0);
+}
+
+// Expired-key cleanup (worker, P10.7 d): same run outcomes as outbox retention.
+export const idempotencyKeysCleanupDeletedTotal = new Counter({
+  name: "idempotency_keys_cleanup_deleted_total",
+  help: "Expired idempotency keys deleted by the worker's cleanup",
+  registers: [metricsRegistry],
+});
+
+export const idempotencyKeysCleanupRunsTotal = new Counter({
+  name: "idempotency_keys_cleanup_runs_total",
+  help: "Idempotency key cleanup runs by outcome",
+  labelNames: ["outcome"] as const,
+  registers: [metricsRegistry],
+});
+
+idempotencyKeysCleanupDeletedTotal.inc(0);
+for (const outcome of OUTBOX_RETENTION_OUTCOMES) idempotencyKeysCleanupRunsTotal.inc({ outcome }, 0);
+
+// --- Review job reconciliation (worker, P5.4b) ------------------------------------
+// Any increase means a review job lost its broker message (or waited behind a backlog longer
+// than the staleness threshold): look at the DLQ, the relay's dead-lettered outbox rows and
+// the queue backlog. Same run outcomes as outbox retention.
+export const REVIEW_RECONCILIATION_ACTIONS = [
+  "requeued", // new review.requested written to message_outbox, job back to queued
+  "failed", // re-enqueue limit reached: job failed, a new POST may create a new one
+] as const;
+export type ReviewReconciliationAction = (typeof REVIEW_RECONCILIATION_ACTIONS)[number];
+
+export const reviewReconciliationTotal = new Counter({
+  name: "review_reconciliation_total",
+  help: "Stuck review jobs handled by the worker's reconciliation, by action",
+  labelNames: ["action"] as const,
+  registers: [metricsRegistry],
+});
+
+export const reviewReconciliationRunsTotal = new Counter({
+  name: "review_reconciliation_runs_total",
+  help: "Review job reconciliation runs by outcome",
+  labelNames: ["outcome"] as const,
+  registers: [metricsRegistry],
+});
+
+for (const action of REVIEW_RECONCILIATION_ACTIONS) reviewReconciliationTotal.inc({ action }, 0);
+for (const outcome of OUTBOX_RETENTION_OUTCOMES) reviewReconciliationRunsTotal.inc({ outcome }, 0);
+
 // --- Worker process (P5.5): message_outbox relay and review consumer ---------
 // Recorded only in the worker (service="movies-worker"); the API exposes them at 0.
 // Value lists mirror src/workers/outbox-relay.ts and src/workers/review-handler.ts (kept
@@ -237,6 +341,53 @@ for (const result of MESSAGE_OUTBOX_PUBLISH_RESULTS) messageOutboxPublishTotal.i
 for (const result of MESSAGE_OUTBOX_EVENT_RESULTS) messageOutboxEventsTotal.inc({ result }, 0);
 for (const outcome of REVIEW_DELIVERY_OUTCOMES) reviewDeliveriesTotal.inc({ outcome }, 0);
 for (const outcome of ["ok", "error"] as const) reviewGenerationDuration.zero({ outcome });
+
+// Live review text (2026-12-13, src/modules/reviews/review-stream.ts + review-events.ts).
+// Worker side: appends to the per-job Redis Stream. skipped = Redis not connected.
+export const REVIEW_STREAM_PUBLISH_OUTCOMES = ["ok", "error", "skipped"] as const;
+export type ReviewStreamPublishOutcome = (typeof REVIEW_STREAM_PUBLISH_OUTCOMES)[number];
+
+export const reviewStreamPublishTotal = new Counter({
+  name: "review_stream_publish_total",
+  help: "Appends of live review text to Redis Streams (worker), by outcome",
+  labelNames: ["outcome"] as const,
+  registers: [metricsRegistry],
+});
+
+// API side: SSE sessions of GET /v1/review-events/:id.
+export const REVIEW_STREAM_SESSION_OUTCOMES = [
+  "done", // terminal job state sent (from PostgreSQL)
+  "not_found", // job missing (before or during the stream)
+  "cap", // closed at the per-connection time cap; EventSource reconnects with Last-Event-ID
+  "client_closed", // the client went away
+  "shutdown", // API shutting down
+  "busy", // refused: too many open streams in this process (503, no stream)
+] as const;
+export type ReviewStreamSessionOutcome = (typeof REVIEW_STREAM_SESSION_OUTCOMES)[number];
+
+export const reviewStreamSessionsTotal = new Counter({
+  name: "review_stream_sessions_total",
+  help: "Live review text SSE sessions by how they ended",
+  labelNames: ["outcome"] as const,
+  registers: [metricsRegistry],
+});
+
+export const reviewStreamConnections = new Gauge({
+  name: "review_stream_connections",
+  help: "Open live review text SSE connections in this process",
+  registers: [metricsRegistry],
+});
+
+// Redis read failures while tailing (the stream degrades to PostgreSQL checks only).
+export const reviewStreamReadErrorsTotal = new Counter({
+  name: "review_stream_read_errors_total",
+  help: "Failed Redis reads of live review text (API)",
+  registers: [metricsRegistry],
+});
+
+for (const outcome of REVIEW_STREAM_PUBLISH_OUTCOMES) reviewStreamPublishTotal.inc({ outcome }, 0);
+for (const outcome of REVIEW_STREAM_SESSION_OUTCOMES) reviewStreamSessionsTotal.inc({ outcome }, 0);
+reviewStreamReadErrorsTotal.inc(0);
 
 // --- RAG -------------------------------------------------------------------
 // Stage values mirror RagStage in src/modules/rag/rag.errors.ts (kept literal here so

@@ -8,6 +8,7 @@ vi.mock("../../infrastructure/logger.ts", async () => {
 
 import { movieReviewGenerationService } from "../rag/generation/movie-review-generation.service.ts";
 import { RagUpstreamError } from "../rag/rag.errors.ts";
+import { OllamaReviewGenerator } from "./ollama-review-generator.ts";
 import {
   createReviewGenerator,
   FAKE_REVIEW_MODEL,
@@ -17,6 +18,16 @@ import {
 const MOVIE = { title: "Heat", description: null, releaseYear: 1995, durationMinutes: 170 };
 
 describe("FakeReviewGenerator", () => {
+  it("streams word-sized pieces through onDelta that add up to the review", async () => {
+    const generator = new FakeReviewGenerator({ latencyMs: 0, failureRate: 0, random: () => 0.9 });
+    const pieces: string[] = [];
+
+    const result = await generator.generate({ ...MOVIE, onDelta: (text) => pieces.push(text) });
+
+    expect(pieces.length).toBeGreaterThan(1);
+    expect(pieces.join("")).toBe(result.review);
+  });
+
   it("returns a fake review when the draw is above the failure rate", async () => {
     const generator = new FakeReviewGenerator({ latencyMs: 0, failureRate: 0.5, random: () => 0.9 });
 
@@ -47,8 +58,14 @@ describe("FakeReviewGenerator", () => {
 });
 
 describe("createReviewGenerator", () => {
-  it("stub → the real review service (Gemini stub on)", () => {
-    expect(createReviewGenerator({ kind: "stub" })).toBe(movieReviewGenerationService);
+  it("gemini → the real review service (Gemini stub on)", () => {
+    expect(createReviewGenerator({ kind: "gemini" })).toBe(movieReviewGenerationService);
+  });
+
+  it("ollama → OllamaReviewGenerator", () => {
+    expect(
+      createReviewGenerator({ kind: "ollama", url: "http://127.0.0.1:11434", model: "qwen3:8b", timeoutMs: 60_000 }),
+    ).toBeInstanceOf(OllamaReviewGenerator);
   });
 
   it("fake → FakeReviewGenerator", () => {

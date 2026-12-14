@@ -1,0 +1,109 @@
+<section class="border-border bg-surface rounded-lg border p-6" aria-labelledby="ask-heading">
+  <h1 id="ask-heading" class="mb-1 text-xl font-semibold">Ask the movies agent</h1>
+  <p class="text-muted mb-4 text-sm">
+    A local model (Ollama) answers using the movie catalogue and the knowledge base. The answer
+    appears as it is written; the whole run usually takes 10–60 seconds.
+  </p>
+
+  <form [formGroup]="form" (ngSubmit)="submit()" novalidate>
+    <label for="question" class="mb-1 block text-sm font-medium">Question</label>
+    <textarea
+      id="question"
+      formControlName="question"
+      rows="4"
+      [attr.maxlength]="maxLength"
+      [attr.aria-invalid]="form.controls.question.touched && form.controls.question.invalid"
+      aria-describedby="question-hint"
+      class="border-border focus-visible:ring-primary w-full rounded-md border px-3 py-2 focus-visible:ring-2 focus-visible:outline-none"
+      placeholder="e.g. Which movies were added most recently?"
+    ></textarea>
+    <p id="question-hint" class="text-muted mt-1 text-xs">
+      {{ form.controls.question.value.length }} / {{ maxLength }}
+    </p>
+
+    <label class="mt-3 flex items-start gap-2 text-sm">
+      <input type="checkbox" formControlName="thorough" class="mt-0.5" />
+      <span>
+        Thorough answer
+        <span class="text-muted block text-xs"
+          >The model reasons before answering: more careful, but the answer starts later (often 15 s
+          or more).</span
+        >
+      </span>
+    </label>
+
+    <div class="mt-3 flex items-center gap-3">
+      <button
+        type="submit"
+        [disabled]="asking() || throttled()"
+        class="bg-primary hover:bg-primary-hover focus-visible:ring-primary rounded-md px-4 py-2 text-sm font-medium text-white focus-visible:ring-2 focus-visible:ring-offset-2 focus-visible:outline-none disabled:cursor-not-allowed disabled:opacity-60"
+      >
+        Ask
+      </button>
+      @if (asking()) {
+        <button
+          type="button"
+          (click)="cancel()"
+          class="border-border hover:bg-surface-muted focus-visible:ring-primary rounded-md border px-4 py-2 text-sm focus-visible:ring-2 focus-visible:outline-none"
+        >
+          Cancel
+        </button>
+      }
+    </div>
+  </form>
+
+  <div class="mt-6" aria-live="polite">
+    @if (state(); as s) {
+      @if (s.kind === 'asking') {
+        <p class="text-muted text-sm">{{ s.activity }} {{ elapsedSeconds() }} s</p>
+        @if (s.draft !== '') {
+          <!-- Interpolation only: streamed model output is untrusted text, never HTML. -->
+          <!-- aria-live off: a screen reader would read every delta; the final answer is announced. -->
+          <blockquote
+            aria-live="off"
+            class="border-primary mt-2 border-l-4 pl-4 whitespace-pre-line"
+          >
+            {{ s.draft }}<span class="animate-pulse" aria-hidden="true">▍</span>
+          </blockquote>
+        }
+      }
+      @if (s.kind === 'cancelled') {
+        <p class="text-muted text-sm">Cancelled.</p>
+      }
+      @if (s.kind === 'error') {
+        <p role="alert" class="text-danger rounded-md bg-red-50 px-3 py-2 text-sm">
+          {{ s.message }}
+        </p>
+      }
+      @if (s.kind === 'answered') {
+        <p class="text-muted mb-2 text-sm">Q: {{ s.question }}</p>
+        @if (s.result.answer !== null) {
+          <!-- Interpolation only: model output is untrusted text, never HTML. -->
+          <blockquote class="border-primary border-l-4 pl-4 whitespace-pre-line">
+            {{ s.result.answer }}
+          </blockquote>
+        } @else {
+          <p role="alert" class="rounded-md bg-amber-50 px-3 py-2 text-sm text-amber-900">
+            No answer: {{ stopReasonText(s.result) }}
+          </p>
+        }
+        <dl class="text-muted mt-3 grid grid-cols-[auto_1fr] gap-x-3 gap-y-1 text-xs">
+          <dt>Model</dt>
+          <dd>{{ s.result.model }}</dd>
+          <dt>Time</dt>
+          <dd>{{ seconds(s.result.durationMs) }} s · {{ s.result.steps }} step(s)</dd>
+          <dt>Tokens</dt>
+          <dd>{{ s.result.usage.inputTokens }} in / {{ s.result.usage.outputTokens }} out</dd>
+          <dt>Tools</dt>
+          <dd>
+            @for (call of s.result.toolCalls; track $index) {
+              <span class="mr-2">{{ call.tool }} ({{ call.outcome }})</span>
+            } @empty {
+              none
+            }
+          </dd>
+        </dl>
+      }
+    }
+  </div>
+</section>

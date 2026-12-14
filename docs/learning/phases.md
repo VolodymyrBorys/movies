@@ -32,7 +32,26 @@ _Reference, not read at session start. Moved verbatim from `docs/learning-roadma
 
 ---
 
-### Phase 1 — Metrics, dashboards and alerting (**in progress — current phase**)
+### Phase 1 — Metrics, dashboards and alerting (**closed with open items 2026-12-12**, owner decision; open-items round moved back from `current-phase.md`)
+
+**Closure (owner, 2026-12-12).** Open-items round P1.0–P1.6 (plan approved 2026-12-12; drill log, inventory, runbooks: `docs/progress/observability.md`):
+
+- [x] **P1.0 alert inventory** — `observability.md` → "Alert inventory": seen firing live with a record: `MoviesApiDown`, `RedisDown`, `CacheErrors`, `PostgresReplicaReplayStalled`, `Watchdog`; ALERTS 7d only: `WorkerDown`, `RateLimiterUnavailable`; `PostgresDown` live (run 1) — everything else promtool-only.
+- [x] **P1.1 inhibition** — `observability/alertmanager/alertmanager.yml`: `PostgresDown` → `PgPoolWaiting`, `(Message)OutboxBacklogTooOld/Stale`; `RabbitMqDown` → `MessageOutboxBacklogTooOld`, `ReviewConsumersMissing`, `ReviewQueueBacklog`; `WorkerDown` → `MessageOutbox*`, `ReviewConsumersMissing`, `ReviewQueueBacklog`; `RedisDown` → `CacheErrors`. Owner-approved deviations: user-facing symptoms (`HighErrorRatio`, SLO burn, `HighLatencyP99`, `RateLimiterUnavailable`) are never inhibited (a false-positive `PostgresDown` from a broken exporter, 2026-11-17, must not hide user impact); no `MoviesApiDown` rule. `amtool check-config` SUCCESS; proven with synthetic alerts (`OutboxBacklogStale` suppressed by `PostgresDown`, `HighErrorRatio` active), not in a real outage.
+- [~] **P1.2 PostgreSQL stopped — run 1 only (partial).** Clean stop = `launchctl bootout` + `pg_ctl stop -m fast` (launchd `keepalive`); `PostgresDown` fired (16 s pending + 62 s), `OutboxBacklogStale`/`MessageOutboxBacklogStale` fired (~3.2 min), app survived, `/readyz` 503. **Finding fixed:** GET returned 500 while PG was down → `fromDatabaseError` maps refused connections (`ECONNREFUSED` incl. `AggregateError`, `57P03`, `08001/08004`) → 503 `DEPENDENCY_UNAVAILABLE` + `Retry-After`, lost connections (`57P01/57P02`, `08000/08003/08006`, `ECONNRESET`) → 503 without it (unit + route tests). Run 2 skipped (owner).
+- [x] **P1.3 watchdog** — rule `Watchdog` (`vector(1)`) → Alertmanager webhook every 1m → `node scripts/deadman.ts` (logic `src/utils/heartbeat-monitor.ts`, unit-tested; `LAB:` local receiver, nobody watches it). Live: Alertmanager stopped → ALARM after 55 s (timeout 60 s), RECOVERED 53 s after start; `host.docker.internal` → host loopback confirmed.
+- [ ] P1.4 Redis stopped + PATCH (`OutboxBacklogTooOld`), P1.5 errors/latency on `GET /v1/movies` (lock drill) — deferred (owner: drill waits).
+
+Open at closure (pick up as separate tasks):
+
+1. Not proven live: `HighErrorRatio`, `HighLatencyP99`, SLO fast/slow burn for the list, `OutboxBacklogTooOld`, `PgPoolWaiting`, `ExporterDown`; resolve timings of `PostgresDown`/Stale alerts; inhibition in a real outage; the new 503 mapping against a stopped PG. Deferred drills: P1.2 run 2 (PG down ≥ 8 min; check Alertmanager after the Stale alerts fire; `curl -i` a GET by id → 503 + `Retry-After`); P1.4 (Redis stopped + PATCH → `OutboxBacklogTooOld` after 120 s + `for: 2m`); P1.5 (low-rate k6 on `GET /v1/movies` + `LOCK TABLE movies IN ACCESS EXCLUSIVE MODE` 5–7 min → reads hit `lock_timeout` → 503 `RESOURCE_LOCKED`: which of `HighErrorRatio`, `HighLatencyP99`, SLO fast burn, `PgPoolWaiting` fire).
+2. Watchdog with Prometheus stopped not run (expected ~4 min `endsAt` + receiver timeout ≈ 7 min).
+3. pg's code-less `Connection terminated unexpectedly` (socket closed without a server message) still maps to 500 — add a message match only if seen live.
+4. Overlap `HighErrorRatio`/`HighLatencyP99` vs SLO alerts still undecided (`observability.md` → Known limitations).
+5. Alerts of other phases never seen firing live (P3 replication, P4 OOM, P5 messaging, P7 RAG, P10 Envoy) — listed in the inventory, owned by those phases' open items.
+6. Kind workload must be stopped during host drills (found 2026-12-12: kind worker competes for `reviews.generate`/`documents.ingest`).
+
+#### Status history (before the 2026-12-12 round)
 
 **Status (2026-11-17).** Details, runbooks and drill log: `docs/progress/observability.md`.
 
@@ -78,7 +97,58 @@ _Reference, not read at session start. Moved verbatim from `docs/learning-roadma
 
 ---
 
-### Phase 2 — Load testing and performance baseline (**current phase** since 2026-12-11: `docs/learning/current-phase.md`; P2.0/P2.1 done 2026-11-22/23)
+### Phase 2 — Load testing and performance baseline (**closed with open items 2026-12-11**, owner decision; moved back from `current-phase.md`)
+
+**Closure (owner, 2026-12-11): P2.0, P2.1, P2.2a–d, P2.8 done; P2.5 = P4.1; P2.3/P2.4 skipped, P2.6/P2.7 deferred.** Done: k6 open-model scenarios in TypeScript, `scripts/perf-window.ts` (server side per run); cached, cold-on-primary, Redis-down → replica and stalled-Redis paths all green at 1600 req/s with no saturation point (the laptop's load generator is the limit); p95 repeatable ±10% across 3 runs, p99 reported as ranges; 100 ms Redis reply timeout validated under load; alert thresholds reviewed against the baseline (no change). Report: `docs/perf/baseline.md` → "P2.8 report".
+
+Open at closure (pick up as separate tasks): see `docs/perf/baseline.md` → P2.8 "Open at closure" — machine info not filled; b-cold event-loop stalls 36–157 ms unexplained; 146 Redis timeouts at the start of one P2.2c run; Redis-side p99 and between-session Redis-up tail drift; saturation point / per-pod capacity not measurable on one laptop; P2.3/P2.4 skipped, P2.6/P2.7 deferred, no k6 → Prometheus remote write.
+
+#### Status at closure (current 2026-12-11; P2.2 plan approved 2026-12-11)
+
+Done earlier (2026-11-22/23): P2.0 smoke, P2.1 cached 100–1600 req/s (no knee, k6 side only). P4.1 measured the version-bump miss storm (= P2.5) with `load/k6/version-bump.ts`.
+
+Why now (from P3/P4 findings): a Redis outage or stall sends every list read to the replica (P4.3) and every miss to the primary (P3.6e); the 100 ms Redis reply timeout is unvalidated under load (P4 open item 3); b400 (P4.1) had an unexplained 380 ms stall.
+
+Plan revision (2026-12-11): since P3.6 a miss with Redis up reads the **primary**; the replica serves list reads only when Redis fails → P2.2 split into a/b/c/d (table in `docs/perf/baseline.md` → P2.2). Results and analysis live in `baseline.md`.
+
+#### Steps
+- [x] P2.2-0 `scripts/perf-window.ts` (read-only Prometheus queries over a run's window → table row + k6 vs server counts, cache, pools, PG, Redis, event loop max, GC, heap); live-checked by the owner (counts agree within 0.8%).
+- [x] P2.2a cold on the primary: 50–1600 req/s green, no knee (API ≤ 0.3 cores). Runs with 3000 VUs invalid: k6 memory (3.7 GB) → laptop swap → host-wide stalls every ~23 s (GC and RDB ruled out). VU sizing rule recorded.
+- [x] P2.2b Redis stopped → replica (closed 2026-12-11, owner): cached pattern 800/1600 green, p99 1.5–1.7 ms (faster than with Redis up); cold pattern at 1600 green twice (p95 0.49/0.53, p99 5.8/9.9 ms, API ≤ 0.34 cores, read pool never waited). Redis-side half of the latency check moved to P2.2c (Redis-up cached p99 6.5 ms in the evening vs 13.7 at 13:31 vs 1.6 in Nov; `--latency-history`/`commandstats` to be captured during the P2.2c baseline).
+- [x] P2.2c stalled Redis (`CLIENT PAUSE`) under load — P4 open item 3 (closed 2026-12-11): 3 s, ~24 s and 30 s (mid-run) stalls at 1600 req/s green — each stalled request one ~101 ms timeout + replica read, 0 wrong bodies, no reconnect, no second timeout wave after the pause, 0 false timeouts with Redis up. Finding: a key that expires during the stall gets ~180 concurrent refills from the primary right after it (≈ 114 ms drain window). Unexplained: 146 timeouts at run start.
+- [x] P2.2d repeatability (closed 2026-12-11, owner runs): 3 valid runs at 1600 per condition; p95 within ±10% for a (edge: −9.9%, between sessions), b-cold, b-cached; p99 varies ×1.5–1.7 (report ranges). One b-cold run invalid (16 dropped after a 157 ms event-loop stall), re-run once → valid. b-cold has the largest event-loop stalls (36–157 ms), cause unknown.
+- [x] P2.8 report (2026-12-11): `docs/perf/baseline.md` → "P2.8 report" — baseline at 1600 req/s per path, no saturation point found (test rig limit), capacity extrapolation (hypothesis), findings, alert thresholds reviewed (no change), open items. Owner decisions 2026-12-11: P2.3 and P2.4 skipped, P2.6/P2.7 deferred.
+
+#### Owner decisions (2026-12-11)
+- Confirmed by the owner 2026-12-11 (also skip P2.3): skip P2.4 (`PG_POOL_MAX` 2/10/50; the pool never queued in valid runs), defer P2.6 spike / P2.7 soak; P2.5 = P4.1.
+- No climbing above 1600 req/s on this laptop: beyond it k6 is measured, not the API.
+- VUs: rate × expected latency × 10–20 (600 for 1600 req/s), never thousands.
+
+- P2.2c (2026-12-11, owner): `read-cached.ts` at 1600 + `CLIENT PAUSE` 3 s / 30 s ALL; WRITE mode and the limiter out of scope (head-of-line already proven in P4.3; no writes under read-only load). `read-cached.ts` checks the body (page of 20) to catch reply mix-ups.
+
+**Closed with open items (owner, 2026-12-11)** — list "Open at closure" above.
+
+#### Phase plan (moved verbatim from `docs/learning/phases.md`, 2026-12-11)
+
+##### Phase 2 — Load testing and performance baseline
+
+**Why k6.** Scripted, versionable scenarios with thresholds (pass/fail in CI), ramping arrival-rate executors (open model — avoids coordinated omission of the current closed-loop script), and native Prometheus output. The existing `scripts/load-test.ts` stays as a minimal reference.
+
+**Prerequisites.** P0 (working read path), P1 (to correlate client and server signals).
+
+**Scope.** Scenarios: read-heavy (cached), cache-cold, mixed read/write (PATCH triggers invalidation), soak (1 h), spike. Seed script for realistic data volume — ✅ done early (2026-11-19): `scripts/seed-movies.sql`, 1M rows loaded into the app DB (`docs/progress/postgres.md`).
+
+**Exercises.**
+
+- Find the knee: increase arrival rate until p99 or errors break the SLO; identify which resource saturated first (event loop lag, PG pool, PG CPU, Redis).
+- Compare `PG_POOL_MAX` 2 / 10 / 50 under the same load; explain the curve.
+- Measure the effect of a list-version bump under load (all list keys become cold at once).
+
+**Status (2026-11-22).** Owner decisions: open model only; no k6 → Prometheus remote write for now (summary JSON in `docs/perf/runs/` + PromQL on the server side); writes (P2.3+) only on rows the test creates and deletes, 1M seed untouched; first step P2.0–P2.2. Written in TypeScript (owner decision): `load/k6/{smoke,read-cached,read-cold}.ts`, `load/k6/lib/common.ts` (SLO thresholds on `phase:load` requests only, `dropped_iterations` = invalid run), own `load/k6/tsconfig.json` (`npm run k6:typecheck` = `tsc -p load/k6`, `@types/k6@2.3.1`), npm scripts `k6:smoke`/`k6:cached`/`k6:cold` (params after `--`), runbook + PromQL + empty result tables in `docs/perf/baseline.md`. k6 v2.4.0 installed; `k6 inspect` parses all scenarios. P2.0 smoke passed (owner, 2026-11-22, `docs/perf/runs/2026-11-22T18-07-55-311Z-smoke.json`). P2.1 cached 100–1600 req/s: all thresholds green, no knee, k6 side only (owner, 2026-11-23; table in `docs/perf/baseline.md`). Cached 3200+, P2.2 cold and P2.3–P2.8 deferred by the owner (2026-11-23) in favour of P5.
+
+**Expected outcomes.** A baseline report (`docs/perf/baseline.md`): throughput, p50/p95/p99, saturation point, bottleneck with evidence. Capacity estimate per pod.
+
+**Verification.** k6 thresholds; numbers repeatable within an agreed variance across 3 runs; server-side dashboards agree with client-side results.
 
 ---
 
@@ -191,11 +261,11 @@ Open at closure (pick up as separate tasks):
 
 1. **P4.6 not started:** replica + Sentinel failover under load, `createSentinel`; would also show whether the P4.5 bump covers promotion of a lagging replica (expected, not proven).
 2. **Head-of-line on one connection** (P4.3): a write-only stall (`CLIENT PAUSE WRITE`, what a failover does) blocks cache reads too; bounded by the 100 ms timeout, not isolated (separate connections for reads vs writes/limiter not built).
-3. **100 ms timeout is a guess:** not validated under load (false PG fallbacks / false limiter 503s if Redis p99 approaches it); server-side backlog of timed-out commands during a long stall not measured; circuit breaker not built.
+3. **100 ms timeout:** validated under load in P2.2c (2026-12-11, `docs/progress/redis.md` → Reply timeout under load): at 1600 req/s 0 false timeouts with Redis up, stalls up to 30 s cost one ~101 ms timeout per request, backlog drained with no second wave; a key expiring during the stall → ~180 refills on the primary. Still open: Redis p99 (only max/avg measured), limiter under load, no alert for stalls < 5 min, 146 timeouts at the start of one run unexplained; circuit breaker not built (not needed at this scale).
 4. **Not exercised:** `allkeys-lru` (version key eviction); pass-through of uncached pages to the primary under `noeviction` at maxmemory (cache `SET` failures are only logged — no metric); `RedisRejectingWritesOOM` not seen firing live.
 5. **Limiter state after a crash:** tokens spent after the last RDB save are refunded (≤ one bucket per client per crash) — accepted; AOF would be the stricter fix.
 6. **Production note (P11.7 ElastiCache):** its default `volatile-lru` would silently reset the limiter — `noeviction` on the cluster or a separate limiter instance.
-7. **Carried:** `any` in `REDIS.get/set`; 2 unidentified node-redis clients (with P3's unidentified pre-P3.5 process — kind pods?); b400 run had 109 dropped iterations from an unexplained 380 ms stall; every write costs 2 list versions (outbox backstop).
+7. **Carried:** ~~`any` in `REDIS.get/set`~~ (fixed 2026-12-13: `unknown` + a stated cast in `movies.service.ts`); 2 unidentified node-redis clients (with P3's unidentified pre-P3.5 process — kind pods?); b400 run had 109 dropped iterations from an unexplained 380 ms stall; every write costs 2 list versions (outbox backstop).
 
 #### Status at closure (current 2026-12-11; plan approved 2026-12-11)
 
@@ -284,11 +354,26 @@ _Implementation, guarantees, failure modes, verification and open items: `docs/p
 - [x] P5.2 API: 202 + job, `GET /v1/review-jobs/:id` (`4cf17fb`); Gemini stubbed at all call sites (`57d7b59`)
 - [x] P5.3 outbox relay (worker process, publisher confirms) (`00f90a8`); live publish path verified by the owner 2026-11-25
 - [x] P5.4 consumer + topology (`77f976d`); review findings 2–6 fixed, 1 documented (LAB) + manual SQL + DLQ alert. Live run not done (unverified)
-- [ ] P5.4b (proposed, not approved) reconciliation of stale non-terminal review jobs — open item
+- [x] P5.4b reconciliation of stuck review jobs — implemented 2026-12-13 (owner-approved; `docs/progress/messaging.md` → P5.4b); integration tests and live drill open
 - [x] P5.5 metrics / alerts / dashboard (`d460ca0`, `30d4838`). 5.5f drills skipped by the owner (unverified)
 - [x] P5.6 graceful shutdown (`7f51ae6`): consumer drain, attempt refund. Live SIGTERM exercise not run (unverified)
 - [ ] P5.7 exercises — skipped by the owner 2026-11-27 (open item)
 - [x] P5.8 `docs/progress/messaging.md` (summary, guarantees, failure modes, verified vs not, open items)
+
+#### Live drills round (opened 2026-12-12, **paused by the owner 2026-12-12** before any drill ran; P12 auth took priority — moved back from `current-phase.md`)
+
+Goal: turn the P5 "not verified" list into recorded live evidence. Record results in `docs/progress/messaging.md`. No code changes planned; findings become separate approved tasks.
+
+Prerequisite: kind workload stopped (its `movies-worker` is a second consumer on `reviews.generate`). Check: `rabbitmqctl list_queues -p / name consumers | grep reviews.generate` → 1 while the host worker runs. Host: `npm run dev`, Prometheus/Alertmanager up, `node scripts/watch-alerts.ts` for the alert drills. **After P12:** review POST needs a session (viewer) and movie PATCH an admin session — log in first.
+
+- [ ] **D1 SIGTERM drain (P5.6)** — A: `REVIEW_GENERATOR=fake REVIEW_FAKE_LATENCY_MS=10000`, POST review, Ctrl+C within ~5 s → drained, `aborted false`, job `succeeded`. B: latency 60000, Ctrl+C after ~3 s → after 25 s `shutdown_released`, `aborted true`, job `queued` with attempts 0; restart (stub) → `succeeded`, attempts 1. Commands: `messaging.md` → P5.6 "Live exercise". ~2 min.
+- [ ] **D2 worker stopped + superseded (5.5f, P5.4)** — stop the worker; POST review for movie X, then PATCH X; POST review for movie Y. Expect `WorkerDown` (~75 s), `ReviewConsumersMissing` firing in Prometheus but suppressed by `WorkerDown` in Alertmanager (first real inhibition proof). Start the worker → X's job `superseded`, Y's `succeeded`; alerts resolve. ~3 min.
+- [ ] **D3 broker stopped (5.5f, P5.7c)** — stop RabbitMQ; POST 3 reviews → 202, rows wait in `message_outbox`; `RabbitMqDown` (~75 s); worker reconnects. Start RabbitMQ → all 3 published and `succeeded`, no lost or duplicate jobs. ~3 min.
+- [ ] **D4 crash before ack (P5.7a)** — latency 30000, POST review, `kill -9` the worker mid-generation; restart (stub) → redelivery, `lease_busy` until the 120 s lease expires, then takeover → `succeeded`, attempts 2. ~3 min.
+- [ ] **D5 (optional) poison → DLQ (P5.7b, P5.4)** — `REVIEW_FAKE_FAILURE_RATE=1`: retry tiers 10s/30s/2m/5m → after 5 attempts job `failed`, message in `reviews.generate.dlq`, `ReviewDeadLetterQueueNotEmpty` fires. ~8 min passive.
+- [ ] **Closure** — `messaging.md`, this section, roadmap, `implementation-status.md`, `CLAUDE.md` if needed.
+
+Not in this round: P5.4b reconciliation (code, plan first), P5.7d/e prefetch and throughput, pre-Gemini items.
 
 #### Phase plan (moved verbatim from `docs/learning-roadmap.md`, 2026-11-23)
 
@@ -334,8 +419,8 @@ Fixed by P5.1–P5.2 for the next steps: message `review.requested` = `{ schemaV
 
 Open at closure (none blocks P7; pick up as separate tasks):
 
-1. **Risk — 6B.2 step 3 unvalidated:** collector config `c806dce` (`resource/logs-dataset`, `transform/logs-dedup` OTTL) was committed without `otelcol validate` and without a live run. Invalid OTTL stops the whole collector on the next recreate → **traces to Tempo stop as well**. First action before relying on traces/logs: `docker compose -f observability/compose.yml --env-file observability/.env run --rm otel-collector validate --config=/etc/otelcol/config.yaml`; rollback = `git revert c806dce` + `up -d --force-recreate otel-collector`. Live check (new stream `logs-movies.otel-default` on `movies-logs`, de-duplicated attributes, `trace_id` correlation): commands in `tracing.md` → 6B.2 step 4.
-2. `otelcol_exporter_send_failed_log_records` after the ES rollover not checked.
+1. **Closed 2026-12-12 (owner run): 6B.2 step 4 verified live** — `logs-movies.otel-default` on ILM `movies-logs`, `attributes.service` 0 hits, environment only as resource attribute, old stream 0 new docs, one trace API (review POST) + worker (`Review generated`) in ES and Tempo, `send_failed` series absent; findings: kind worker competes with the host worker for `reviews.generate`/`documents.ingest` (2 consumers), startup Redis log lines carry a `trace_id` — `tracing.md` → 6B.2 "Step 4 results". Update 2026-12-11: risk retired — `otelcol validate` exit 0 (owner) and the collector has been running on this config since 2026-12-11 07:59 UTC (created after `c806dce`, 0 restarts). Original note: **Risk — 6B.2 step 3 unvalidated:** collector config `c806dce` (`resource/logs-dataset`, `transform/logs-dedup` OTTL) was committed without `otelcol validate` and without a live run. Invalid OTTL stops the whole collector on the next recreate → **traces to Tempo stop as well**. First action before relying on traces/logs: `docker compose -f observability/compose.yml --env-file observability/.env run --rm otel-collector validate --config=/etc/otelcol/config.yaml`; rollback = `git revert c806dce` + `up -d --force-recreate otel-collector`. Live check (new stream `logs-movies.otel-default` on `movies-logs`, de-duplicated attributes, `trace_id` correlation): commands in `tracing.md` → 6B.2 step 4.
+2. ~~`otelcol_exporter_send_failed_log_records` after the ES rollover not checked.~~ Answered 2026-12-12 by step 4: 23 records into a write index created after the rollover, no `send_failed` series.
 3. 6B.3 Kibana data view, saved searches, error dashboard (ndjson export) — not started.
 4. 6B.4 incident drill (alert → Grafana → trace → logs by `trace_id`) + runbook — not started. This was the phase's main exercise; the Expected outcome "every log line is searchable and correlatable" is shown by 6B.1, the drill is not.
 5. Verification criterion "overhead numbers recorded" not met: 6.5b closed without numbers (owner). 6.5c tail sampling and 6B.5 dual-export traces (both optional) not started.
@@ -354,10 +439,10 @@ Plan approved by the owner 2026-11-27 (details, findings, verification: `docs/pr
 - [x] 6.3 `trace_id`/`span_id`/`trace_flags` in pino: own `mixin` (`traceLogFields`, `@opentelemetry/api` only) in `logger.ts`, `instrumentation-pino` `disableLogCorrelation` (owner, 2026-11-28: own mixin — testable, no dependency on ESM patching); `requestId` not propagated to the worker, `trace_id` is the join key (owner, 2026-11-28). Unit tests + offline probe 2026-11-28; live check done 2026-12-01 (owner: `verify:trace`, and in ES via 6B.1). Details `tracing.md` → 6.3
 - [x] 6.4 span data safety + noise (config in `instrumentation.ts`): leak found and fixed — JSON `SyntaxError` with the request body in span events (express middleware layers ignored, `instrumentation-router` off: Express 5 was traced twice); probes/scrapes untraced (`isUntracedRequest`); pg/redis `requireParentSpan`; pg `enhancedDatabaseReporting: false` pinned; SQL audit clean; keys only in headers (not captured). Owner 2026-11-28: `withSpan` keeps exception messages (same as logs/`last_error`); cache-invalidation worker untraced (accepted). Unit + offline probes 2026-11-28; `backend-reviewer` 2026-12-01 (no blockers; probe committed as `scripts/probe-span-safety.ts`, catches 4 config mutations; pg status message / request-handler exception documented as LAB caveats); live check pending (owner). Details `tracing.md` → 6.4
 - [ ] **6.5 — 6.5a done 2026-12-01 (owner run: sampled + unsampled pass, mutation caught); 6.5b: one k6 run, mode unknown, overhead not measured — closed as is (owner); 6.5c tail sampling not started — owner chose 6B first (2026-12-01), 6.5c stays an optional exercise (separate approval)** (`npm run verify:trace` [`-- --unsampled`]: two real processes, OTLP JSON into an in-script receiver instead of a Vitest in-memory exporter — auto-instrumentation doesn't apply under Vitest; details `tracing.md` → 6.5). Original wording: in-memory exporter test (one `trace_id` POST → outbox → publish → consume; `trace_id` in API and worker logs, `x-request-id` with it in the API log — `requestId` is not propagated, owner 2026-11-28); owner exercises: sampling 100% vs 10% under k6, tail sampling in the collector
-- [ ] **6B — 6B.0–6B.2 (except step 4) done, 6B.3–6B.5 not done at closure; details `tracing.md` → 6B.** Plan approved 2026-12-01:
+- [ ] **6B — 6B.0–6B.2 done (step 4 on 2026-12-12), 6B.3–6B.5 not done at closure; details `tracing.md` → 6B.** Plan approved 2026-12-01:
   - [x] 6B.0 discovery (ES 9.5.5 `basic`, `logs-otel@template`, ILM `logs` without delete, cert SANs, least-privilege API key)
   - [x] 6B.1 shipping (`e46b265`): logs in `logs-generic.otel-default`, API + worker lines correlated by `trace_id` (owner live run)
-  - [ ] **6B.2 mappings/retention/noise — steps 0–3 done, step 4 (live verification of step 3) not run.** Done: `/v1/metrics` out of the access log (`0318b13`); steps 0–1 (owner, 2026-12-01: `attributes.req`/`res` already `flattened` by the built-in template → no explosion, no mapping override needed). Step 2 run by the owner 2026-12-01 (`observability/elasticsearch/logs-setup.console`: ILM `movies-logs` + `logs-otel@custom`, retention only; both backing indices on `movies-logs`). Step 3 committed `c806dce` (collector: dataset `movies` → `logs-movies.otel-default`, `service`/`environment` de-duplicated), **not validated** (`otelcol validate`) and not verified live; `send_failed` after the rollover not checked
+  - [x] **6B.2 mappings/retention/noise — steps 0–4 done (step 3 validated 2026-12-11, step 4 live 2026-12-12, owner; text below is the status at closure).** Done: `/v1/metrics` out of the access log (`0318b13`); steps 0–1 (owner, 2026-12-01: `attributes.req`/`res` already `flattened` by the built-in template → no explosion, no mapping override needed). Step 2 run by the owner 2026-12-01 (`observability/elasticsearch/logs-setup.console`: ILM `movies-logs` + `logs-otel@custom`, retention only; both backing indices on `movies-logs`). Step 3 committed `c806dce` (collector: dataset `movies` → `logs-movies.otel-default`, `service`/`environment` de-duplicated), **not validated** (`otelcol validate`) and not verified live; `send_failed` after the rollover not checked
   - [ ] 6B.3 Kibana data view, saved searches, error dashboard (ndjson export) · [ ] 6B.4 incident drill + runbook · [ ] 6B.5 (optional) dual-export traces
   - Original scope: centralized logs in the owner's local **Elasticsearch/Kibana 9.5.5** (native, not compose): pino → OTLP logs → Collector → `elasticsearch` exporter → `logs-*` data stream; TLS via mounted `http_ca.crt` + `server_name_override: localhost`; least-privilege API key in `observability/.env`; `@custom` mappings, ILM, saved searches, error dashboard. Separate plan after 6.3
 
@@ -398,10 +483,10 @@ Open at closure (pick up as separate tasks):
 
 1. **P7.6 drills not run** (`npm run k6:rag -- -e MODE=healthy|flaky|storm|deadline|cancel`): no passing `healthy` run, no RAG/rate-limit alert or answer-SLO burn alert seen firing live; Grafana RAG row rendering not confirmed; runbook review after drills. Hypotheses to confirm there: a deadline ends generation as `cancelled` (only the SLO sees 504s); 499s never reach `http_requests_total` (`rag.md` #13) → client cancellations invisible to HTTP metrics and the SLO; the deadline drill trips no SLO alert in 5 m (traffic guard).
 2. **Phase exercises not run:** chunk size → re-index (via the queue) → re-run eval (the offline P7.3 sweep chose the parameters, the re-index path was not exercised); Gemini 503 storm; cancellation under load (= drills in item 1).
-3. Ollama contention: re-run with the fixed overlap loop not done (first run's control 72% < 80%); ingestion embed concurrency unbounded (assistant recommended not bounding it at this load; owner decision not recorded); not measured at higher search rates, larger documents or on `/v1/rag/answer`.
+3. Ollama contention: re-run with the fixed overlap loop not done (first run's control 72% < 80%); ingestion embed concurrency bounded to 2 per document 2026-12-13 (owner-approved, `67e2d65`; valid re-run the same day: contention p95 911 → 106 ms, 100% overlap, 0 × 504; `baseline.md` → P7.4); not measured at higher search rates, larger documents or on `/v1/rag/answer`.
 4. Deferred by the owner: per-request token budget (P7.5 D4; revisit with real model calls).
 5. Hypotheses / reviews: `minScore` 0.65 for nomic (Gemini profile 0 = unmeasured); golden set not reviewed by the owner (`rag.md` #21).
-6. Not verified: HTTP route tests (`src/routes`) since P7.4; payload index on `documentId` actually created in the live collection; broker integration test for the `documents.ingest` topology (none exists); no Grafana panels for ingestion; `.env.example` entries for the `RATE_LIMIT_*` / `RAG_*` vars (owner, not checked by the assistant — the sandbox can't read it).
+6. Not verified: HTTP route tests (`src/routes`) since P7.4; payload index on `documentId` actually created in the live collection; broker integration test for the `documents.ingest` topology (written 2026-12-13: `src/messaging/document-topology.int.test.ts` — routing + isolation from reviews, DLQ rejected/delivery-limit, retry TTL, `QueueConsumer` retry publish; not run yet, owner); no Grafana panels for ingestion; `.env.example` entries for the `RATE_LIMIT_*` / `RAG_*` vars (owner, not checked by the assistant — the sandbox can't read it).
 7. Housekeeping: 5 random-ID points from `scripts/test-qdrant-upsert.ts` in `technical_documents_nomic`; `documents.version` of the corpus ≈ 15 from the `--force` loop (harmless); branch `p7-rag` (on top of `p6-tracing`) not merged to `master`.
 8. Verification criterion "opt-in integration run against real services (billable)" not met by design: no live Gemini (owner, 2026-11-22); Gemini paths verified with mocks only. Answer quality (faithfulness, LLM-judge) → P8.
 
@@ -621,13 +706,41 @@ Option A layout (restructures `deploy/k8s/`; applied objects unchanged): `shared
 
 Open at closure (pick up as separate tasks):
 
-1. **Write idempotency in the app** (P10.6 d): no `Idempotency-Key`; the app does not cancel a write when the caller disconnects; after a 504 the client cannot tell "lost" from "applied" (`If-Match` only turns duplicates into 412).
-2. **`x-canary` is client-settable** and bypasses the edge rate limit (no policy on `canary-header`) — strip/restrict for external traffic.
+1. ~~**Write idempotency in the app** (P10.6 d)~~ → **done in P10.7 (2026-12-13, below)**: optional `Idempotency-Key` on movie POST/PATCH/DELETE. Still open: the app does not cancel a write when the caller disconnects; a request without a key still duplicates; P10.7 f (UI sends a key) and g (drill).
+2. **`x-canary` is client-settable** and bypasses the edge rate limit (no policy on `canary-header`) — strip/restrict for external traffic. **Proposed 2026-12-13 (not yet approved):** option A — Envoy Gateway `SecurityPolicy` `apiKeyAuth` on HTTPRoute rule `canary-header` (`sectionName`; key header `x-canary-key`, keys in Secret `canary-access-keys` created by the owner, never in git; both fields checked against the pinned EG v1.9.4 `install.yaml`) + local rate limit on that rule (~50 req/s) + `x-canary-key` in the logger `redact` + drills `p10-6-b/c` send `$CANARY_KEY` (fail fast if unset). Rejected: B (drop the rule, smoke-test via `port-forward` — bypasses the edge), C (strip the header — rule matching happens before filters). Open question for the implementation: does EG fail open or closed when the Secret is missing — prove with `curl`, not `Accepted`.
+   **Approved 2026-12-13 (owner, session 40); not implemented.** Implementation plan (refined):
+   1. Re-download the pinned EG v1.9.4 `install.yaml` (sha256 from `install.sh`) and check `SecurityPolicy.spec.apiKeyAuth` (`credentialRefs`, `extractFrom[].headers`) and whether v1.9.4 can strip `x-canary-key` before the upstream (`sanitize` or equivalent) / `forwardClientIDHeader`.
+   2. New `deploy/k8s/gateway/canary-security-policy.yaml` (in `kustomization.yaml`): `SecurityPolicy` `movies-api-canary-key` (ns `movies`, target HTTPRoute `movies-api` `sectionName: canary-header`), Secret `canary-access-keys`, header `x-canary-key`; `LAB:` static shared key, manual rotation, no audit (production: internal listener or JWT/mTLS).
+   3. `BackendTrafficPolicy` `movies-api-canary` (Local rate limit, no retries) in `backend-traffic-policy.yaml`. Buckets are per match (P10.6 e) and `canary-header` has 7 matches → effective limit = 7 × value: 50 → 350 req/s; recommended 10 → 70 (drills send 5–10 requests). Check in `config_dump` whether a request rejected by api-key auth consumes a token.
+   4. Logger `redact`: add `req.headers["x-canary-key"]` (bracket notation) + a unit test in `logger.test.ts`; the same test checks the existing `req.headers.x-api-key` — suspicion (unverified): fast-redact does not parse the hyphen in dot notation, so that path may be silently inert → fix it the same way if the test proves it.
+   5. Drills `p10-6-b-timeouts.sh`, `p10-6-c-retry-get.sh`: `: "${CANARY_KEY:?…}"`, header via `-H @file` (mktemp, `chmod 600`, not visible in `ps`); grep the other `p10-6-*` for `x-canary`.
+   6. Docs: comments in `http-route.yaml` / `kustomization.yaml` (Secret must exist before `apply -k deploy/k8s/gateway`), `docs/progress/kubernetes.md`, CLAUDE.md proposal.
+   Verification — assistant: `kubectl kustomize deploy/k8s/gateway`, `npm run k8s:validate` (CRDs are `-ignore-missing-schemas` → schema checked in step 1), `npx tsc -p .`, `npm test`. Owner: create the Secret without printing it (`kubectl -n movies create secret generic canary-access-keys --from-literal=drills="$(openssl rand -hex 32)"`); `apply --dry-run=server`, then apply under `k6:rollout` (a new HTTP filter changes the listener; goal 0 failed); curl matrix (new drill script): `x-canary` without key → 401, wrong key → 401, right key → 200 + `rule/1 upstream_rq_total` +N, no `x-canary` → 200 stable without a key, burst → 429, key value absent from canary logs; Secret deleted → right key must NOT reach the canary (fail closed), then restore; `config_dump`: `api_key_auth` active only on rule/1 routes.
+   **Owner decisions (2026-12-14):** (a) 10 req/s per match (effective 70); (b) strip `x-canary-key` — v1.9.4 supports it (`apiKeyAuth.sanitize`). **Done 2026-12-14:** steps 1–6 implemented, applied and verified in kind by the owner (apply under k6 0 failed of 18000; 401 without/wrong key; 401s don't consume tokens; burst → 429; fail closed: 500 ≈ 2 s after the Secret is deleted) → `docs/progress/kubernetes.md` → "`x-canary` restriction" (open there: log-header check, route tests). Step 4 finding: `req.headers.x-api-key` dot path works (suspicion refuted).
 3. **Retry safety not tuned:** retry budget / circuit breaker defaults; Envoy `upstream_rq_5xx` excludes retried attempts → edge error alerting cannot see what retries absorb (use `upstream_rq_retry` + app per-`track` metrics).
 4. **Unexplained:** 1 × 5xx when a route change added clusters (P10.6 b, code not captured; hypothesis 503 NC); agent `503 DEPENDENCY_UNAVAILABLE` under k6 (CPU contention hypothesis); `http-to-https configured` on every apply; stale route parent `http` kept by EG.
-5. **Observability gaps:** no target-down / `absent()` alert for job `envoy`; `kubectl logs` loses access-log lines under load and cluster logs are not shipped to Elasticsearch; Envoy `x-request-id` ≠ app `requestId` (logs not joinable by id); Envoy 429 (`text/plain`, no `Retry-After`) vs app 429 (JSON + `Retry-After`) — two client contracts; edge token bucket is per match, not per rule.
+5. **Observability gaps:** ~~no target-down / `absent()` alert for job `envoy`~~ (2026-12-13: `EnvoyMetricsMissing` — cluster heartbeat `unless` a healthy Envoy target, promtool-tested + mutation-checked, not seen firing live); `kubectl logs` loses access-log lines under load and cluster logs are not shipped to Elasticsearch; Envoy `x-request-id` ≠ app `requestId` (logs not joinable by id); Envoy 429 (`text/plain`, no `Retry-After`) vs app 429 (JSON + `Retry-After`) — two client contracts; edge token bucket is per match, not per rule.
 6. **Earlier unverified items:** P10.0 post-deploy probes/HPA/`up`; P10.2 keep-alive cutover hypothesis (HTTPS k6 is HTTP/2, not comparable); P10.3/P10.4 "Not verified" lists in `kubernetes.md`; `192.168.65.254` in NetworkPolicies (Docker Desktop detail, `LAB:`); `/healthz`, `/readyz`, `/v1/metrics` reachable through Envoy (`LAB:`).
 7. Housekeeping: branch `p10-gateway` — commits after the first push not pushed; no PR to `master` (nor for `p9-k8s`).
+
+#### P10.7 — app-level write idempotency (selected open item 1; **closed with open items 2026-12-13**, owner; moved back from `current-phase.md`)
+
+Chosen by the owner 2026-12-13 (P10.6 d: one retried PATCH = 3 commits + 3 outbox events while the client got 504). Mechanism, failure modes, retention races: `docs/progress/kubernetes.md` → P10.7.
+
+Decisions (owner-approved 2026-12-13): PostgreSQL table `idempotency_keys` in the **same transaction** as the write (Redis rejected: crash between COMMIT and `SET` = duplicate); **key-first** claim as the first statement, a concurrent duplicate waits on the PK (bounded by `lock_timeout` → 503 `RESOURCE_LOCKED`; proven by integration test), no committed `pending` state; header **optional**, 1–255 printable ASCII, invalid → 400; scope `(user_id, key)`, request hash → 422 `IDEMPOTENCY_KEY_REUSED`; only 2xx stored (404/412 release the key); routes movie POST/PATCH/DELETE (review POST, `rag/answer`, `agent/ask` out); TTL 24 h + worker cleanup; out of scope: cancel-on-disconnect, Envoy retries on `default` stay off.
+
+Steps:
+- [x] a. Migration `1797148785506_idempotency_keys.sql` (SQL reviewed by the owner; applied by the owner 2026-12-13).
+- [x] b. App (`0354e3e`): `src/modules/idempotency/`, metric `idempotency_requests_total{route,outcome}`, `resetState` truncates the table.
+- [x] c. Integration tests `idempotency.int.test.ts` (owner, passed) — incl. `lock_timeout` bounds the unique-conflict wait (`55P03`).
+- [x] d. Retention (`faebf5e`): `src/workers/idempotency-cleanup.ts` in the worker's retention loop, `idempotency_keys_cleanup_{deleted,runs}_total`; `idempotency-cleanup.int.test.ts` passed (owner, 2026-12-13).
+- [x] e. Docs: `kubernetes.md` → P10.7, `implementation-status.md`, CLAUDE.md "Current state", this section.
+
+Open at closure:
+1. ~~**f**~~ → **done 2026-12-13 (owner: auto + button):** the UI sends `Idempotency-Key` on the status PATCH (the only UI write; no create/delete in the UI) and retries uncertain outcomes with the same key — details `docs/progress/ui.md` → Edit. Live check in the browser not reported.
+2. **g (drill, owner, live — with the other drills at the end):** P10.6 d with a key → 1 commit + replays; an edge retry racing an in-flight write → 503.
+3. Route tests after the `café` fix (`src/routes/movies.test.ts`) — re-run not reported.
+4. No cancel-on-disconnect; a request without a key still duplicates (LAB); replay equal as JSON, not byte-equal (`jsonb`).
 
 #### Facts the plan depends on (checked 2026-12-05)
 
@@ -735,7 +848,7 @@ Open at closure (pick up as separate tasks):
 
 1. **Destroy runbook not run** (`cloud.md` §13): predictions unchecked (namespace `external-secrets` leftover, ESO CRDs on uninstall, `moto-api/data.json`, `prevent_destroy` failure message).
 2. **Drills not run:** P11.6 reject (first attempt: wrong run picked, `cancelled`); P11.5 deliberate red run; whether a newer pending `apply` supersedes an older one; stale-plan failure with a shared state.
-3. **trivy is report-only** in CI: no gate (`CRITICAL --ignore-unfixed` + `.trivyignore` with reasons proposed, not built).
+3. ~~**trivy is report-only** in CI~~ → **gate built 2026-12-13** (owner: CRITICAL only, fixable only, on every PR/push): `ci.yml` job `image` + `.trivyignore` (entries need a reason and `exp:`); details `docs/progress/cloud.md` §7. **Open:** first GitHub run not seen; `.trivyignore` empty until a real scan result is read.
 4. **Cost estimate prices partly unverified** (RDS us-east-1, NAT/NLB us-east-1 = Ohio assumed, IPv4, EBS, Secrets Manager); LLM/GPU cost not estimated; Amazon MQ quorum-queue support per deployment mode not checked.
 5. **`LAB:` carried:** MinIO state holds secrets in plain text, no lifecycle for noncurrent versions, Helm chart pinned by version only, fake keys in `moto-credentials`, IAM not enforced, static plan passphrase (no KMS); `kubectl` co-owns `envoy-gateway` `.spec.replicas`; not verified from P11.4: `force-sync` vs backoff, fresh-cluster bootstrap via `install.sh` + import.
 6. **Not emulated:** IAM enforcement, VPC/NAT/security groups, EKS (node groups, Pod Identity/IRSA, VPC CNI), RDS/ElastiCache/Amazon MQ, OIDC → AWS, ECR push.
@@ -830,3 +943,57 @@ Known risks: losing the MinIO bucket = losing state (Tofu forgets resources) →
 **Verification.** `terraform validate`/`plan` in CI; smoke tests and k6 against the cloud endpoint; `terraform destroy` leaves nothing billable.
 
 > Safety: every `terraform apply`, `kubectl apply` and cloud action is run by the owner, never automatically by an assistant.
+
+---
+
+### Phase 12 — Auth: own sessions, roles admin/viewer (**closed with open items 2026-12-12**, owner; moved back from `current-phase.md`)
+
+_Not in the original roadmap: added by the owner 2026-12-12 as the prerequisite for P13 (Angular UI). Decisions, threat model T1–T14, mechanism, verification table and open items: `docs/progress/auth.md`._
+
+Owner decisions (2026-12-12): A1 own server-side sessions (OIDC possible later; replaces only the credential check); A2 roles admin/viewer, reads public; A3 users via CLI only (`npm run users:*`); A4 sessions in PostgreSQL (primary); A5 no BFF — the API issues the cookie, the UI calls `/v1/*` on the same origin. Approved: API contract change (movie writes → admin; review POST, RAG answer, agent → viewer+), migration `app_users` + `app_sessions` (prefixed: unrelated local `users` table), new env (`SESSION_*_SECONDS`, `AUTH_ALLOWED_ORIGINS`, `RATE_LIMIT_LOGIN_*`), npm scripts `users:*`. No new dependencies.
+
+#### Steps
+- [x] **P12.0** threat model + access matrix + schema proposal — `docs/progress/auth.md` (approved by the owner 2026-12-12)
+- [x] **P12.1** migration `migrations/1797064918370_app_users_app_sessions.sql` (tables prefixed `app_` after a clash with an unrelated local `users` table — `auth.md` → Schema; applied by the owner 2026-12-12)
+- [x] **P12.2** password module (`crypto.scrypt` N=2^15 r=8 p=3, OWASP-checked, ≈195 ms/hash measured) + CLI `users:create` / `users:set-password` / `users:disable` — committed `748df64`; integration tests green (owner, 2026-12-12)
+- [x] **P12.3** sessions + `POST /v1/auth/login`, `POST /v1/auth/logout`, `GET /v1/auth/me`; login limiter `auth_login`; dummy hash; `FOR SHARE` against the disable race — code + unit tests (mutation-checked); route + integration tests green incl. the FOR SHARE race test (owner, 2026-12-12); live check done (owner, 2026-12-12); committed `8a01ed2`
+- [x] **P12.4** `protect(role)` = CSRF `Origin` check + session + role, wired per the access matrix (movie writes admin; review/rag answer/agent viewer+; login/logout Origin if-present); rate-limit client bucket by `userId`; `userId` in access logs — code + unit tests done 2026-12-12 (assistant, mutation-checked); route tests (`route-protection.test.ts` + updated movies/movie-review/rag/agent tests) and integration tests (real admin session) written; route + integration tests green, `.env.example` names added (owner, 2026-12-12)
+- [x] **P12.5** HTTP clients of protected routes get a session: `load/k6/lib/auth.ts` (k6 `version-bump`, `rate-limit`, `rag-answer`), `scripts/lib/auth-session.sh` (drills P3/P4 + kind P10.6), `verify-trace-e2e.ts` (session created in the test DB) — code done 2026-12-12 (assistant: `tsc`, `k6:typecheck`, `k6 inspect`, `bash -n`, helper failure paths offline); `npm run verify:trace` green (owner, 2026-12-12); k6 `version-bump` 30 s green with a session (owner, 2026-12-12: 12005 iterations, PATCH bump 0 failed; the first two runs failed in setup on credentials in env, not on code); drills themselves stay deferred to the end
+- [x] **P12.6** `auth_logins_total{outcome=success|failure}` (no reason label: `/v1/metrics` is public, enumeration), `auth_sessions_cleanup_*`; worker deletes absolutely expired sessions in the retention loop (`src/workers/session-cleanup.ts`) — code + unit tests done 2026-12-12 (assistant); integration test `session-cleanup.int.test.ts` + route test assertions written; unit + route + integration tests green (owner, 2026-12-12)
+- [x] **P12.7** live proof — `scripts/p12-auth-drill.sh`: `MODE=main` (raised login limit) and `MODE=limit` (default) all checks passed (owner, 2026-12-12; outputs `docs/perf/runs/p12-7-{main,limit}.txt`): fixation, CSRF, roles, cookie attributes, logout/disable, timing 196.5 vs 194.7 ms median, metric deltas, 401 × 10 then 429 × 4 with Retry-After. k6 login storm (T12) deferred to the end
+- [x] **Closure** (2026-12-12) — `auth.md` (verified vs not, open items), `phases.md`, roadmap, `implementation-status.md`, `CLAUDE.md` "Current state"
+
+#### Open at closure
+See `docs/progress/auth.md` → "Open items": k6 login storm (T12); P3/P4/P10.6 drills with sessions not re-run; `/v1/metrics` reachable through Envoy (pre-existing, P10.2); per-IP login limit behind Envoy (`trust proxy`); no login-failure alert; no `users:list`/`set-role`; k6 `writeSummary` on a failed setup; OIDC not started.
+
+### Phase 13 — Angular UI (**closed with open items 2026-12-12**, owner; moved back from `current-phase.md`)
+
+_Not in the original roadmap: added by the owner 2026-12-12 after P12. Decisions with reasons, serving design (D1a–D4a), verification table and open items: `docs/progress/ui.md`; code conventions: `web/README.md`._
+
+#### Decisions (owner, 2026-12-12) — one line each, reasons in `ui.md`
+
+- **U1** scope v1: login/logout/`me`, list + details, admin status edit (`If-Match`), review request + polling; RAG/agent screens later.
+- **U2** `web/` with its own package.json/lockfile; root `tsconfig.json` excludes `web`.
+- **U3/U8** Angular 22.3 (standalone, zoneless) + Tailwind 4 + `@angular/cdk`, angular-eslint, Vitest; **no PrimeNG** (Q1: commercial license key) — option C.
+- **U4** host: dev server `:4200` + proxy `/v1` → `:3000` (proxy forwards `Origin` unchanged).
+- **U5** kind: nginx image behind Envoy, same origin `https://127.0.0.1:8443` (P13.8: D1a image, D2a `deploy/k8s/app`, D3a strict CSP, D4a revised — `/healthz`/`/readyz` stay with the API).
+- **U6** unit tests in the sandbox; e2e (Playwright, owner-approved) and drills run by the owner.
+- **U7** learning objective: browser security in practice, optimistic concurrency in a UI, async job polling.
+- **Q2** API: list items gained `title`; list cache key `movies:v2:list:*`.
+- **Q4** API: `GET /v1/auth/me` anonymous → `200 {user:null}` (was 401).
+
+#### Steps
+
+- [x] **P13.0** plan + approvals (2026-12-12)
+- [x] **P13.1** scaffold `web/`, dev proxy, root tsconfig exclude, Tailwind + CDK, angular-eslint (lockfile re-sync for later deps: owner, see Blockers)
+- [x] **P13.2** API layer: typed client, `ApiError`, interceptor (401 → login, no auto-retries)
+- [x] **P13.3** auth: `AuthStore`, guards, `safeReturnUrl`, login page, header (owner: redirect checked; e2e OK)
+- [x] **P13.4** list (keyset "Load more", sort in URL) + details (owner e2e OK; Q2 API change)
+- [x] **P13.5** admin edit with `If-Match` / 412 conflict flow (owner e2e OK, two tabs)
+- [x] **P13.6** review request + GET polling with backoff/jitter (owner e2e OK)
+- [x] **P13.7** e2e + browser-security checks (owner, 2026-12-12) — Playwright `web/e2e/ui.spec.ts` OK; `scripts/p13-ui-drill.sh` 0 failed (U1–U6); route tests `src/routes/{auth,movies}.test.ts` + int test `movies.int.test.ts` passed
+- [x] **P13.8** static build behind Envoy in kind — files written (CI job `web` + UI image scan, `web/Dockerfile`, `web/nginx/`, `deploy/k8s/app/web.yaml`, NetworkPolicy `web-ingress`, HTTPRoute `movies-web`, `movies-api` default → `/v1` + probes, `deploy.sh`, drill + Playwright edge mode); applied on kind 2026-12-12 (owner): gateway apply under `k6:rollout` 0 failed, edge drill + e2e green after API image tag `p13.8` (kind had run pre-P12 `p9.5`)
+- [x] **Closure** (2026-12-12) — `ui.md` (verification, open items), `phases.md`, roadmap, `implementation-status.md`, `CLAUDE.md` "Current state"
+
+#### Open at closure
+See `docs/progress/ui.md` → "Open items": canary (`deploy/k8s/canary/`) still on API image `p9.5` until re-applied; web pod resources unmeasured; same-tag `movies-web` rebuild needs `rollout restart`; CI job `web` (lockfile, UI image scan) not seen green on GitHub; per-test e2e/edge-drill output and the `movies-web` trivy result not recorded; `web/e2e/` not covered by ESLint; RAG answer / agent screens (U1 later iteration); the P10 "5xx at a cluster-adding route apply" did not reproduce in one run (not closed).

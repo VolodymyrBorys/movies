@@ -7,8 +7,11 @@ import { httpUrl } from "./rag.ts";
 //
 //   OLLAMA_URL               shared with RAG embeddings, default http://127.0.0.1:11434
 //   OLLAMA_CHAT_MODEL        default qwen3:8b (P8.0 spike: 35/35 first-turn tool calls)
-//   AGENT_THINK              on | off | omit (default on). omit = don't send `think`
-//                            (model default; needed for models without a thinking mode)
+//   AGENT_THINK              on | off | omit (default off since 2026-12-13, owner: thinking
+//                            delayed the first answer word by ~15 s). A request can ask for
+//                            thinking with `think: true` in the body (POST /v1/agent/ask[/stream]).
+//                            omit = don't send `think` (model default; for models without a
+//                            thinking mode)
 //   AGENT_TURN_TIMEOUT_MS    one model call, default 45000 (P8.3 live: warm turn 2 ≈ 22 s at
 //                            ~21 tok/s, cold start +14 s; 30 s timed out on a cold first turn)
 //   AGENT_NUM_CTX            context window sent as options.num_ctx, default 8192
@@ -28,7 +31,7 @@ export type AgentThinkMode = (typeof AGENT_THINK_MODES)[number];
 const AgentEnvSchema = z.object({
   OLLAMA_URL: httpUrl.default("http://127.0.0.1:11434"),
   OLLAMA_CHAT_MODEL: z.string().trim().min(1).default("qwen3:8b"),
-  AGENT_THINK: z.enum(AGENT_THINK_MODES).default("on"),
+  AGENT_THINK: z.enum(AGENT_THINK_MODES).default("off"),
   AGENT_TURN_TIMEOUT_MS: z.coerce.number().int().min(1_000).max(600_000).default(45_000),
   AGENT_NUM_CTX: z.coerce.number().int().min(2_048).max(131_072).default(8_192),
   AGENT_DEADLINE_MS: z.coerce.number().int().min(1_000).max(600_000).default(150_000),

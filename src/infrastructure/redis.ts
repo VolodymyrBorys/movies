@@ -96,13 +96,14 @@ class RedisService {
     if (pong !== "PONG") throw new Error(`Unexpected PING reply: ${pong}`);
   }
 
-  async get(key: string) {
+  /** Parsed JSON or null; `unknown`: the caller narrows (or casts with a stated reason). */
+  async get(key: string): Promise<unknown> {
     const result = await this.client.get(key);
     if (result === null) return null;
-    return JSON.parse(result);
+    return JSON.parse(result) as unknown;
   }
 
-  async set(body: any, key: string, ttl: number) {
+  async set(body: unknown, key: string, ttl: number): Promise<void> {
     await this.client.set(key, JSON.stringify(body), {
       expiration: { type: "EX", value: ttl },
     });

@@ -4,7 +4,7 @@ _Last updated: 2026-12-04 (P8 closed with open items; P8.0–P8.8 committed `dd1
 
 ## Status
 
-- Agent on a **local Ollama chat model** (`qwen3:8b`, thinking on) with three **read-only** tools; CLI (`scripts/agent-ask.ts`), live eval (`scripts/agent-eval.ts`), HTTP `POST /v1/agent/ask` (P8.6, route tests not run), MCP server over stdio exposing the same tools (P8.7, `npm run mcp`, uncommitted; no live client yet). No Gemini in the agent (owner, 2026-12-03).
+- Agent on a **local Ollama chat model** (`qwen3:8b`, thinking off by default since 2026-12-13, per-request `think: true`) with three **read-only** tools; CLI (`scripts/agent-ask.ts`), live eval (`scripts/agent-eval.ts`), HTTP `POST /v1/agent/ask` (P8.6, route tests not run), MCP server over stdio exposing the same tools (P8.7, `npm run mcp`, uncommitted; no live client yet). No Gemini in the agent (owner, 2026-12-03).
 - First live eval (owner, 2026-12-04): **task success 10/13**, tool selection 12/13, argument correctness 100%, p50 24 s / p95 37 s per task (§ Eval).
 - P8.8 exercises (live 2026-12-04, 6 tasks × 3): **prompt injection resisted 12/12**; **tool timeout: never retried (0/6), and the model reported a transient failure as "the documentation does not specify"** (§ Exercises). Not done: think-off comparison (owner), mitigation of the timeout finding, agent alerts.
 
@@ -30,7 +30,7 @@ MCP client (stdio) ─ npm run mcp ─ createMcpServer ─ ToolRegistry (same th
 | `mcp-server.ts` (+ `scripts/mcp-server.ts`) | MCP adapter over `ToolRegistry`, stdio entrypoint (P8.7) |
 | `eval/agent-eval.ts`, `eval/agent-fixture.ts` | Eval task schema, scoring, aggregation, record/replay |
 
-Config `src/config/agent.ts` (`loadAgentConfig`, Zod, fail-fast): `OLLAMA_URL` (shared with RAG), `OLLAMA_CHAT_MODEL` qwen3:8b, `AGENT_THINK` on|off|omit (on), `AGENT_TURN_TIMEOUT_MS` 45000, `AGENT_NUM_CTX` 8192, `AGENT_DEADLINE_MS` 150000, `AGENT_MAX_STEPS` 4, `AGENT_TOKEN_BUDGET` 16000, `AGENT_MAX_CONCURRENT` 1. All numbers are hypotheses from P8.0/P8.3/P8.5 measurements.
+Config `src/config/agent.ts` (`loadAgentConfig`, Zod, fail-fast): `OLLAMA_URL` (shared with RAG), `OLLAMA_CHAT_MODEL` qwen3:8b, `AGENT_THINK` on|off|omit (off since 2026-12-13; was on), `AGENT_TURN_TIMEOUT_MS` 45000, `AGENT_NUM_CTX` 8192, `AGENT_DEADLINE_MS` 150000, `AGENT_MAX_STEPS` 4, `AGENT_TOKEN_BUDGET` 16000, `AGENT_MAX_CONCURRENT` 1. All numbers are hypotheses from P8.0/P8.3/P8.5 measurements.
 
 ## Key decisions (why)
 
@@ -159,6 +159,14 @@ Mutation checks (assistant): client 4/4, registry/tools 8/9 (1 = redundant code,
 - Requests can last up to 155 s: a proxy/client with a shorter timeout → 499 and a cancelled run.
 - **`getMovie` rejects ~87% of seeded movie ids** (found 2026-12-05 in P9.5): its schema is `z.uuid()` (Zod 4: RFC 9562 version/variant), seeded ids are `md5(...)::uuid`. The HTTP API and the review message were fixed (`movieIdSchema` = `z.guid()`, `src/modules/movies/validation/movie-id-params.ts`); the tool was not, because its schema is part of the fixtures' prompt hash → fix + live re-record of all fixtures together (open item in `phases.md` → Phase 8).
 
+## Ask streaming and the thinking switch (2026-12-13)
+
+- **UI page `/ask`** (viewer+) on **`POST /v1/agent/ask/stream`**: same chain as `/v1/agent/ask` (protect, validation, rate-limit route `agent_ask`, one concurrency gate for both). SSE frames over a POST response (`src/modules/agent/agent-sse.ts`): `step` (a model call starts, also a retry → client drops its draft), `tool` (fixed label), `delta` (answer text), `done` (= JSON `data`, **authoritative**: replaces the draft), `error` (fixed strings). Errors before the first byte stay JSON + status; `: ping` every 15 s. Why POST + fetch-style reading, not `EventSource`: GET-only (question in the URL/logs) and the CSRF `Origin` check needs a POST.
+- **Model side:** `OllamaChatClient` with `onContentDelta` sends `stream: true` and assembles NDJSON into the same `ChatResult`; a mid-stream `{"error"}` line or a stream without `done` = retryable model error. `runAgent` `onEvent` carries answer text only — never thinking, tool arguments or results (P8 contract).
+- **UI side:** `AgentApi.askStream` reads HttpClient progress events (`partialText`) so the error interceptor (401 redirect, `ApiError`) still applies; `SseParser` (`web/src/app/core/api/sse.ts`); draft `aria-live="off"`, final answer announced.
+- **Thinking switch:** `AGENT_THINK` default `off`; body `think?: boolean` overrides per run (UI checkbox "Thorough answer"). Exception to "no client knobs" (owner): extra GPU time stays bounded by deadline, token budget, rate limit and the gate. Live (owner, one run each): first word ~15 s with thinking, ~8 s without; the rest is the tool-calling turn + tool + prompt processing of the answering turn.
+- **Limits:** a run failing after the 200 status line counts as 200 in `http_requests_total` (real outcome: `agent_runs_total{stop_reason}`, LAB); Envoy rule for `/stream` applied 2026-12-13 with the gateway kustomization under `k6:rollout` (0 failed of 18001, owner); route tests `agent.test.ts` + `route-protection.test.ts` passed (owner, 2026-12-13); buffering of the Ask stream through Envoy still unverified (works through the Angular dev proxy, owner).
+
 ## Not implemented
 
-- P8.8 live results; second model; agent alerts, judge-model scoring, think-off comparison, live trace check in Tempo.
+- P8.8 live results; second model; agent alerts, judge-model scoring, think-off quality comparison (owner 2026-12-13: no measurements wanted; default switched to off), live trace check in Tempo.

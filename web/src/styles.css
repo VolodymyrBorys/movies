@@ -1,0 +1,16 @@
+@import 'tailwindcss';
+
+/*
+ * Design tokens: semantic names on top of Tailwind's palette, so components say `bg-surface`/`text-muted`
+ * instead of hard-coding slate-*. Change the palette here, not in templates.
+ */
+@theme {
+  --color-surface: var(--color-white);
+  --color-surface-muted: var(--color-slate-50);
+  --color-border: var(--color-slate-200);
+  --color-text: var(--color-slate-900);
+  --color-muted: var(--color-slate-500);
+  --color-primary: var(--color-indigo-600);
+  --color-primary-hover: var(--color-indigo-700);
+  --color-danger: var(--color-red-700);
+}

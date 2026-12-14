@@ -1,6 +1,8 @@
 import { afterAll, beforeAll, beforeEach, describe, expect, it } from "vitest";
 import request from "supertest";
 import { app } from "../app.ts";
+import { signedIn } from "../test/http-auth.ts";
+import { createTestSession } from "../test/integration-auth.ts";
 import { PG } from "../infrastructure/postgres.ts";
 import { REDIS } from "../infrastructure/redis.ts";
 import { decodeMovieCursor } from "../modules/movies/cursor.ts";
@@ -20,8 +22,14 @@ beforeAll(startInfrastructure);
 afterAll(stopInfrastructure);
 beforeEach(resetState);
 
+// P12.4: writes need an admin session (real user + session row, real lookup).
+let api: ReturnType<typeof signedIn>;
+beforeEach(async () => {
+  api = signedIn(app, await createTestSession("admin"));
+});
+
 type Page = {
-  data: { id: string; status: string | null; version: number | null }[];
+  data: { id: string; title: string; status: string | null; version: number | null }[];
   hasMore: boolean;
   nextCursor: string | null;
 };
@@ -105,6 +113,13 @@ describe("GET /v1/movies keyset pagination (real PostgreSQL)", () => {
 
     expect(second.body.data.map((m: { id: string }) => m.id)).toEqual([C.id, D.id]);
   });
+
+  it("returns exactly id, title, status and version per item (P13.4 list shape)", async () => {
+    const res = await request(app).get("/v1/movies").query({ sort: "asc", limit: "1" });
+
+    expect(res.status).toBe(200);
+    expect(res.body.data).toEqual([{ id: A.id, title: "Test movie", status: "draft", version: 1 }]);
+  });
 });
 
 describe("GET /v1/movies cache (real Redis)", () => {
@@ -131,7 +146,7 @@ describe("PATCH /v1/movies/:id (real PostgreSQL)", () => {
   it("updates the movie and writes the outbox event", async () => {
     const id = await insertMovie({ createdAt: "2026-01-01T00:00:00.000000Z", version: 1 });
 
-    const res = await request(app).patch(`/v1/movies/${id}`).send({ status: "published" });
+    const res = await api.patch(`/v1/movies/${id}`).send({ status: "published" });
 
     expect(res.status).toBe(200);
     expect(res.body.data).toEqual({ id, status: "published", version: 2 });
@@ -157,7 +172,7 @@ describe("PATCH /v1/movies/:id (real PostgreSQL)", () => {
     );
 
     try {
-      const res = await request(app).patch(`/v1/movies/${id}`).send({ status: "published" });
+      const res = await api.patch(`/v1/movies/${id}`).send({ status: "published" });
       expect(res.status).toBe(500);
     } finally {
       await PG.writeQuery(
@@ -189,7 +204,7 @@ describe("PATCH /v1/movies/:id (real PostgreSQL)", () => {
     await lockTaken;
 
     const started = performance.now();
-    const res = await request(app).patch(`/v1/movies/${id}`).send({ status: "published" });
+    const res = await api.patch(`/v1/movies/${id}`).send({ status: "published" });
     const elapsedMs = performance.now() - started;
     await holder;
 
@@ -210,7 +225,7 @@ describe("PATCH /v1/movies/:id (real PostgreSQL)", () => {
   });
 
   it("returns 404 and writes no outbox event for an unknown id", async () => {
-    const res = await request(app)
+    const res = await api
       .patch("/v1/movies/11111111-1111-4111-8111-111111111111")
       .send({ status: "published" });
 
@@ -243,7 +258,7 @@ describe("GET /v1/movies/:id (real PostgreSQL)", () => {
   });
 
   it("serves the Location of a just-created movie (read-after-write)", async () => {
-    const created = await request(app).post("/v1/movies").send({
+    const created = await api.post("/v1/movies").send({
       title: "Arrival",
       releaseYear: 2016,
       durationMinutes: 116,
@@ -258,7 +273,7 @@ describe("GET /v1/movies/:id (real PostgreSQL)", () => {
 
   it("returns 404 after the movie is deleted", async () => {
     const id = await insertMovie({ createdAt: "2026-01-01T00:00:00.000000Z" });
-    expect((await request(app).delete(`/v1/movies/${id}`)).status).toBe(204);
+    expect((await api.delete(`/v1/movies/${id}`)).status).toBe(204);
 
     const res = await request(app).get(`/v1/movies/${id}`);
 
@@ -276,7 +291,7 @@ describe("POST /v1/movies (real PostgreSQL)", () => {
   };
 
   it("inserts the movie and writes the outbox event", async () => {
-    const res = await request(app).post("/v1/movies").send(body);
+    const res = await api.post("/v1/movies").send(body);
 
     expect(res.status).toBe(201);
     const created = res.body.data;
@@ -318,7 +333,7 @@ describe("POST /v1/movies (real PostgreSQL)", () => {
     // Older row so that a limit=1 page of the new movie has hasMore → nextCursor.
     await insertMovie({ createdAt: "2026-01-01T00:00:00.000000Z" });
 
-    const res = await request(app).post("/v1/movies").send(body);
+    const res = await api.post("/v1/movies").send(body);
     expect(res.status).toBe(201);
 
     const { rows } = await PG.writeQuery<{ exact: string }>(
@@ -341,7 +356,7 @@ describe("POST /v1/movies (real PostgreSQL)", () => {
     const before = await request(app).get("/v1/movies");
     expect(before.body.data).toHaveLength(1);
 
-    const res = await request(app).post("/v1/movies").send(body);
+    const res = await api.post("/v1/movies").send(body);
     expect(res.status).toBe(201);
 
     const after = await request(app).get("/v1/movies");
@@ -357,7 +372,7 @@ describe("POST /v1/movies (real PostgreSQL)", () => {
     );
 
     try {
-      const res = await request(app).post("/v1/movies").send(body);
+      const res = await api.post("/v1/movies").send(body);
       expect(res.status).toBe(500);
     } finally {
       await PG.writeQuery(
@@ -380,7 +395,7 @@ describe("DELETE /v1/movies/:id (real PostgreSQL)", () => {
   it("deletes the movie and writes the outbox event", async () => {
     const id = await insertMovie({ createdAt: "2026-01-01T00:00:00.000000Z" });
 
-    const res = await request(app).delete(`/v1/movies/${id}`);
+    const res = await api.delete(`/v1/movies/${id}`);
 
     expect(res.status).toBe(204);
     expect(await movieExists(id)).toBe(false);
@@ -402,7 +417,7 @@ describe("DELETE /v1/movies/:id (real PostgreSQL)", () => {
     const before = await request(app).get("/v1/movies");
     expect(before.body.data.map((m: { id: string }) => m.id)).toEqual([id]);
 
-    expect((await request(app).delete(`/v1/movies/${id}`)).status).toBe(204);
+    expect((await api.delete(`/v1/movies/${id}`)).status).toBe(204);
 
     // Immediate best-effort invalidation bumped the list version.
     const after = await request(app).get("/v1/movies");
@@ -418,7 +433,7 @@ describe("DELETE /v1/movies/:id (real PostgreSQL)", () => {
     );
 
     try {
-      const res = await request(app).delete(`/v1/movies/${id}`);
+      const res = await api.delete(`/v1/movies/${id}`);
       expect(res.status).toBe(500);
     } finally {
       await PG.writeQuery(
@@ -433,8 +448,8 @@ describe("DELETE /v1/movies/:id (real PostgreSQL)", () => {
   it("returns 404 on a second delete and writes no extra outbox event", async () => {
     const id = await insertMovie({ createdAt: "2026-01-01T00:00:00.000000Z" });
 
-    expect((await request(app).delete(`/v1/movies/${id}`)).status).toBe(204);
-    const second = await request(app).delete(`/v1/movies/${id}`);
+    expect((await api.delete(`/v1/movies/${id}`)).status).toBe(204);
+    const second = await api.delete(`/v1/movies/${id}`);
 
     expect(second.status).toBe(404);
     expect(await outboxRows()).toHaveLength(1);
@@ -455,8 +470,8 @@ describe("PATCH /v1/movies/:id optimistic concurrency (real PostgreSQL)", () => 
     const id = await insertMovie({ createdAt: "2026-01-01T00:00:00.000000Z", status: "draft", version: 1 });
 
     // Both clients read version 1, then each writes its own decision.
-    const a = await request(app).patch(`/v1/movies/${id}`).send({ status: "published" });
-    const b = await request(app).patch(`/v1/movies/${id}`).send({ status: "archived" });
+    const a = await api.patch(`/v1/movies/${id}`).send({ status: "published" });
+    const b = await api.patch(`/v1/movies/${id}`).send({ status: "archived" });
 
     expect([a.status, b.status]).toEqual([200, 200]);
     // A's change is silently overwritten; nobody was told.
@@ -469,11 +484,11 @@ describe("PATCH /v1/movies/:id optimistic concurrency (real PostgreSQL)", () => 
     const read = await request(app).get(`/v1/movies/${id}`);
     expect(read.headers.etag).toBe('"1"');
 
-    const a = await request(app)
+    const a = await api
       .patch(`/v1/movies/${id}`)
       .set("If-Match", read.headers.etag!)
       .send({ status: "published" });
-    const b = await request(app)
+    const b = await api
       .patch(`/v1/movies/${id}`)
       .set("If-Match", read.headers.etag!)
       .send({ status: "archived" });
@@ -492,7 +507,7 @@ describe("PATCH /v1/movies/:id optimistic concurrency (real PostgreSQL)", () => 
     // waiter re-checks `version = ANY(...)` against the winner's committed row → 0 rows.
     const results = await Promise.all(
       Array.from({ length: 8 }, () =>
-        request(app)
+        api
           .patch(`/v1/movies/${id}`)
           .set("If-Match", '"1"')
           .send({ status: "published" }),
@@ -507,13 +522,13 @@ describe("PATCH /v1/movies/:id optimistic concurrency (real PostgreSQL)", () => 
 
   it("retries successfully after re-reading the new ETag", async () => {
     const id = await insertMovie({ createdAt: "2026-01-01T00:00:00.000000Z", status: "draft", version: 1 });
-    await request(app).patch(`/v1/movies/${id}`).set("If-Match", '"1"').send({ status: "published" });
+    await api.patch(`/v1/movies/${id}`).set("If-Match", '"1"').send({ status: "published" });
 
-    const stale = await request(app).patch(`/v1/movies/${id}`).set("If-Match", '"1"').send({ status: "archived" });
+    const stale = await api.patch(`/v1/movies/${id}`).set("If-Match", '"1"').send({ status: "archived" });
     expect(stale.status).toBe(412);
 
     const fresh = await request(app).get(`/v1/movies/${id}`);
-    const retry = await request(app)
+    const retry = await api
       .patch(`/v1/movies/${id}`)
       .set("If-Match", fresh.headers.etag!)
       .send({ status: "archived" });
@@ -523,7 +538,7 @@ describe("PATCH /v1/movies/:id optimistic concurrency (real PostgreSQL)", () => 
   });
 
   it("returns 404 with If-Match for an unknown id", async () => {
-    const res = await request(app)
+    const res = await api
       .patch("/v1/movies/11111111-1111-4111-8111-111111111111")
       .set("If-Match", '"1"')
       .send({ status: "published" });
@@ -587,7 +602,7 @@ describe("movies status/version constraints (migrated schema)", () => {
   it("PATCH with a status outside the enum is a 400, not a constraint 500", async () => {
     const id = await insertMovie({ createdAt: "2026-01-01T00:00:00.000000Z", status: "draft" });
 
-    const res = await request(app).patch(`/v1/movies/${id}`).send({ status: "deleted" });
+    const res = await api.patch(`/v1/movies/${id}`).send({ status: "deleted" });
 
     expect(res.status).toBe(400);
     expect(await outboxRows()).toHaveLength(0);

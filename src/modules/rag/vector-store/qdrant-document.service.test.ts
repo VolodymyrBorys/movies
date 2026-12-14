@@ -10,7 +10,7 @@ const { calls, qdrant, embed } = vi.hoisted(() => ({
     upsert: (): Promise<unknown> => Promise.resolve({ status: "completed" }),
     delete: (): Promise<unknown> => Promise.resolve({ status: "completed" }),
   },
-  embed: { vector: (): number[] => [] },
+  embed: { vector: (): number[] => [], inFlight: 0, peak: 0 },
 }));
 
 vi.mock("../../../infrastructure/qdrant/qdrant.client.ts", () => ({
@@ -32,7 +32,17 @@ vi.mock("../embedding/embedding.service.ts", async () => {
   return {
     embeddingService: {
       profile: EMBEDDING_PROFILES.ollama,
-      embedDocument: async (): Promise<number[]> => embed.vector(),
+      // Yields once so concurrent calls overlap; counts the calls in flight.
+      embedDocument: async (): Promise<number[]> => {
+        embed.inFlight++;
+        embed.peak = Math.max(embed.peak, embed.inFlight);
+        try {
+          await new Promise((resolve) => setImmediate(resolve));
+          return embed.vector();
+        } finally {
+          embed.inFlight--;
+        }
+      },
     },
   };
 });
@@ -85,6 +95,8 @@ beforeEach(() => {
   qdrant.upsert = () => Promise.resolve({ status: "completed" });
   qdrant.delete = () => Promise.resolve({ status: "completed" });
   embed.vector = () => Array.from({ length: DIMENSIONS }, () => 0.01);
+  embed.inFlight = 0;
+  embed.peak = 0;
 });
 
 describe("QdrantDocumentService.replaceDocumentChunks", () => {
@@ -107,6 +119,15 @@ describe("QdrantDocumentService.replaceDocumentChunks", () => {
       chunkCount: 3,
       pointIds: [0, 1, 2].map((i) => pointIdFor(DOCUMENT_ID, i)),
     });
+  });
+
+  it("embeds at most 2 chunks at a time, not a whole batch (Ollama contention, 2026-12-13)", async () => {
+    await new QdrantDocumentService().replaceDocumentChunks(input(33));
+
+    expect(embed.peak).toBe(2);
+    expect(upsertedPoints().map((p) => p.id)).toEqual(
+      Array.from({ length: 33 }, (_, i) => pointIdFor(DOCUMENT_ID, i)),
+    );
   });
 
   it("deletes the document's points of other versions AFTER all upserts", async () => {

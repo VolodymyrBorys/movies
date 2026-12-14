@@ -177,8 +177,26 @@ groups:
           summary: Document ingestion gave up on {{ $value | humanize }} document version(s) in the last 15 minutes
           runbook_url: docs/progress/observability.md#documentingestfailures
 
+      - alert: ReviewJobsReconciled
+        # P5.4b. The worker's reconciliation found review jobs with no state change for 15 min:
+        # their broker message was lost (relay/broker dead-letter, deleted queue) — or a backlog
+        # older than 15 min (then ReviewQueueBacklog fires too). Per action: `requeued` = a new
+        # message was sent, `failed` = given up after 3 re-enqueues. The loop runs every 10 min,
+        # so a 1h window holds each event for ~1h, then resolves by itself.
+        expr: |
+          sum by (job, action) (
+            increase(review_reconciliation_total{job="movies-worker"}[1h])
+          ) > 0
+        labels:
+          severity: warning
+        annotations:
+          summary: Reconciliation {{ $labels.action }} {{ $value | humanize }} stuck review job(s) in the last hour
+          runbook_url: docs/progress/observability.md#reviewjobsreconciled
+
       - alert: ReviewQueueBacklog
         # Initial guess: 4 concurrent generations; revisit with P5.7 throughput numbers.
+        # Since 2026-12-13 review prefetch is 1 on Ollama: 50 ready ≈ 17 min of work, i.e. past
+        # the reconciliation threshold (15 min) — duplicates are expected while this fires.
         expr: rabbitmq_detailed_queue_messages_ready{vhost="/", queue="reviews.generate"} > 50
         for: 10m
         labels:

@@ -28,7 +28,16 @@ vi.mock("../infrastructure/redis.ts", () => ({
   },
 }));
 
+// P12.4: protected routes need a session; the mocked AuthService maps the test cookie to an
+// admin (401/403/CSRF per route: route-protection.test.ts).
+vi.mock("../modules/auth/auth.service.ts", async () => {
+  const { TEST_ADMIN } = await import("../test/http-auth.ts");
+  return { authService: { authenticate: async () => TEST_ADMIN } };
+});
+
 const { app } = await import("../app.ts");
+const { signedIn } = await import("../test/http-auth.ts");
+const api = signedIn(app);
 const { PG } = await import("../infrastructure/postgres.ts");
 const { REDIS } = await import("../infrastructure/redis.ts");
 const { encodeMovieCursor } = await import("../modules/movies/cursor.ts");
@@ -59,6 +68,7 @@ function listRows(...rows: [id: string, ts: string][]) {
   return {
     rows: rows.map(([id, ts]) => ({
       id,
+      title: `Movie ${id.slice(-1)}`,
       status: "draft",
       version: 1,
       cursor_created_at: ts,
@@ -88,9 +98,9 @@ describe("GET /v1/movies", () => {
     // Response shape unchanged: cursor helper column is not exposed.
     expect(res.body).toEqual({
       data: [
-        { id: ID3, status: "draft", version: 1 },
-        { id: ID2, status: "draft", version: 1 },
-        { id: ID1, status: "draft", version: 1 },
+        { id: ID3, title: `Movie ${ID3.slice(-1)}`, status: "draft", version: 1 },
+        { id: ID2, title: `Movie ${ID2.slice(-1)}`, status: "draft", version: 1 },
+        { id: ID1, title: `Movie ${ID1.slice(-1)}`, status: "draft", version: 1 },
       ],
       hasMore: false,
       nextCursor: null,
@@ -99,6 +109,7 @@ describe("GET /v1/movies", () => {
     expect(listQuery).toHaveBeenCalledTimes(1);
     const [sql, params] = listQuery.mock.calls[0]!;
     expect(sql).toMatch(/FROM movies\b/);
+    expect(sql).toMatch(/SELECT id, title, status, version,/);
     expect(sql).toMatch(/ORDER BY created_at DESC, id DESC/);
     expect(sql).not.toMatch(/WHERE/);
     expect(params).toEqual([21]);
@@ -187,7 +198,7 @@ describe("GET /v1/movies", () => {
     expect(res.status).toBe(200);
     expect(res.body).toEqual(cached);
     expect(redisGet).toHaveBeenCalledWith(
-      "movies:v1:list:vv1:limit:5:sort:desc:cursor:first",
+      "movies:v2:list:vv1:limit:5:sort:desc:cursor:first",
     );
     expect(listQuery).not.toHaveBeenCalled();
     expect(readQuery).not.toHaveBeenCalled();
@@ -225,7 +236,7 @@ describe("PATCH /v1/movies/:id", () => {
   }
 
   it("rejects a non-uuid id with 400 and does not hit storage", async () => {
-    const res = await request(app).patch("/v1/movies/42").send({ status: "published" });
+    const res = await api.patch("/v1/movies/42").send({ status: "published" });
 
     expect(res.status).toBe(400);
     expect(res.body.error.code).toBe("VALIDATION_ERROR");
@@ -235,7 +246,7 @@ describe("PATCH /v1/movies/:id", () => {
   it.each([["deleted"], [""], ["Published"]])(
     "rejects status %j outside the enum with 400 and does not hit storage",
     async (status) => {
-      const res = await request(app).patch(`/v1/movies/${ID1}`).send({ status });
+      const res = await api.patch(`/v1/movies/${ID1}`).send({ status });
 
       expect(res.status).toBe(400);
       expect(res.body.error.code).toBe("VALIDATION_ERROR");
@@ -246,7 +257,7 @@ describe("PATCH /v1/movies/:id", () => {
   it("updates the movie and enqueues invalidation in the same transaction", async () => {
     const query = fakeTransaction([{ id: ID1, status: "published", version: 2 }]);
 
-    const res = await request(app)
+    const res = await api
       .patch(`/v1/movies/${ID1}`)
       .send({ status: "published" });
 
@@ -272,7 +283,7 @@ describe("PATCH /v1/movies/:id", () => {
   it("returns 404 and enqueues nothing when the movie does not exist", async () => {
     const query = fakeTransaction([]);
 
-    const res = await request(app)
+    const res = await api
       .patch(`/v1/movies/${ID1}`)
       .send({ status: "published" });
 
@@ -285,7 +296,7 @@ describe("PATCH /v1/movies/:id", () => {
     it("applies the update when If-Match carries the current version", async () => {
       const query = fakeTransaction([{ id: ID1, status: "published", version: 3 }]);
 
-      const res = await request(app)
+      const res = await api
         .patch(`/v1/movies/${ID1}`)
         .set("If-Match", '"2"')
         .send({ status: "published" });
@@ -303,7 +314,7 @@ describe("PATCH /v1/movies/:id", () => {
     it("returns 412, writes no outbox event and skips invalidation on a version mismatch", async () => {
       const query = fakeTransaction([], true);
 
-      const res = await request(app)
+      const res = await api
         .patch(`/v1/movies/${ID1}`)
         .set("If-Match", '"1"')
         .send({ status: "published" });
@@ -323,7 +334,7 @@ describe("PATCH /v1/movies/:id", () => {
     it("returns 404 (not 412) when the movie does not exist", async () => {
       fakeTransaction([], false);
 
-      const res = await request(app)
+      const res = await api
         .patch(`/v1/movies/${ID1}`)
         .set("If-Match", '"1"')
         .send({ status: "published" });
@@ -335,7 +346,7 @@ describe("PATCH /v1/movies/:id", () => {
     it('treats "*" as "must exist" (no version check)', async () => {
       const query = fakeTransaction([{ id: ID1, status: "published", version: 5 }]);
 
-      const res = await request(app)
+      const res = await api
         .patch(`/v1/movies/${ID1}`)
         .set("If-Match", "*")
         .send({ status: "published" });
@@ -347,7 +358,7 @@ describe("PATCH /v1/movies/:id", () => {
     it("returns 412 for a weak tag (never matches under strong comparison)", async () => {
       const query = fakeTransaction([], true);
 
-      const res = await request(app)
+      const res = await api
         .patch(`/v1/movies/${ID1}`)
         .set("If-Match", 'W/"2"')
         .send({ status: "published" });
@@ -357,7 +368,7 @@ describe("PATCH /v1/movies/:id", () => {
     });
 
     it("rejects a malformed If-Match with 400 before touching storage", async () => {
-      const res = await request(app)
+      const res = await api
         .patch(`/v1/movies/${ID1}`)
         .set("If-Match", "2")
         .send({ status: "published" });
@@ -480,7 +491,7 @@ describe("POST /v1/movies", () => {
   it("creates a movie with defaults, enqueues invalidation in the same transaction, returns 201", async () => {
     const query = fakeTransaction();
 
-    const res = await request(app).post("/v1/movies").send(valid);
+    const res = await api.post("/v1/movies").send(valid);
 
     expect(res.status).toBe(201);
     expect(res.headers.location).toBe(`/v1/movies/${ID1}`);
@@ -514,7 +525,7 @@ describe("POST /v1/movies", () => {
   it("passes description and an explicit status through", async () => {
     const query = fakeTransaction();
 
-    const res = await request(app)
+    const res = await api
       .post("/v1/movies")
       .send({ ...valid, description: "Linguist meets heptapods", status: "published" });
 
@@ -532,7 +543,7 @@ describe("POST /v1/movies", () => {
     fakeTransaction();
     invalidate.mockRejectedValue(new Error("redis down"));
 
-    const res = await request(app).post("/v1/movies").send(valid);
+    const res = await api.post("/v1/movies").send(valid);
 
     expect(res.status).toBe(201);
   });
@@ -550,7 +561,7 @@ describe("POST /v1/movies", () => {
     ["client-supplied id", { ...valid, id: ID2 }],
     ["client-supplied version", { ...valid, version: 7 }],
   ])("rejects %s with 400 and does not hit storage", async (_name, body) => {
-    const res = await request(app).post("/v1/movies").send(body);
+    const res = await api.post("/v1/movies").send(body);
 
     expect(res.status).toBe(400);
     expect(res.body.error.code).toBe("VALIDATION_ERROR");
@@ -571,7 +582,7 @@ describe("DELETE /v1/movies/:id", () => {
   }
 
   it("rejects a non-uuid id with 400 and does not hit storage", async () => {
-    const res = await request(app).delete("/v1/movies/42");
+    const res = await api.delete("/v1/movies/42");
 
     expect(res.status).toBe(400);
     expect(res.body.error.code).toBe("VALIDATION_ERROR");
@@ -581,7 +592,7 @@ describe("DELETE /v1/movies/:id", () => {
   it("deletes the movie, enqueues invalidation in the same transaction, returns 204", async () => {
     const query = fakeTransaction([{ id: ID1 }]);
 
-    const res = await request(app).delete(`/v1/movies/${ID1}`);
+    const res = await api.delete(`/v1/movies/${ID1}`);
 
     expect(res.status).toBe(204);
     expect(res.text).toBe("");
@@ -604,7 +615,7 @@ describe("DELETE /v1/movies/:id", () => {
     fakeTransaction([{ id: ID1 }]);
     invalidate.mockRejectedValue(new Error("redis down"));
 
-    const res = await request(app).delete(`/v1/movies/${ID1}`);
+    const res = await api.delete(`/v1/movies/${ID1}`);
 
     expect(res.status).toBe(204);
   });
@@ -612,12 +623,145 @@ describe("DELETE /v1/movies/:id", () => {
   it("returns 404 and enqueues nothing when the movie does not exist", async () => {
     const query = fakeTransaction([]);
 
-    const res = await request(app).delete(`/v1/movies/${ID1}`);
+    const res = await api.delete(`/v1/movies/${ID1}`);
 
     expect(res.status).toBe(404);
     expect(res.body.error.code).toBe("MOVIE_NOT_FOUND");
     expect(query).toHaveBeenCalledTimes(1);
     expect(invalidate).not.toHaveBeenCalled();
+  });
+});
+
+describe("Idempotency-Key (P10.7)", () => {
+  // In-memory stand-in for idempotency_keys (no rollback: these tests never fail mid-way).
+  // Locking and conflict waits are proven against real PostgreSQL in idempotency.int.test.ts.
+  type KeyRow = {
+    request_hash: Buffer;
+    status_code: number | null;
+    response_body: unknown;
+    response_headers: Record<string, string>;
+  };
+  let keys: Map<string, KeyRow>;
+
+  function fakeTransaction(movieRows: { updated?: unknown[]; deleted?: unknown[] } = {}) {
+    const query = vi.fn(async (sql: string, params: unknown[] = []) => {
+      const id = `${params[0]}/${params[1]}`;
+      if (/INSERT INTO idempotency_keys/.test(sql)) {
+        if (keys.has(id)) return { rows: [] };
+        keys.set(id, { request_hash: params[2] as Buffer, status_code: null, response_body: null, response_headers: {} });
+        return { rows: [{ "?column?": 1 }] };
+      }
+      if (/SELECT request_hash/.test(sql)) return { rows: keys.has(id) ? [keys.get(id)] : [] };
+      if (/UPDATE idempotency_keys/.test(sql)) {
+        const row = keys.get(id)!;
+        row.status_code = params[2] as number;
+        row.response_body = params[3] === null ? null : JSON.parse(params[3] as string);
+        row.response_headers = JSON.parse(params[4] as string);
+        return { rows: [] };
+      }
+      if (/DELETE FROM idempotency_keys/.test(sql)) {
+        keys.delete(id);
+        return { rows: [] };
+      }
+      if (/INSERT INTO movies/.test(sql)) {
+        return {
+          rows: [{ id: ID1, title: params[0], description: params[1], release_year: params[2],
+            duration_minutes: params[3], created_at: "2026-11-19T10:00:00.123456Z", status: params[4], version: 1 }],
+        };
+      }
+      if (/UPDATE movies/.test(sql)) return { rows: movieRows.updated ?? [] };
+      if (/DELETE FROM movies/.test(sql)) return { rows: movieRows.deleted ?? [] };
+      return { rows: [] };
+    });
+    transaction.mockImplementation(async (callback) => callback({ query } as never));
+    return query;
+  }
+
+  const movie = { title: "Arrival", releaseYear: 2016, durationMinutes: 116 };
+
+  beforeEach(() => {
+    keys = new Map();
+  });
+
+  // Non-ASCII here is Latin-1 ("é"): Node's HTTP client refuses anything wider in a header
+  // before sending (Cyrillic is covered by the parseIdempotencyKey unit test).
+  it.each([["has space"], ["x".repeat(256)], ["café"]])(
+    "rejects key %j with 400 before any storage access",
+    async (key) => {
+      const res = await api.post("/v1/movies").set("Idempotency-Key", key).send(movie);
+
+      expect(res.status).toBe(400);
+      expect(res.body.error.code).toBe("VALIDATION_ERROR");
+      expect(transaction).not.toHaveBeenCalled();
+    },
+  );
+
+  it("POST: claims the key first, stores the 201 and replays it without a second write", async () => {
+    const query = fakeTransaction();
+
+    const first = await api.post("/v1/movies").set("Idempotency-Key", "create-1").send(movie);
+    const second = await api.post("/v1/movies").set("Idempotency-Key", "create-1").send(movie);
+
+    expect(first.status).toBe(201);
+    expect(first.headers["idempotent-replayed"]).toBeUndefined();
+    const sqls = query.mock.calls.map(([sql]) => sql);
+    expect(sqls.filter((sql) => /INSERT INTO movies/.test(sql))).toHaveLength(1);
+    expect(sqls[0]).toMatch(/INSERT INTO idempotency_keys/);
+
+    expect(second.status).toBe(201);
+    expect(second.headers["idempotent-replayed"]).toBe("true");
+    expect(second.headers.location).toBe(first.headers.location);
+    expect(second.headers.etag).toBe(first.headers.etag);
+    expect(second.body).toEqual(first.body);
+    // Immediate invalidation only after the real write.
+    expect(invalidate).toHaveBeenCalledTimes(1);
+  });
+
+  it("POST: the same key with another body is 422 and writes nothing", async () => {
+    const query = fakeTransaction();
+    await api.post("/v1/movies").set("Idempotency-Key", "create-2").send(movie);
+
+    const res = await api
+      .post("/v1/movies")
+      .set("Idempotency-Key", "create-2")
+      .send({ ...movie, title: "Other" });
+
+    expect(res.status).toBe(422);
+    expect(res.body.error.code).toBe("IDEMPOTENCY_KEY_REUSED");
+    expect(query.mock.calls.filter(([sql]) => /INSERT INTO movies/.test(sql))).toHaveLength(1);
+  });
+
+  it("PATCH: replays the stored 200 with its ETag", async () => {
+    fakeTransaction({ updated: [{ id: ID1, status: "published", version: 5 }] });
+
+    const first = await api.patch(`/v1/movies/${ID1}`).set("Idempotency-Key", "p-1").send({ status: "published" });
+    const second = await api.patch(`/v1/movies/${ID1}`).set("Idempotency-Key", "p-1").send({ status: "published" });
+
+    expect(second.status).toBe(200);
+    expect(second.headers["idempotent-replayed"]).toBe("true");
+    expect(second.headers.etag).toBe('"5"');
+    expect(second.body).toEqual(first.body);
+  });
+
+  it("PATCH: a 404 is not stored, the key is released", async () => {
+    const query = fakeTransaction({ updated: [] });
+
+    const res = await api.patch(`/v1/movies/${ID1}`).set("Idempotency-Key", "p-2").send({ status: "published" });
+
+    expect(res.status).toBe(404);
+    expect(query.mock.calls.at(-1)![0]).toMatch(/DELETE FROM idempotency_keys/);
+    expect(keys.size).toBe(0);
+  });
+
+  it("DELETE: a retry after the 204 gets 204 again (replayed), not 404", async () => {
+    fakeTransaction({ deleted: [{ id: ID1 }] });
+
+    await api.delete(`/v1/movies/${ID1}`).set("Idempotency-Key", "d-1");
+    const second = await api.delete(`/v1/movies/${ID1}`).set("Idempotency-Key", "d-1");
+
+    expect(second.status).toBe(204);
+    expect(second.headers["idempotent-replayed"]).toBe("true");
+    expect(second.text).toBe("");
   });
 });
 
@@ -643,7 +787,7 @@ describe("HTTP metrics route label", () => {
       const res =
         method === "GET"
           ? await request(app).get(url)
-          : await request(app).patch(url).send({ status: "published" });
+          : await api.patch(url).send({ status: "published" });
 
       expect(String(res.status)).toBe(status);
       expect(

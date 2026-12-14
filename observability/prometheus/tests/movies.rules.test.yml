@@ -294,6 +294,43 @@ tests:
         alertname: DocumentIngestFailures
         exp_alerts: []
 
+  - name: ReviewJobsReconciled fires per action on the worker's series, then resolves
+    interval: 1m
+    input_series:
+      # Pre-created at 0; 2 jobs requeued at 10m, 1 failed at 20m.
+      - series: 'review_reconciliation_total{job="movies-worker", action="requeued"}'
+        values: "0x9 2x110"
+      - series: 'review_reconciliation_total{job="movies-worker", action="failed"}'
+        values: "0x19 1x100"
+      # Never alert on: the API's zero copy (each process exposes the other's series).
+      - series: 'review_reconciliation_total{job="movies-api", action="requeued"}'
+        values: "0+1x120"
+    alert_rule_test:
+      - eval_time: 9m
+        alertname: ReviewJobsReconciled
+        exp_alerts: []
+      - eval_time: 25m
+        alertname: ReviewJobsReconciled
+        exp_alerts:
+          - exp_labels:
+              severity: warning
+              job: movies-worker
+              action: requeued
+            exp_annotations:
+              summary: Reconciliation requeued 2 stuck review job(s) in the last hour
+              runbook_url: docs/progress/observability.md#reviewjobsreconciled
+          - exp_labels:
+              severity: warning
+              job: movies-worker
+              action: failed
+            exp_annotations:
+              summary: Reconciliation failed 1 stuck review job(s) in the last hour
+              runbook_url: docs/progress/observability.md#reviewjobsreconciled
+      # 1h window has passed both increments.
+      - eval_time: 85m
+        alertname: ReviewJobsReconciled
+        exp_alerts: []
+
   - name: ReviewQueueBacklog fires after 10m above 50 ready messages
     interval: 1m
     input_series:

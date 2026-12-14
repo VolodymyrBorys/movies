@@ -33,6 +33,23 @@ export function traceLogFields(): TraceLogFields {
   };
 }
 
+/**
+ * Secrets in request/response headers, censored in every line (exported for logger.test.ts).
+ * Dot notation with a hyphen (`x-api-key`) is parsed by fast-redact (pino 10.4, proven by the
+ * test). `x-canary-key`: the Envoy api-key for the `x-canary` route (deploy/k8s/gateway/
+ * canary-security-policy.yaml); Envoy strips it (`sanitize`), this is the second line.
+ */
+export const LOG_REDACT = {
+  paths: [
+    "req.headers.authorization",
+    "req.headers.cookie",
+    "req.headers.x-api-key",
+    "req.headers.x-canary-key",
+    "res.headers.set-cookie",
+  ],
+  censor: "[REDACTED]",
+} satisfies pino.redactOptions;
+
 // `.env` is loaded by `node --env-file-if-exists=.env` (npm run dev); see src/config/env.ts.
 export const logger = pino({
   level: config.log.level,
@@ -41,15 +58,7 @@ export const logger = pino({
     environment: config.nodeEnv,
   },
   mixin: traceLogFields,
-  redact: {
-    paths: [
-      "req.headers.authorization",
-      "req.headers.cookie",
-      "req.headers.x-api-key",
-      "res.headers.set-cookie",
-    ],
-    censor: "[REDACTED]",
-  },
+  redact: LOG_REDACT,
 },
   // Same as pino's default (sync sonic-boom on fd 1), only the fd differs. stderr for the
   // MCP stdio server (P8.7), where stdout is the JSON-RPC channel.

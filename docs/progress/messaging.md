@@ -19,7 +19,7 @@ worker process (npm run worker, SERVICE_NAME=movies-worker, /metrics :3002)
                  publish persistent + mandatory → confirm → published_at   (returned / nack / timeout → backoff, PG dead-letter after 20)
                        │
                        ▼
-  movies.events (topic) ──review.requested──▶ reviews.generate (quorum, delivery-limit 10, prefetch 4)
+  movies.events (topic) ──review.requested──▶ reviews.generate (quorum, delivery-limit 10, prefetch 1 ollama / 4 gemini|fake)
                                                  │  consumer: claim job under row lock + per-claim lease token (120 s)
                                                  │  generate (deadline 90 s) → complete / release / fail (guarded)
                     retry copy (confirmed) ◀─────┤  transient → reviews.generate.retry.{10s,30s,2m,5m} ─TTL─▶ back
@@ -53,7 +53,7 @@ Details and the full tables: P5.0 (connection), P5.3 (relay), P5.4 (consumer), P
 | Consumer crash mid-job | Redelivery → `lease_busy` until the lease expires → takeover (attempt spent, possible billable duplicate) | `review_deliveries_total{outcome="lease_busy"}` |
 | Poison / permanently failing message | `failed` + DLQ | `ReviewDeadLetterQueueNotEmpty` |
 | Outbox row dead-lettered by the relay (PG) | Job stuck `queued` (never reaches the broker DLQ) | `MessageOutboxDeadLetters`; manual SQL (P5.4) |
-| Message dead-lettered while the job is not terminal | Job stuck `queued`/`running` (LAB, review finding 1) | DLQ alert; manual SQL (P5.4); reconciliation = P5.4b (open) |
+| Message dead-lettered while the job is not terminal | Job stuck `queued`/`running` (LAB, review finding 1) | DLQ alert; reconciliation P5.4b (2026-12-13): re-enqueued after 15 min without a state change, failed after 3 re-enqueues; manual SQL (P5.4) still works |
 | Consumer topology error (406) | Consumer retries every 5 s; relay keeps running | `ReviewConsumersMissing` |
 | SIGTERM | Drain (see P5.6) | logs "Review consumer drained" |
 | SIGKILL / force exit | Same as crash mid-job | as above |
@@ -66,12 +66,12 @@ Details and the full tables: P5.0 (connection), P5.3 (relay), P5.4 (consumer), P
 
 ### Open items
 
-1. **P5.4b reconciliation** (proposed, not approved; plan first): re-enqueue / fail stale non-terminal `review_jobs` (covers review finding 1 and relay dead-letters).
+1. ~~**P5.4b reconciliation**~~ — implemented 2026-12-13 (owner-approved), see "P5.4b — reconciliation of stuck review jobs". Open: integration tests (owner), live drill (dead-letter an outbox row → job re-enqueued within ≤ 25 min).
 2. **P5.7 exercises, not run** — most valuable first: (a) crash the consumer before ack → redelivery, handler idempotent; (b) poison message → DLQ after N attempts, alert fires (= the 5.5f DLQ drill); (c) kill the broker mid-publish → no lost events; (d) prefetch 1 vs 50; (e) throughput vs queue type / payload size.
 3. Re-queue the outbox rows dead-lettered during P5.3 (SQL in P5.4 → Verification).
 4. Before real Gemini: collapse the double retry layers; decide `Retry-After` on 202.
-5. `message_outbox` retention: published rows are never deleted; the backlog query scans the table every 10 s (P3 topic).
-6. `retryDelayMs` effective cap 256 s (the 5 min cap is dead code); `ReviewQueueBacklog` threshold (50) is a guess; `FOR UPDATE` int-test mutation not reported.
+5. ~~`message_outbox` retention: published rows are never deleted; the backlog query scans the table every 10 s (P3 topic).~~ Resolved by P3.1c (`src/workers/outbox-retention.ts`: done rows of both outbox tables older than 7 days deleted every 10 min) — noted 2026-12-12.
+6. ~~`retryDelayMs` 5 min cap is dead code~~ (removed 2026-12-13 in relay + cache-invalidation; effective cap 256 s unchanged); `ReviewQueueBacklog` threshold (50) is a guess; `FOR UPDATE` int-test mutation not reported.
 
 ## Status
 
@@ -202,7 +202,7 @@ LAB: no ordering guarantee across retries / parallel relays (fine for one messag
 | `src/workers/review-handler.ts` | Decision per delivery (table below); settings `REVIEW_CONSUMER_SETTINGS`: max 5 attempts, deadline 90 s, lease 120 s. |
 | `src/modules/reviews/review-job-processing.repository.ts` | `claim` (`SELECT … FOR UPDATE OF j` + transition, one transaction), `complete` / `release` / `fail` guarded by `locked_by = $leaseToken AND status = 'running'`. The token is per claim (`<workerId>:<uuid>`, returned by `claim`), not per process: with prefetch 4, two deliveries of one job in one process must not pass each other's guard after a lease takeover. |
 | `src/modules/reviews/review-messages.ts` | Zod validation of `review.requested` (queue = trust boundary). |
-| `src/modules/reviews/review-generator.ts`, `src/config/review-generator.ts` | `REVIEW_GENERATOR=stub` (default: real review service, Gemini stub) \| `fake` (LAB, dev-only, refused with `NODE_ENV=production`): `REVIEW_FAKE_LATENCY_MS` (2000), `REVIEW_FAKE_FAILURE_RATE` (0..1, retryable 503). |
+| `src/modules/reviews/review-generator.ts`, `src/config/review-generator.ts` | **Since 2026-12-13:** `REVIEW_GENERATOR=ollama` (default; `src/modules/reviews/ollama-review-generator.ts`: local `qwen3:8b`, same prompt/temperature/output bound as Gemini, think off, `num_ctx` 8192 = agent's to avoid runner reloads, one call per attempt — retries via the TTL queues, model 404 = permanent, `REVIEW_OLLAMA_TIMEOUT_MS` 60 s ≤ 85 s < 90 s handler deadline; live-checked by the owner) \| `gemini` (was `stub`: real review service, Gemini stub) \| `fake` (LAB, dev-only, refused with `NODE_ENV=production`): `REVIEW_FAKE_LATENCY_MS` (2000), `REVIEW_FAKE_FAILURE_RATE` (0..1, retryable 503). |
 | `src/worker.ts` | recovery `setup` = publish channel (`open`, may fail the setup) + review consumer (`start`, never fails it); shutdown drains the consumer (P5.6). |
 
 ### Decision per delivery (DB first, then broker)
@@ -234,8 +234,8 @@ LAB: no ordering guarantee across retries / parallel relays (fine for one messag
 | Slow generation > lease | Another consumer takes over; first one's `complete` → `lease_lost`, result discarded |
 | Movie PATCHed after claim | Review for the job's version is stored (job is version-specific) |
 | Retry queue deleted at runtime | `basic.return` → requeue; on reconnect/reopen the topology is re-declared |
-| Message lost anyway (e.g. queue deleted with messages) | Job stays `queued` forever. LAB: production would run a reconciliation job republishing old `queued` jobs |
-| Message dead-lettered while its job is not terminal (delivery-limit after repeated crashes before ack; or the P5.3 relay dead-lettering the outbox row in PG — that one never reaches the broker DLQ) | Job stays `queued`/`running` forever; `POST` returns the stuck job and the partial unique index blocks a new one until the movie is PATCHed. LAB (owner, 2026-11-27: option c): no DLQ consumer; detection = DLQ > 0 alert (P5.5), recovery = manual SQL below; reconciliation proposed as P5.4b. Rejected: a DLQ consumer marking the job `failed` (race with a legit copy waiting in a retry queue → false `failed`), also with a requeue counter (counter header lost through `publishRetry`; each round can crash the worker up to 10 times; doesn't cover the relay path) |
+| Message lost anyway (e.g. queue deleted with messages) | Re-enqueued by the P5.4b reconciliation after 15 min without a state change (failed after 3 re-enqueues) |
+| Message dead-lettered while its job is not terminal (delivery-limit after repeated crashes before ack; or the P5.3 relay dead-lettering the outbox row in PG — that one never reaches the broker DLQ) | Job stays `queued`/`running` forever; `POST` returns the stuck job and the partial unique index blocks a new one until the movie is PATCHed. LAB (owner, 2026-11-27: option c): no DLQ consumer; detection = DLQ > 0 alert (P5.5), recovery = manual SQL below; since 2026-12-13 automatic: P5.4b reconciliation (section below). Rejected: a DLQ consumer marking the job `failed` (race with a legit copy waiting in a retry queue → false `failed`), also with a requeue counter (counter header lost through `publishRetry`; each round can crash the worker up to 10 times; doesn't cover the relay path) |
 
 Manual recovery for finding 1 (owner; makes the job terminal so a new `POST` creates a fresh job):
 
@@ -389,6 +389,35 @@ REVIEW_GENERATOR=fake REVIEW_FAKE_LATENCY_MS=60000 npm run worker
 #    expected after ~25 s: "drain timed out" → result shutdown_released → "drained" aborted true; job queued, attempts 0
 #    restart (stub): job succeeded with attempts 1
 ```
+
+## P5.4b — reconciliation of stuck review jobs (2026-12-13)
+
+Owner-approved (plan + migration + parameters). Fixes review finding 1 (job stuck `queued`/`running` after its message was lost).
+
+- **Migration** `1797171495622_review_jobs_reconciliation.sql` (expand only): `state_changed_at` (fast default `now()`), `reconcile_count` (+ CHECK ≥ 0), partial index `(state_changed_at) WHERE status IN ('queued','running')`. Every transition in `review-job-processing.repository.ts` sets `state_changed_at = now()` (claim, release, releaseForShutdown, complete, fail, superseded, exhausted).
+- **Reconciler** `src/workers/review-reconciliation.ts`, in the worker's retention loop (every 10 min, after idempotency cleanup). Stuck = `queued`, or `running` with an expired lease, and no state change for 15 min (> retry tier 5 min + deadline 90 s + lease 120 s). Per batch of 100, one transaction, `FOR UPDATE SKIP LOCKED`: `reconcile_count < 3` → back to `queued` + new `review.requested` in `message_outbox` (shared `insertReviewRequested`, same as the API); `≥ 3` → `failed` (`last_error = 'reconciliation: no delivery after 3 re-enqueues'`), a new POST may create a new job. `attempts` untouched (generations stay bounded by `maxAttempts`).
+- **Why a duplicate is safe:** the claim locks the job row; a second copy finds `lease_busy` or a terminal job — no second generation.
+- **Metrics:** `review_reconciliation_total{action=requeued|failed}`, `review_reconciliation_runs_total{outcome}` (pre-created at 0). Job ids at `warn` in the logs ("Stuck review jobs reconciled"). Alert `ReviewJobsReconciled` (per `action`, 1h window, warning; promtool-tested; runbook in `observability.md`).
+- **Failure modes / LAB:** time heuristic — a broker backlog longer than 15 min (review prefetch 1 on Ollama: 50 reviews ≈ 17 min) gets duplicate messages and, after ≥ 45 min, a false `failed` (no extra generation). Detection latency ≤ 15 min + 10 min loop. Re-enqueued messages carry no trace context. After the migration every existing non-terminal job has `state_changed_at` = migration time, so jobs stuck from before are re-enqueued ~15 min after the first worker start with this code (real Ollama generations).
+- **Verification:** `npx tsc -p .`, unit `review-reconciliation.test.ts` (assistant). Not run: `review-reconciliation.int.test.ts` (8 cases: stuck queued / running-expired re-enqueued with the payload, fresh / live-lease / terminal untouched, limit → failed, no repeat before the threshold, batches, SKIP LOCKED, claim/release refresh `state_changed_at`) and the other review int tests after the migration — owner, `npm run migrate:up` on `movies_test` happens in globalSetup.
+
+## Review prefetch per generator (2026-12-13)
+
+Owner-approved. `REVIEW_PREFETCH` (`src/workers/review-handler.ts`): `ollama` 1, `gemini`/`fake` 4; logged as `reviewPrefetch` in "Worker started". Reason: with reviews on local `qwen3:8b` (`de1e256`), prefetch 4 put up to 4 generations into Ollama's FIFO queue, in front of the agent and query embeddings on the same GPU; Ollama has no priorities, so the backlog belongs in RabbitMQ. Cost: one review at a time per worker process (throughput ≈ ÷4 if Ollama served them in parallel at all). LAB: per process — host + kind worker together = 2 (see `docs/running.md`, one-worker rule). The P5 text below (prefetch 4) describes the gemini/fake path. Not verified live (a review run with `reviewPrefetch: 1` in the log, `rabbitmq` unacked ≤ 1 on `reviews.generate`).
+
+## Live review text (2026-12-13)
+
+Plan approved by the owner 2026-12-13 (option A: Redis Streams; viewer+; path `/v1/review-events/:id`). Step 1 = API + worker (`ddd544f`); step 2 = edge + UI: HTTPRoute rule `events` (rule/4, PathPrefix `/v1/review-events`, GET, 160 s, no retries, mirrored in `canary-header`; drill `p10-6-c` patches rules 0/2/3/4), worker NetworkPolicy egress 6379, UI panel (`docs/progress/ui.md` → Review; HttpClient + `SseParser` instead of `EventSource`: interceptor/401 handling and `HttpTestingController` tests, reconnect with `Last-Event-ID` done by hand).
+
+- **Flow:** the generator calls `onDelta(text)` (`ReviewGenerationInput`, `review-generator.ts`; Ollama via `onContentDelta`, fake in word pieces, Gemini stub never) → the review handler opens one `ReviewStreamWriter` per claimed attempt (`src/modules/reviews/review-stream.ts`) → Redis Stream `reviews:stream:{jobId}` (`attempt` / `delta` / `end` entries) → `GET /v1/review-events/:id` (`review-events.ts` + `review-events.controller.ts`) replays and tails it as SSE: `attempt`, `delta` (with the stream id as SSE `id`), `done` (job from PostgreSQL), `error` (`REVIEW_JOB_NOT_FOUND`).
+- **PostgreSQL decides, Redis only previews:** `done` always comes from `review_jobs`; the endpoint checks the row on every `end` entry and at least every 5 s, so a lost `end` (Redis down) delays `done` by ≤ 5 s. `end` is written after the job row update, in a `finally` (every outcome after a claim, incl. retries and infrastructure failures).
+- **Writes are best-effort:** batched (100 ms / 64 chars), chained in order, each bounded by the 100 ms command timeout (`rejectInFlight`), skipped while disconnected, never fail a generation; one warn per attempt. Worker has its own Redis client (not `RedisService`: no list-version bump), connect not awaited — the worker starts without Redis.
+- **Bounded for `noeviction`:** every append is `MULTI XADD … MAXLEN ~ 2000` + `EXPIRE 3600`. A stream ≈ 70 entries per attempt.
+- **Reads:** `XRANGE` with exclusive start `(id` (Redis ≥ 6.2) every 300 ms per open stream, no `BLOCK` (it would hold the shared client's connection and hit its 100 ms timeout). `Last-Event-ID` (validated `\d+-\d+`) resumes after it. Per-process cap 50 streams → 503 `REVIEW_STREAM_BUSY` + `Retry-After: 5`; each connection closed by the server at 150 s (EventSource reconnects), `: ping` every 15 s, `retry: 3000`. LAB: production with many viewers would multiplex through one blocking `XREAD` connection or pub/sub.
+- **Auth:** viewer+ via `protect("viewer")`; GET is safe, so no Origin check; jobs are not per-user (same as `GET /v1/review-jobs/:id`, which stays public).
+- **Metrics:** worker `review_stream_publish_total{outcome=ok|error|skipped}`; API `review_stream_sessions_total{outcome=done|not_found|cap|client_closed|shutdown|busy}`, `review_stream_connections`, `review_stream_read_errors_total`.
+- **Failure modes:** worker crash mid-attempt → the stream stops, the next attempt sends `attempt n+1` (client resets the draft); lease takeover → two attempts may interleave, the client keeps the highest attempt; Redis down → no draft, `done` still arrives; Redis full (`noeviction`) → appends fail (counted), same degradation; a stream counts as one long 200 in `http_requests_total` (LAB, like Ask streaming); draft text is untrusted model output (never logged, rendered as text only).
+- **Verification (assistant):** `npx tsc -p .`; unit tests `review-stream.test.ts`, `review-events.test.ts`, handler/generator/metrics additions; step 2: `ng test` 122/122, `ng lint`, prettier, `kubectl kustomize deploy/k8s/{gateway,app}` render (kubeconform cannot fetch schemas in the sandbox). **Owner (2026-12-13):** route tests `src/routes/review-events.test.ts` + `route-protection.test.ts` passed; integration `review-stream.int.test.ts` passed. **Owner (2026-12-13, kind, image `movies:live-review.1`):** stream works through Envoy (`curl -N` `attempt` → `delta` → `done`). Gateway apply (new cluster `rule/4`) under `npm run k6:rollout`: 18001/18001 `status 200`, 0 failed (`docs/perf/runs/2026-12-13T11-55-54-698Z-rollout.json`). **Not reported:** UI draft in the browser, worker logs free of Redis errors.
 
 ## Setup (owner, Homebrew)
 

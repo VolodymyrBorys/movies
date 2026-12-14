@@ -121,6 +121,7 @@ class ReviewJobProcessingRepository {
         `
           UPDATE review_jobs
           SET status = 'superseded',
+              state_changed_at = now(),
               finished_at = now(),
               locked_by = NULL,
               locked_until = NULL,
@@ -143,6 +144,7 @@ class ReviewJobProcessingRepository {
         `
           UPDATE review_jobs
           SET status = 'failed',
+              state_changed_at = now(),
               finished_at = now(),
               locked_by = NULL,
               locked_until = NULL,
@@ -159,6 +161,7 @@ class ReviewJobProcessingRepository {
       `
         UPDATE review_jobs
         SET status = 'running',
+            state_changed_at = now(),
             attempts = attempts + 1,
             locked_by = $2,
             locked_until = now() + ($3 * interval '1 second'),
@@ -195,6 +198,7 @@ class ReviewJobProcessingRepository {
       `
         UPDATE review_jobs
         SET status = 'succeeded',
+            state_changed_at = now(),
             review = $3,
             model = $4,
             finished_at = now(),
@@ -216,6 +220,7 @@ class ReviewJobProcessingRepository {
       `
         UPDATE review_jobs
         SET status = 'queued',
+            state_changed_at = now(),
             locked_by = NULL,
             locked_until = NULL,
             last_error = $3
@@ -239,6 +244,7 @@ class ReviewJobProcessingRepository {
       `
         UPDATE review_jobs
         SET status = 'queued',
+            state_changed_at = now(),
             locked_by = NULL,
             locked_until = NULL,
             attempts = GREATEST(attempts - 1, 0)
@@ -257,6 +263,7 @@ class ReviewJobProcessingRepository {
       `
         UPDATE review_jobs
         SET status = 'failed',
+            state_changed_at = now(),
             finished_at = now(),
             locked_by = NULL,
             locked_until = NULL,

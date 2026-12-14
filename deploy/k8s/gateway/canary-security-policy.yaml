@@ -1,0 +1,43 @@
+# 2026-12-14 (P10 open item 2, option A) — `x-canary: always` only with a key.
+# Before: any client could pin itself to the canary with one header and bypass the edge rate
+# limit (no policy on `canary-header`). Now Envoy checks `x-canary-key` on that rule only:
+#   no key / wrong key → 401 from Envoy (never reaches the canary)
+#   right key          → canary; Envoy removes `x-canary-key` before the upstream (`sanitize`)
+#   no `x-canary`      → other rules, unaffected (the policy targets rule `canary-header` only)
+# Rate limit of the rule: backend-traffic-policy.yaml (movies-api-canary).
+#
+# Schema checked against the pinned EG v1.9.4 install.yaml (sha256 in platform/install.sh):
+# SecurityPolicy.spec.apiKeyAuth.{credentialRefs, extractFrom[].headers, sanitize,
+# forwardClientIDHeader}; targetRefs[].sectionName = HTTPRoute rule name.
+#
+# Secret `canary-access-keys` (namespace movies) is created by the owner, never in git: each key
+# of the Secret is a client id, its value the API key. It must exist BEFORE
+# `kubectl apply -k deploy/k8s/gateway`:
+#   kubectl -n movies create secret generic canary-access-keys \
+#     --from-literal=drills="$(openssl rand -hex 32)"
+# Unverified: whether EG fails closed (500/401) or open when the Secret is missing — proved by
+# the drill p10-x-canary-key.sh (step "Secret deleted"), not by the `Accepted` condition.
+#
+# LAB: simplified — one static shared key, manual rotation (edit the Secret; EG re-reads it),
+# no per-use audit. Production keeps canary routing off the public listener (internal listener /
+# VPN) or authenticates with JWT/mTLS and short-lived credentials.
+apiVersion: gateway.envoyproxy.io/v1alpha1
+kind: SecurityPolicy
+metadata:
+  name: movies-api-canary-key
+  namespace: movies
+spec:
+  targetRefs:
+    - group: gateway.networking.k8s.io
+      kind: HTTPRoute
+      name: movies-api
+      sectionName: canary-header
+  apiKeyAuth:
+    credentialRefs:
+      - group: ""
+        kind: Secret
+        name: canary-access-keys
+    extractFrom:
+      - headers: [x-canary-key]
+    # The key never reaches the app (logs, traces); the logger also redacts it (LOG_REDACT).
+    sanitize: true

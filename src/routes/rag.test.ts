@@ -46,7 +46,16 @@ vi.mock("../modules/rag/rag-service.ts", () => ({
   ragService: { answer },
 }));
 
+// P12.4: protected routes need a session; the mocked AuthService maps the test cookie to an
+// admin (401/403/CSRF per route: route-protection.test.ts).
+vi.mock("../modules/auth/auth.service.ts", async () => {
+  const { TEST_ADMIN } = await import("../test/http-auth.ts");
+  return { authService: { authenticate: async () => TEST_ADMIN } };
+});
+
 const { app } = await import("../app.ts");
+const { signedIn } = await import("../test/http-auth.ts");
+const api = signedIn(app);
 const { RagNotConfiguredError } = await import("../config/rag.ts");
 const { RagUpstreamError } = await import("../modules/rag/rag.errors.ts");
 const { ClientDisconnectedError } = await import("../utils/request-signal.ts");
@@ -119,7 +128,7 @@ beforeEach(() => {
 
 describe("POST /v1/knowledge-base/search", () => {
   it("returns chunks with content and retrieval metadata", async () => {
-    const res = await request(app).post(PATH).send({ query: "  how does recovery work?  " });
+    const res = await api.post(PATH).send({ query: "  how does recovery work?  " });
 
     expect(res.status).toBe(200);
     expect(res.body).toEqual({
@@ -131,7 +140,7 @@ describe("POST /v1/knowledge-base/search", () => {
   });
 
   it("passes the trimmed query and a request signal, leaving defaults to the services", async () => {
-    await request(app).post(PATH).send({ query: "  recovery  " });
+    await api.post(PATH).send({ query: "  recovery  " });
 
     expect(search).toHaveBeenCalledTimes(1);
     expect(search.mock.lastCall?.[0]).toEqual({ query: "recovery" });
@@ -142,7 +151,7 @@ describe("POST /v1/knowledge-base/search", () => {
   });
 
   it("applies limit to both retrieval and returned chunks", async () => {
-    await request(app).post(PATH).send({ query: "recovery", limit: 7 });
+    await api.post(PATH).send({ query: "recovery", limit: 7 });
 
     expect(lastOptions()).toMatchObject({
       retrieval: { limit: 7 },
@@ -151,7 +160,7 @@ describe("POST /v1/knowledge-base/search", () => {
   });
 
   it("does not abort the signal after a successful response", async () => {
-    await request(app).post(PATH).send({ query: "recovery" });
+    await api.post(PATH).send({ query: "recovery" });
     const { signal } = lastOptions();
 
     await new Promise((resolve) => setTimeout(resolve, 150)); // past the 100 ms deadline
@@ -172,7 +181,7 @@ describe("POST /v1/knowledge-base/search", () => {
       ["string limit", { query: "q", limit: "5" }],
       ["unknown field", { query: "q", minScore: 0.5 }],
     ])("rejects %s with 400 before any upstream call", async (_name, body) => {
-      const res = await request(app).post(PATH).send(body);
+      const res = await api.post(PATH).send(body);
 
       expect(res.status).toBe(400);
       expect(res.body.error.code).toBe("VALIDATION_ERROR");
@@ -180,7 +189,7 @@ describe("POST /v1/knowledge-base/search", () => {
     });
 
     it("accepts a 1000-char query and limit 20", async () => {
-      const res = await request(app)
+      const res = await api
         .post(PATH)
         .send({ query: "x".repeat(1_000), limit: 20 });
 
@@ -192,7 +201,7 @@ describe("POST /v1/knowledge-base/search", () => {
     it("answers 503 RAG_NOT_CONFIGURED without leaking env variable names", async () => {
       search.mockRejectedValue(new RagNotConfiguredError());
 
-      const res = await request(app).post(PATH).send({ query: "q" });
+      const res = await api.post(PATH).send({ query: "q" });
 
       expect(res.status).toBe(503);
       expect(res.body).toEqual({
@@ -210,7 +219,7 @@ describe("POST /v1/knowledge-base/search", () => {
         }),
       );
 
-      const res = await request(app).post(PATH).send({ query: "q" });
+      const res = await api.post(PATH).send({ query: "q" });
 
       expect(res.status).toBe(status);
       expect(res.body.error.code).toBe(code);
@@ -221,7 +230,7 @@ describe("POST /v1/knowledge-base/search", () => {
       search.mockImplementation(pendingUntilAborted);
 
       const startedAt = Date.now();
-      const res = await request(app).post(PATH).send({ query: "q" });
+      const res = await api.post(PATH).send({ query: "q" });
 
       expect(res.status).toBe(504);
       expect(res.body.error.code).toBe("DEADLINE_EXCEEDED");
@@ -232,7 +241,7 @@ describe("POST /v1/knowledge-base/search", () => {
       search.mockImplementation(pendingUntilAborted);
 
       await expect(
-        request(app).post(PATH).send({ query: "q" }).timeout(30),
+        api.post(PATH).send({ query: "q" }).timeout(30),
       ).rejects.toThrow();
 
       // The server sees 'close' before the 100 ms deadline: the reason is the disconnect.
@@ -244,7 +253,7 @@ describe("POST /v1/knowledge-base/search", () => {
     it("answers 500 INTERNAL_ERROR for an unexpected error", async () => {
       search.mockRejectedValue(new Error("boom"));
 
-      const res = await request(app).post(PATH).send({ query: "q" });
+      const res = await api.post(PATH).send({ query: "q" });
 
       expect(res.status).toBe(500);
       expect(res.body.error).toEqual({
@@ -264,14 +273,14 @@ describe("POST /v1/rag/answer", () => {
   }
 
   it("returns the answer, model, sources and metadata", async () => {
-    const res = await request(app).post(ANSWER).send({ question: "How does recovery work?" });
+    const res = await api.post(ANSWER).send({ question: "How does recovery work?" });
 
     expect(res.status).toBe(200);
     expect(res.body).toEqual({ data: answerResult });
   });
 
   it("passes the trimmed question and only a request signal (no client-controlled retrieval)", async () => {
-    await request(app).post(ANSWER).send({ question: "  recovery?  " });
+    await api.post(ANSWER).send({ question: "  recovery?  " });
 
     expect(answer.mock.lastCall?.[0]).toEqual({ question: "recovery?" });
     const options = lastAnswerOptions();
@@ -288,7 +297,7 @@ describe("POST /v1/rag/answer", () => {
     };
     answer.mockResolvedValue(skipped);
 
-    const res = await request(app).post(ANSWER).send({ question: "unknown topic" });
+    const res = await api.post(ANSWER).send({ question: "unknown topic" });
 
     expect(res.status).toBe(200);
     expect(res.body.data).toEqual(skipped);
@@ -300,7 +309,7 @@ describe("POST /v1/rag/answer", () => {
     ["question over 1000 chars", { question: "x".repeat(1_001) }],
     ["retrieval options", { question: "q", retrieval: { limit: 50 } }],
   ])("rejects %s with 400 before any upstream call", async (_name, body) => {
-    const res = await request(app).post(ANSWER).send(body);
+    const res = await api.post(ANSWER).send(body);
 
     expect(res.status).toBe(400);
     expect(res.body.error.code).toBe("VALIDATION_ERROR");
@@ -312,7 +321,7 @@ describe("POST /v1/rag/answer", () => {
       new RagUpstreamError("generate", "generate failed: HTTP 503", { retryable: true }),
     );
 
-    const res = await request(app).post(ANSWER).send({ question: "q" });
+    const res = await api.post(ANSWER).send({ question: "q" });
 
     expect(res.status).toBe(503);
     expect(res.body.error).toEqual({
@@ -324,7 +333,7 @@ describe("POST /v1/rag/answer", () => {
   it("answers 504 when the deadline passes during generation", async () => {
     answer.mockImplementation(pendingUntilAborted);
 
-    const res = await request(app).post(ANSWER).send({ question: "q" });
+    const res = await api.post(ANSWER).send({ question: "q" });
 
     expect(res.status).toBe(504);
     expect(res.body.error.code).toBe("DEADLINE_EXCEEDED");
@@ -333,14 +342,14 @@ describe("POST /v1/rag/answer", () => {
   it("answers 503 RAG_NOT_CONFIGURED without config", async () => {
     answer.mockRejectedValue(new RagNotConfiguredError());
 
-    const res = await request(app).post(ANSWER).send({ question: "q" });
+    const res = await api.post(ANSWER).send({ question: "q" });
 
     expect(res.status).toBe(503);
     expect(res.body.error.code).toBe("RAG_NOT_CONFIGURED");
   });
   describe("rate limit (P7.5)", () => {
     it("sends the client's limit headers on an allowed request", async () => {
-      const res = await request(app).post(ANSWER).send({ question: "q" });
+      const res = await api.post(ANSWER).send({ question: "q" });
 
       expect(res.status).toBe(200);
       expect(res.headers["ratelimit-limit"]).toBe("10");
@@ -351,7 +360,7 @@ describe("POST /v1/rag/answer", () => {
     it("answers 429 RATE_LIMITED with Retry-After without calling the pipeline", async () => {
       sendCommand.mockResolvedValue([0, 2_500, 0, 40]);
 
-      const res = await request(app).post(ANSWER).send({ question: "q" });
+      const res = await api.post(ANSWER).send({ question: "q" });
 
       expect(res.status).toBe(429);
       expect(res.headers["retry-after"]).toBe("3");
@@ -362,7 +371,7 @@ describe("POST /v1/rag/answer", () => {
     it("fails closed: 503 RATE_LIMIT_UNAVAILABLE when Redis fails", async () => {
       sendCommand.mockRejectedValue(new Error("The client is closed"));
 
-      const res = await request(app).post(ANSWER).send({ question: "q" });
+      const res = await api.post(ANSWER).send({ question: "q" });
 
       expect(res.status).toBe(503);
       expect(res.body.error.code).toBe("RATE_LIMIT_UNAVAILABLE");
@@ -370,14 +379,14 @@ describe("POST /v1/rag/answer", () => {
     });
 
     it("spends no token on an invalid request (validation runs first)", async () => {
-      const res = await request(app).post(ANSWER).send({});
+      const res = await api.post(ANSWER).send({});
 
       expect(res.status).toBe(400);
       expect(sendCommand).not.toHaveBeenCalled();
     });
 
     it("does not limit the search endpoint (not billable)", async () => {
-      await request(app).post(PATH).send({ query: "q" });
+      await api.post(PATH).send({ query: "q" });
 
       expect(sendCommand).not.toHaveBeenCalled();
     });
@@ -389,7 +398,7 @@ describe("POST /v1/knowledge-base/search during shutdown", () => {
   it("aborts in-flight requests with 503 and rejects new ones immediately", async () => {
     search.mockImplementation(pendingUntilAborted);
 
-    const inFlight = request(app).post(PATH).send({ query: "q" }).then((r) => r);
+    const inFlight = api.post(PATH).send({ query: "q" }).then((r) => r);
     await vi.waitFor(() => expect(search).toHaveBeenCalledTimes(1));
     abortInFlightRequests();
 
@@ -397,7 +406,7 @@ describe("POST /v1/knowledge-base/search during shutdown", () => {
     expect(res.status).toBe(503);
     expect(res.body.error.code).toBe("SERVICE_SHUTTING_DOWN");
 
-    const late = await request(app).post(PATH).send({ query: "q" });
+    const late = await api.post(PATH).send({ query: "q" });
     expect(late.status).toBe(503);
     expect(late.body.error.code).toBe("SERVICE_SHUTTING_DOWN");
     // The late request never started the (billable) pipeline.

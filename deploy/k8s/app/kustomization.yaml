@@ -9,6 +9,7 @@ resources:
   - api.yaml
   - hpa.yaml
   - worker.yaml
+  - web.yaml # P13.8 UI
 
 components:
   - ../shared

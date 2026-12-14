@@ -46,5 +46,6 @@
     "allowSyntheticDefaultImports": true
   },
   // k6 scenarios are not Node code: checked by their own config (`npx tsc -p load/k6`).
-  "exclude": ["node_modules", "load"]
+  // The Angular UI (P13) has its own toolchain and config (`web/tsconfig.json`).
+  "exclude": ["node_modules", "load", "web"]
 }

@@ -20,9 +20,13 @@
 //   "server per-IP limit = PER_IP_PER_MIN" (RateLimit-Limit header) catches a mismatch.
 // - k6 must know the server's limits: pass the same values as the API's env
 //   (-e PER_IP_PER_MIN=… -e GLOBAL_PER_MIN=…), defaults = the API defaults (10, 60).
-//   One k6 process = one IP, so the per-IP bucket binds first. To see the global bucket
+//   One k6 run = one session = one user (P12.4: the client bucket is per user, the env names
+//   still say PER_IP), so the client bucket binds first. To see the global bucket
 //   bind: start the API with RATE_LIMIT_RAG_ANSWER_PER_IP_PER_MIN=600 and pass
 //   -e PER_IP_PER_MIN=600 (then `limited_global` in rate_limit_decisions_total).
+//
+// - P12.5: POST /v1/rag/answer needs a session (viewer+): export AUTH_EMAIL / AUTH_PASSWORD
+//   (lib/auth.ts). Use a user that made no POST /v1/rag/answer in the last 60 s (its bucket).
 //
 // Expected allowed count (both buckets full at t=0, offered rate above both refills):
 //   min(RATE·D, C_ip + D·C_ip/60, C_global + D·C_global/60), D in seconds.
@@ -30,6 +34,7 @@
 // spent only at the next one) and the run's edges are not exactly D.
 
 import http from "k6/http";
+import { authHeaders, login, logout, type AuthSetupData } from "./lib/auth.ts";
 import { check } from "k6";
 import { Counter } from "k6/metrics";
 import type { Options } from "k6/options";
@@ -107,7 +112,9 @@ const PARAMS = {
   responseCallback: http.expectedStatuses(200, 429),
 };
 
-export function setup(): MeasuredSetupData {
+interface SetupData extends MeasuredSetupData, AuthSetupData {}
+
+export function setup(): SetupData {
   // Readiness only: a POST here would spend a token and shift the expected count.
   const res = http.get(`${BASE_URL}/readyz`, { tags: { name: "setup: readyz" }, timeout: "10s" });
   if (res.status !== 200) {
@@ -117,11 +124,12 @@ export function setup(): MeasuredSetupData {
     `expected allowed ${EXPECTED_ALLOWED} ± ${TOLERANCE} of ${RATE * seconds} ` +
       `(per IP ${PER_IP_PER_MIN}/min, global ${GLOBAL_PER_MIN}/min, ${seconds} s)`,
   );
-  return { measuredFrom: new Date().toISOString() };
+  // Login spends no rag_answer token (own route auth_login).
+  return { ...login(), measuredFrom: new Date().toISOString() };
 }
 
-export default function (): void {
-  const res = http.post(ANSWER_URL, BODY, PARAMS);
+export default function (data: SetupData): void {
+  const res = http.post(ANSWER_URL, BODY, { ...PARAMS, headers: { ...PARAMS.headers, ...authHeaders(data) } });
 
   // Every answer (200 and 429) carries the server's per-client capacity: a mismatch means
   // the API runs with other limits than k6 assumes (e.g. env not applied, not restarted),
@@ -170,3 +178,7 @@ export const handleSummary = writeSummary("rate-limit", {
   preAllocatedVUs: PRE_VUS,
   maxVUs: MAX_VUS,
 });
+
+export function teardown(data: SetupData): void {
+  logout(data);
+}

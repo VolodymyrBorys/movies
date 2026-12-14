@@ -41,6 +41,11 @@
 # one, so idle_in_transaction_session_timeout would not end it; the app-side view is one
 # process only.
 set -uo pipefail
+# P12.5: PATCH needs an admin session — AUTH_EMAIL + exported AUTH_PASSWORD (scripts/lib/auth-session.sh).
+# Since P12.4 every PATCH first looks its session up on the WRITE pool (one short query, plus a
+# touch UPDATE at most once a minute): during pool exhaustion the lookup itself queues — compare
+# runs before/after P12.4 with that in mind.
+source "$(dirname "$0")/lib/auth-session.sh"
 
 BASE_URL="${BASE_URL:-http://127.0.0.1:3000}"
 DB="${PGDATABASE:-nebula}"
@@ -59,6 +64,7 @@ if ! curl -fsS -o /dev/null "$BASE_URL/readyz"; then
   echo "API not ready at $BASE_URL (start it with npm run dev)" >&2
   exit 1
 fi
+auth_login "$BASE_URL" || exit 1
 
 q() { psql -X -q -d "$DB" -v ON_ERROR_STOP=1 "$@"; }
 
@@ -88,10 +94,10 @@ req() {
   start="$(rel)"
   if [[ -n "$body" ]]; then
     read -r code total < <(curl -s -o "$OUT/$name.body" -w '%{http_code} %{time_total}\n' \
-      --max-time 30 -X "$method" -H 'content-type: application/json' -d "$body" "$BASE_URL$path")
+      --max-time 30 -X "$method" -H 'content-type: application/json' -d "$body" "${AUTH_HEADERS[@]}" "$BASE_URL$path")
   else
     read -r code total < <(curl -s -o "$OUT/$name.body" -w '%{http_code} %{time_total}\n' \
-      --max-time 30 -X "$method" "$BASE_URL$path")
+      --max-time 30 -X "$method" "${AUTH_HEADERS[@]}" "$BASE_URL$path")
   fi
   ecode="$(grep -o '"code":"[A-Z_]*"' "$OUT/$name.body" 2>/dev/null | head -1 | cut -d'"' -f4)"
   echo "$name $code $start $total ${ecode:--}" >>"$OUT/results.txt"
@@ -178,6 +184,7 @@ grep '^patch-' "$OUT/results.txt" | LC_ALL=C awk '
 echo
 echo "readyz body during the drill: $(cat "$OUT/readyz.body" 2>/dev/null)"
 echo "movie A version: before=$VERSION_BEFORE after=$(q -At -c "SELECT version FROM movies WHERE id = '$A'")"
+auth_logout "$BASE_URL"
 echo "bodies: $OUT"
 echo "Also copy from the API terminal the error lines of this window (code RESOURCE_LOCKED /"
 echo "DEPENDENCY_TIMEOUT / DEPENDENCY_UNAVAILABLE; before the P3.5 fix: raw 57014 and pool timeouts)."

@@ -324,6 +324,8 @@ Open (P10.5):
 
 ## P10.6 Edge timeouts, retries, rate limit (plan approved 2026-12-08; steps a–e run by the owner 2026-12-08)
 
+_2026-12-13: rule/5 `metrics-deny` (`Exact /v1/metrics` → Envoy `directResponse` 404, `metrics-deny-filter.yaml`, no backend) appended; weighted rules stay 0/2/3/4 — `docs/progress/auth.md` → Open items._
+
 Files: `deploy/k8s/gateway/http-route.yaml` (rules `default` / `canary-header` / `reads` / `slow` with `timeouts.request`, `299b3dd`), `deploy/k8s/gateway/backend-traffic-policy.yaml` (BackendTrafficPolicies `movies-api-reads`: retries + local rate limit; `movies-api-default`: local rate limit; `05778af`, `0d3f6ff`, `470874a`), one-command drills `deploy/k8s/gateway/drills/p10-6-*.sh` (facts, b-timeouts, c-retry-get, inspect, d-retry-patch, e-ratelimit). Step-by-step numbers: `docs/learning/current-phase.md` → P10.6.
 
 Rules (Gateway API precedence: exact path > longest prefix > method > most headers — not rule order; EG names clusters `rule/<index>`, rule names don't change that):
@@ -331,9 +333,10 @@ Rules (Gateway API precedence: exact path > longest prefix > method > most heade
 | rule | matches | timeout | retries | edge rate limit |
 | --- | --- | --- | --- | --- |
 | `default` (rule/0) | everything else, incl. all writes | 10 s | **never** | 1000 req/s |
-| `canary-header` (rule/1) | `x-canary: always`, mirroring the matches below | 160 s | no | none (bypass, `LAB:`) |
+| `canary-header` (rule/1) | `x-canary: always`, mirroring the matches below; since 2026-12-14 + `x-canary-key` (401 without) | 160 s | no | none until 2026-12-14 (bypass); now 10 req/s **per match** (7 → 70) — see "x-canary restriction" |
 | `reads` (rule/2) | GET `/v1/movies*`, `/v1/review-jobs*` | 10 s | 2 × on connect-failure / reset / 500 / 502 / 503, 3 s per try, backoff 25–250 ms, other host | 1000 req/s **per match** |
-| `slow` (rule/3) | POST `/v1/rag/answer`, `/v1/agent/ask` | 160 s | no (billable / GPU) | none (app limiter) |
+| `slow` (rule/3) | POST `/v1/rag/answer`, `/v1/agent/ask`, `/v1/agent/ask/stream` (SSE, added 2026-12-13, not applied yet) | 160 s | no (billable / GPU) | none (app limiter) |
+| `events` (rule/4, 2026-12-13, applied under `k6:rollout`: 0 failed of 18001) | GET `/v1/review-events/*` (live review text, SSE; app closes at 150 s) | 160 s | no (a retry only restarts the stream) | none (app: 50 streams/process) |
 
 ### Edge vs app responsibility (phase outcome)
 
@@ -354,4 +357,40 @@ Rules (Gateway API precedence: exact path > longest prefix > method > most heade
 
 Findings (P10.6, beyond the table): a policy can be `Accepted` and do nothing (verify with `config_dump` + counters); a route change that adds clusters is not hitless (1 × 5xx); Envoy 429 and app 429 are two different client contracts; `x-canary` bypasses the edge rate limit.
 
-Open (P10.6): app-level idempotency for writes (`Idempotency-Key`) — not implemented; edge access log not captured in b (5xx code at apply); per-match bucket semantics vs one bucket per rule (EG has no shared-bucket option checked); `x-canary` should be stripped/restricted for external clients; retry budget / circuit breaker not tuned; agent 503 under k6 not investigated; k6 `rollout.ts` counts 429 as "other" failures (no separate counter).
+Open (P10.6): app-level idempotency for writes (`Idempotency-Key`) — implemented in P10.7 (below; drill open); edge access log not captured in b (5xx code at apply); per-match bucket semantics vs one bucket per rule (EG has no shared-bucket option checked); `x-canary` should be stripped/restricted for external clients; retry budget / circuit breaker not tuned; agent 503 under k6 not investigated; k6 `rollout.ts` counts 429 as "other" failures (no separate counter).
+
+## `x-canary` restriction (P10 open item 2, option A; applied and verified by the owner 2026-12-14)
+
+Before: `x-canary: always` was client-settable — anyone could pin itself to the canary and bypass the edge rate limit (no policy on `canary-header`). Decisions (owner): option A (2026-12-13), rate limit 10 req/s per match and strip the key before the upstream (2026-12-14).
+
+- **Auth:** `deploy/k8s/gateway/canary-security-policy.yaml` — EG `SecurityPolicy` `movies-api-canary-key`, `apiKeyAuth` on HTTPRoute `movies-api` `sectionName: canary-header` only; key header `x-canary-key`; `sanitize: true` (Envoy removes the header before the upstream); keys in Secret `movies/canary-access-keys` (key = client id `drills`, value = the key; created by the owner, never in git, must exist before `apply -k deploy/k8s/gateway`). Fields checked against the pinned EG v1.9.4 `install.yaml` (sha256 matched): `apiKeyAuth.{credentialRefs, extractFrom[].headers, sanitize, forwardClientIDHeader}`, `targetRefs[].sectionName` = rule name. Why not strip `x-canary` (option C): rule matching happens before filters. Why not drop the rule (B): smoke via `port-forward` bypasses the edge being tested.
+- **Rate limit:** `BackendTrafficPolicy` `movies-api-canary` (local, 10 req/s, no retries) in `backend-traffic-policy.yaml`; 7 matches → effective 70 req/s (per-match buckets, P10.6 e).
+- **App:** `x-canary-key` added to the logger redact list (`LOG_REDACT`, `src/infrastructure/logger.ts`) as a second line; unit test covers all redacted headers. Finding: the suspected inert `req.headers.x-api-key` dot path **works** (fast-redact parses the hyphen; pino 10.4.0, probe + test) — no change.
+- **Drills:** `scripts/lib/canary-key.sh` (key from `$CANARY_KEY` → 0600 file → `curl -H @file`, not in argv); `p10-6-b`, `p10-6-c` send it and fail fast without it; new `drills/p10-x-canary-key.sh` (401 without/wrong key, 200 + `rule/1` +5 with it, plain requests unaffected, burst → 429, do 401s consume tokens, `config_dump` per-route filters, key absent from canary logs; `FAIL_CLOSED=1` deletes + recreates the Secret).
+- `LAB:` one static shared key, manual rotation, no audit, still on the public listener. Production: internal listener / VPN, or JWT/mTLS with short-lived credentials.
+- **Verified (assistant, 2026-12-14):** `kubectl kustomize deploy/k8s/gateway` renders; the 4 EG policies validate with `kubeconform -strict` against JSON schemas generated from the pinned CRDs (a misspelled field is rejected — negative check); `bash -n` on the scripts; `npx tsc -p .`; `logger.test.ts` 10/10. `npm run k8s:validate` cannot fetch schemas in the sandbox (TLS). CEL rules and the controller's behaviour are not checked by this — `apply --dry-run=server` and the drill are.
+- **Verified live (owner, 2026-12-14, kind):**
+  - Apply under `k6:rollout` (`drills/p10-6-b-timeouts.sh`): server dry-run clean (CEL + schema); **0 failed of 18000**, 0 × 5xx (the change adds filters to existing routes, no new cluster); agent via Envoy 200 in 19.8 s; header requests with the key 200 ×5, `rule/1` +5 (`…06-58-16-174Z-rollout-p10-6-b.json`).
+  - Matrix (`drills/p10-x-canary-key.sh`, two runs): no key / wrong key → **401** (body `Client authentication failed.`, `rule/1` +0); right key → 200, `rule/1` +5; no `x-canary` → 200 stable, `rule/1` +0; burst of 30 → **14 × 200 / 16 × 429** (10 tokens + refill during the ~1.5 s burst, isolated 200s among 429s = refill).
+  - **401s do not consume rate-limit tokens:** 20 × 401, then the right key → 200 — api-key auth runs before the local rate limit, so key guessing cannot drain the bucket of a key holder.
+  - `config_dump`: `api_key_auth` on exactly the 7 routes `rule/1/match/0…6`, nowhere else; `local_ratelimit` on rule/0, 1, 2 (as configured; slow/events/metrics-deny none).
+  - Canary logs: key value 0, header name `x-canary-key` 0 — the canary runs image `p9.5` (no `LOG_REDACT` entry), so this is evidence for `sanitize` **only if** request headers are logged there (pino-http default serializer; owner check `grep -c '"x-canary":"always"' …/canary.log` > 0 not reported yet).
+  - **Fail closed** (`FAIL_CLOSED=1`): Secret deleted → +1 s still 200 (old config), **+2 s 500** for the right key; SecurityPolicy `Accepted=False/Invalid: APIKeyAuth: secret movies/canary-access-keys does not exist`; requests without `x-canary` 200 meanwhile; Secret recreated → 200 within 1 s. Revocation by deleting the Secret takes ≈ 1–2 s to reach Envoy (one sample).
+- Findings: EG answers an invalid SecurityPolicy with **500** for the targeted rule (not 401/503) — an alert on edge 5xx would fire on a missing Secret; Envoy's 401 has **no `WWW-Authenticate`** header (RFC 9110 requires one; Envoy behaviour, `LAB:` accepted); a route policy can be checked per route in `config_dump` (`typed_per_filter_config`).
+- **Open:** owner: `grep -c` above, `npm test` (route tests) after the logger change. `drills/p10-6-c-retry-get.sh` precondition expected exactly 4 rule names (stale since `events`/`metrics-deny`); fixed 2026-12-14: prefix check of the 5 names whose indices the script uses.
+
+## P10.7 App-level write idempotency (closed with open items 2026-12-13; f UI key + g drill open)
+
+Plan, decisions and checklist: `docs/learning/current-phase.md`. Code: `src/modules/idempotency/`, migration `1797148785506_idempotency_keys.sql`.
+
+- **Mechanism (key-first):** `Idempotency-Key` (optional, 1–255 printable ASCII) is claimed by the first statement of the write transaction — `INSERT ... ON CONFLICT (user_id, key) DO UPDATE ... WHERE expires_at <= now()` — then the movie write, then the 2xx outcome is stored (status, body, `ETag`/`Location`) before COMMIT. Replay: `Idempotent-Replayed: true`. Same key + other request hash → 422 `IDEMPOTENCY_KEY_REUSED`. 404/412 release the key (nothing was written). Routes: movie POST/PATCH/DELETE.
+- **Why PG, not Redis:** key and write commit atomically; with Redis a crash between COMMIT and SET = duplicate. **Why no committed `pending` state:** all side effects (row, version, cache-invalidation outbox) are in the same transaction; a duplicate simply waits on the PK.
+- **Proven (integration, owner 2026-12-13):** a duplicate arriving during the original waits and then replays; a wait longer than `lock_timeout` (500 ms) fails with `55P03` → 503 `RESOURCE_LOCKED` (the unique-conflict wait IS bounded by `lock_timeout`); original rollback → duplicate executes; keys are per user; expired keys are taken over; retried PATCH = version +1, one outbox row.
+- **Clients:** the UI sends a key on the status PATCH and retries uncertain outcomes with it (P10.7 f, 2026-12-13, `docs/progress/ui.md` → Edit); k6 scenarios and drill scripts send none.
+- **Failure modes / limits:** request without a key behaves as before (duplicates possible); replay is equal as JSON, not byte-equal (`jsonb` reorders object keys); a committed row without `status_code` is prevented by the app, not the DB (LAB); Envoy retries on `default` stay off — an edge retry racing the in-flight original would get 503 (app doesn't cancel on disconnect).
+- **Metric:** `idempotency_requests_total{route,outcome=executed|replayed|not_stored|key_reused}`; in-flight timeouts appear as 503 in `http_requests_total`.
+- **Retention (step d):** `src/workers/idempotency-cleanup.ts`, run by the worker's retention loop (`outbox-retention-runner.ts`, every 10 min, after outbox retention and session cleanup): batches of 1000 `expires_at < now()` (index `idempotency_keys_expires_at_idx`), `ORDER BY expires_at`, `FOR UPDATE SKIP LOCKED`, 30 s budget per run. Storage hygiene only — an expired key is already ignored (taken over by the next request). Races with a takeover: a locked row (claim in flight) is skipped; a takeover committed after the DELETE's snapshot is dropped by the `FOR UPDATE` re-check (new `expires_at`); a DELETE that locks first makes the request's INSERT wait, then insert fresh. Metrics `idempotency_keys_cleanup_deleted_total`, `idempotency_keys_cleanup_runs_total{outcome}` (pre-created at 0). Table size ≈ keyed writes per 24 h + ≤ 10 min. Integration tests: expired-only in batches, locked row skipped, in-flight takeover never deleted (`idempotency-cleanup.int.test.ts`, passed, owner 2026-12-13).
+
+## P13.8 UI behind Envoy (written 2026-12-12, not applied)
+
+Changes to this platform for the Angular UI — details, decisions and verification in `docs/progress/ui.md` → "Serving in kind": second image `movies-web` (nginx, `web/Dockerfile`; `kind load docker-image movies-web --name movies`), `deploy/k8s/app/web.yaml` (rolled out by `deploy.sh`), NetworkPolicy `web-ingress` (Envoy → :8080 only), own HTTPRoute `movies-web` (PathPrefix `/`), and **`movies-api` rule `default` narrowed to PathPrefix `/v1` + Exact `/healthz`, `/readyz`** (rule indices and Envoy cluster names `rule/0…3` unchanged). Apply the gateway kustomization under `npm run k6:rollout` (P10 open item: 5xx at a cluster-adding route apply).

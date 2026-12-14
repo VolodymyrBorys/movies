@@ -97,16 +97,65 @@ export const POOL_TIMEOUT_MESSAGES: ReadonlySet<string> = new Set([
   "Connection terminated due to connection timeout",
 ]);
 
+// P1.2 (2026-12-12): PostgreSQL stopped → GET returned 500. Unavailability is split by whether
+// the request can have reached the server: a refused / not-yet-accepted connection never ran
+// anything (safe to retry); a connection lost mid-query may have committed a write (not
+// marked retryable — the mapper doesn't know if the request was a read).
+const CONNECT_FAILURE_CODES: ReadonlySet<string> = new Set([
+  "ECONNREFUSED", // nothing listens on the port (server stopped)
+  "57P03", // cannot_connect_now: server starting up / shutting down
+  "08001", // sqlclient_unable_to_establish_sqlconnection
+  "08004", // sqlserver_rejected_establishment_of_sqlconnection
+]);
+const CONNECTION_LOST_CODES: ReadonlySet<string> = new Set([
+  "ECONNRESET",
+  "57P01", // admin_shutdown: fast shutdown / pg_terminate_backend
+  "57P02", // crash_shutdown
+  "08000", // connection_exception
+  "08003", // connection_does_not_exist
+  "08006", // connection_failure
+]);
+
+function errorCode(error: Error): string | undefined {
+  if ("code" in error && typeof error.code === "string") return error.code;
+  // net.connect to a name with several addresses (localhost → ::1 + 127.0.0.1) may fail with
+  // an AggregateError; use the first member's code.
+  if (error instanceof AggregateError) {
+    for (const member of error.errors) {
+      if (member instanceof Error && "code" in member && typeof member.code === "string") return member.code;
+    }
+  }
+  return undefined;
+}
+
 /**
  * Maps PostgreSQL / pool failures that are not bugs to typed errors; null = not one of them.
- * All three are still 5xx (server-side condition, counted in the error budget), but
+ * All are still 5xx (server-side condition, counted in the error budget), but
  * distinguishable from INTERNAL_ERROR in responses, metrics and logs.
  */
 export function fromDatabaseError(error: unknown): AppError | null {
   if (!(error instanceof Error)) return null;
 
-  const code =
-    "code" in error && typeof error.code === "string" ? error.code : undefined;
+  const code = errorCode(error);
+
+  if (code !== undefined && CONNECT_FAILURE_CODES.has(code)) {
+    return new AppError("Dependency is unavailable; retry later", {
+      code: ErrorCode.DEPENDENCY_UNAVAILABLE,
+      statusCode: 503,
+      retryable: true,
+      expose: true,
+      cause: error,
+    });
+  }
+
+  if (code !== undefined && CONNECTION_LOST_CODES.has(code)) {
+    return new AppError("Dependency connection lost", {
+      code: ErrorCode.DEPENDENCY_UNAVAILABLE,
+      statusCode: 503,
+      expose: true,
+      cause: error,
+    });
+  }
 
   // lock_not_available: lock_timeout (or NOWAIT) fired; the transaction was rolled back,
   // nothing was written — safe to retry.

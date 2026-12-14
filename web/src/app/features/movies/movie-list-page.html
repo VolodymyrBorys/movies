@@ -1,0 +1,77 @@
+<div class="mb-4 flex flex-wrap items-center justify-between gap-3">
+  <h1 class="text-2xl font-semibold">Movies</h1>
+
+  <nav
+    aria-label="Sort order"
+    class="border-border bg-surface flex rounded-md border p-0.5 text-sm"
+  >
+    <a
+      routerLink="/movies"
+      [queryParams]="{ sort: null }"
+      class="rounded px-3 py-1"
+      [class]="order() === 'desc' ? 'bg-primary text-white' : 'hover:bg-surface-muted'"
+      [attr.aria-current]="order() === 'desc' ? 'true' : null"
+      >Newest first</a
+    >
+    <a
+      routerLink="/movies"
+      [queryParams]="{ sort: 'asc' }"
+      class="rounded px-3 py-1"
+      [class]="order() === 'asc' ? 'bg-primary text-white' : 'hover:bg-surface-muted'"
+      [attr.aria-current]="order() === 'asc' ? 'true' : null"
+      >Oldest first</a
+    >
+  </nav>
+</div>
+
+@if (movies().length > 0) {
+  <ul class="border-border bg-surface divide-border divide-y rounded-lg border" aria-label="Movies">
+    @for (movie of movies(); track movie.id) {
+      <li>
+        <a
+          [routerLink]="['/movies', movie.id]"
+          class="hover:bg-surface-muted focus-visible:ring-primary flex items-center justify-between gap-4 px-4 py-3 focus-visible:ring-2 focus-visible:outline-none focus-visible:ring-inset"
+        >
+          <span class="truncate font-medium">{{ movie.title }}</span>
+          <app-status-badge [status]="movie.status" />
+        </a>
+      </li>
+    }
+  </ul>
+} @else if (loaded() && !error()) {
+  <p class="border-border bg-surface text-muted rounded-lg border px-4 py-8 text-center">
+    No movies yet.
+  </p>
+}
+
+<div class="mt-4 flex flex-col items-center gap-3" aria-live="polite">
+  @if (error(); as message) {
+    <div
+      role="alert"
+      class="text-danger flex items-center gap-3 rounded-md bg-red-50 px-4 py-2 text-sm"
+    >
+      <span>{{ message }}</span>
+      <button
+        type="button"
+        (click)="retry()"
+        class="border-danger rounded border px-2 py-0.5 font-medium hover:bg-red-100"
+      >
+        Retry
+      </button>
+    </div>
+  }
+
+  @if (loading()) {
+    <p class="text-muted text-sm">Loading…</p>
+  } @else if (nextCursor() !== null && !error()) {
+    <button
+      type="button"
+      (click)="loadMore()"
+      class="border-border bg-surface hover:bg-surface-muted focus-visible:ring-primary rounded-md border px-4 py-2 text-sm font-medium focus-visible:ring-2 focus-visible:outline-none"
+    >
+      Load more
+    </button>
+  } @else if (loaded() && movies().length > 0) {
+    <p class="text-muted text-sm">{{ movies().length }} movies — end of the list.</p>
+  }
+</div>

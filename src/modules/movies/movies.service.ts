@@ -9,11 +9,22 @@ import {
 } from "./cursor.ts";
 import {
   moviesRepository,
+  type MoviePage,
   type UpdateMovieResult,
 } from "./movies.repository.ts";
 import type { IfMatch } from "./etag.ts";
 import type { MovieDetailsRow } from "../../models/movies.ts";
 import type { CreateMovieBody } from "./validation/create-movie.ts";
+import {
+  runIdempotent,
+  type IdempotencyContext,
+  type IdempotentResult,
+} from "../idempotency/idempotency.ts";
+import {
+  createdMovieResponse,
+  deletedMovieResponse,
+  updatedMovieResponse,
+} from "./movies.responses.ts";
 
 // LAB: simplified — these logs have no requestId (the service doesn't see `req`).
 // Request-scoped context (AsyncLocalStorage / OpenTelemetry) is roadmap phase P6.
@@ -32,7 +43,7 @@ export class MovieService {
     limit: number;
     cursor?: string | undefined;
     sort: "asc" | "desc";
-  }) {
+  }): Promise<MoviePage> {
     const { limit, sort } = query;
 
     if (!Number.isInteger(limit) || limit < 1 || limit > 100) {
@@ -54,11 +65,17 @@ export class MovieService {
 
     try {
       const listVersion = await REDIS.getMoviesListVersion();
-      cacheKey = `movies:v1:list:v${listVersion}:limit:${limit}:sort:${sort}:cursor:${cursor === null ? "first" : encodeMovieCursor(cursor)}`;
+      // Key schema `v2` (P13.4): the cached page shape gained `title`. A new prefix keeps old and
+      // new pods apart during a rolling deploy — an old pod would otherwise fill the current list
+      // version with title-less pages that new pods serve for a whole TTL. Old keys expire (≤ 75 s).
+      cacheKey = `movies:v2:list:v${listVersion}:limit:${limit}:sort:${sort}:cursor:${cursor === null ? "first" : encodeMovieCursor(cursor)}`;
       const cached = await REDIS.get(cacheKey);
       if (cached !== null) {
         cacheRequestsTotal.inc({ cache: "movies_list", result: "hit" });
-        return cached;
+        // Unchecked cast: only this method writes under this key prefix, and the prefix
+        // version (`v2`) changes whenever the page shape does. LAB: simplified — no runtime
+        // validation of cache hits (cost on every hit); a foreign writer to Redis is out of scope.
+        return cached as MoviePage;
       }
       cacheRequestsTotal.inc({ cache: "movies_list", result: "miss" });
     } catch (error) {
@@ -98,14 +115,31 @@ export class MovieService {
     return moviesRepository.getMovieById(id);
   }
 
-  async createMovie(body: CreateMovieBody): Promise<MovieDetailsRow> {
-    const movie = await moviesRepository.createMovie({
-      title: body.title,
-      description: body.description ?? null,
-      releaseYear: body.releaseYear,
-      durationMinutes: body.durationMinutes,
-      status: body.status,
-    });
+  async createMovie(
+    body: CreateMovieBody,
+    idempotency: IdempotencyContext | null = null,
+  ): Promise<IdempotentResult<MovieDetailsRow>> {
+    const result = await runIdempotent(
+      idempotency,
+      (client) =>
+        moviesRepository.createMovie(
+          {
+            title: body.title,
+            description: body.description ?? null,
+            releaseYear: body.releaseYear,
+            durationMinutes: body.durationMinutes,
+            status: body.status,
+          },
+          client,
+        ),
+      createdMovieResponse,
+    );
+
+    // A replay wrote nothing: nothing to invalidate.
+    if (result.kind === "replayed") {
+      return result;
+    }
+    const movie = result.value;
 
     // Best effort: зменшує звичайне вікно застарілого кешу.
     // Надійне повторення забезпечує outbox worker.
@@ -118,14 +152,21 @@ export class MovieService {
       );
     }
 
-    return movie;
+    return result;
   }
 
-  async deleteMovie(id: string) {
-    const movie = await moviesRepository.deleteMovie(id);
+  async deleteMovie(
+    id: string,
+    idempotency: IdempotencyContext | null = null,
+  ): Promise<IdempotentResult<string | null>> {
+    const result = await runIdempotent(
+      idempotency,
+      (client) => moviesRepository.deleteMovie(id, client),
+      (deletedId) => (deletedId === null ? null : deletedMovieResponse()),
+    );
 
-    if (!movie) {
-      return null;
+    if (result.kind === "replayed" || result.value === null) {
+      return result;
     }
 
     // Best effort: зменшує звичайне вікно застарілого кешу.
@@ -139,24 +180,26 @@ export class MovieService {
       );
     }
 
-    return movie;
+    return result;
   }
 
   async updateMovie(
     id: string,
     body: { status: string },
     ifMatch: IfMatch | null,
-  ): Promise<UpdateMovieResult> {
+    idempotency: IdempotencyContext | null = null,
+  ): Promise<IdempotentResult<UpdateMovieResult>> {
     // "*" only requires the movie to exist — same as no precondition for an UPDATE by id.
     const expectedVersions = ifMatch?.kind === "versions" ? ifMatch.versions : null;
 
-    const result = await moviesRepository.updateMovie(
-      id,
-      body.status,
-      expectedVersions,
+    const result = await runIdempotent(
+      idempotency,
+      (client) => moviesRepository.updateMovie(id, body.status, expectedVersions, client),
+      // 404/412 wrote nothing: not stored, a retry re-evaluates the precondition.
+      (outcome) => (outcome.kind === "updated" ? updatedMovieResponse(outcome.movie) : null),
     );
 
-    if (result.kind !== "updated") {
+    if (result.kind === "replayed" || result.value.kind !== "updated") {
       return result;
     }
 

@@ -1,0 +1,32 @@
+# P13.8 — the Angular UI on the same origin as the API (no BFF, P12 A5): https://127.0.0.1:8443/
+# → Service movies-web:8080 (nginx, deploy/k8s/app/web.yaml). /v1/* stays with HTTPRoute
+# movies-api (http-route.yaml): Gateway API precedence = longest prefix, so /v1 beats / no matter
+# which route or rule order. A separate route (not a 5th rule of movies-api) keeps the API rules'
+# indices and Envoy cluster names (rule/0…3) and gives the UI its own: httproute/movies/movies-web/rule/0.
+#
+# Requires movies-api `default` to match PathPrefix /v1 — two routes both on "/" would conflict and
+# Envoy would pick by creation time.
+#
+# No BackendTrafficPolicy: no retries (a static GET could be retried, but nothing has failed yet —
+# measure first), no rate limit (static files from a cache-friendly origin).
+apiVersion: gateway.networking.k8s.io/v1
+kind: HTTPRoute
+metadata:
+  name: movies-web
+  namespace: movies
+spec:
+  parentRefs:
+    - group: gateway.networking.k8s.io
+      kind: Gateway
+      name: movies
+      namespace: gateway
+      sectionName: https
+  rules:
+    - name: ui
+      timeouts:
+        request: 10s
+      matches:
+        - path: { type: PathPrefix, value: / }
+      backendRefs:
+        - name: movies-web
+          port: 8080

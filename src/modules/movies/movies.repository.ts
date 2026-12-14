@@ -3,13 +3,22 @@ import type {
   MovieDetailsRow,
   MovieRow,
   MovieSort,
+  MovieStatus,
 } from "../../models/movies.ts";
 import { PG } from "../../infrastructure/postgres.ts";
 import { utcTimestampSql } from "../../utils/sql-dates.ts";
 import { encodeMovieCursor, type MovieCursor } from "./cursor.ts";
 
+/** One row of GET /v1/movies (P13.4: `title` added for the UI list). */
+export interface MovieListItem {
+  id: string;
+  title: string;
+  status: MovieStatus;
+  version: number;
+}
+
 export interface MoviePage {
-  data: MovieRow[];
+  data: MovieListItem[];
   hasMore: boolean;
   nextCursor: string | null;
 }
@@ -26,7 +35,7 @@ export interface MovieSummaryRow {
   created_at: string;
 }
 
-interface MovieListRow extends MovieRow {
+interface MovieListRow extends MovieListItem, QueryResultRow {
   /** created_at as UTC text with microseconds; used only to build the cursor. */
   cursor_created_at: string;
 }
@@ -47,6 +56,14 @@ export interface NewMovie {
   releaseYear: number;
   durationMinutes: number;
   status: string;
+}
+
+/** Runs `work` in the caller's transaction when given one, otherwise in a new transaction. */
+function inTransaction<T>(
+  client: PoolClient | undefined,
+  work: (client: PoolClient) => Promise<T>,
+): Promise<T> {
+  return client === undefined ? PG.transaction(work) : work(client);
 }
 
 class MoviesRepository {
@@ -82,13 +99,13 @@ class MoviesRepository {
     const sql =
       cursor === null
         ? `
-          SELECT id, status, version, ${CREATED_AT_UTC_SQL} AS cursor_created_at
+          SELECT id, title, status, version, ${CREATED_AT_UTC_SQL} AS cursor_created_at
           FROM movies
           ORDER BY created_at ${direction}, id ${direction}
           LIMIT $1
         `
         : `
-          SELECT id, status, version, ${CREATED_AT_UTC_SQL} AS cursor_created_at
+          SELECT id, title, status, version, ${CREATED_AT_UTC_SQL} AS cursor_created_at
           FROM movies
           WHERE (created_at, id) ${operator} ($1::timestamptz, $2::uuid)
           ORDER BY created_at ${direction}, id ${direction}
@@ -122,7 +139,7 @@ class MoviesRepository {
 
   /**
    * Newest/oldest movies with the fields a reader needs (P8 agent tool `listMovies`). The
-   * API list (getMovies) returns only id/status/version and its response shape stays as is.
+   * API list (getMovies) returns only id/title/status/version (title since P13.4).
    * Same ORDER BY as getMovies → same index (movies_created_at_id_idx); first page only.
    * Replica: a list may lag like the cached API list does.
    */
@@ -158,11 +175,11 @@ class MoviesRepository {
     return result.rows[0] ?? null;
   }
 
-  async createMovie(movie: NewMovie): Promise<MovieDetailsRow> {
-    // LAB: simplified — POST is not idempotent: a client retry after a lost response
-    // creates a duplicate. Production would accept an Idempotency-Key and store it with
-    // a unique constraint (planned with edge retries, roadmap P10).
-    return PG.transaction(async (client) => {
+  /** @param client run inside this transaction (P10.7 idempotency); otherwise its own one. */
+  async createMovie(movie: NewMovie, client?: PoolClient): Promise<MovieDetailsRow> {
+    // Not idempotent by itself: a retry without an Idempotency-Key creates a duplicate
+    // (P10.7: the key is claimed in the same transaction, src/modules/idempotency/).
+    return inTransaction(client, async (client) => {
       const result = await client.query<MovieDetailsRow>(
         `
           INSERT INTO movies (title, description, release_year, duration_minutes, status, version)
@@ -199,8 +216,9 @@ class MoviesRepository {
     id: string,
     status: string,
     expectedVersions: number[] | null,
+    client?: PoolClient,
   ): Promise<UpdateMovieResult> {
-    return PG.transaction(async (client) => {
+    return inTransaction(client, async (client) => {
       // Compare-and-set in ONE statement. Under READ COMMITTED a concurrent UPDATE of the
       // same row makes this one wait for the row lock, then re-check the WHERE against the
       // committed new version (EvalPlanQual): the loser sees version + 1 → 0 rows → 412.
@@ -238,8 +256,8 @@ class MoviesRepository {
     });
   }
 
-  async deleteMovie(id: string): Promise<string | null> {
-    return PG.transaction(async (client) => {
+  async deleteMovie(id: string, client?: PoolClient): Promise<string | null> {
+    return inTransaction(client, async (client) => {
       const result = await client.query<{ id: string }>(
         `
           DELETE FROM movies

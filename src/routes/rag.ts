@@ -1,4 +1,5 @@
 import { Router } from "express";
+import { protect } from "../modules/auth/auth.middleware.ts";
 import { answerQuestion, searchKnowledgeBase } from "../modules/rag/rag.controller.ts";
 import { knowledgeBaseSearchBodySchema } from "../modules/rag/validation/knowledge-base-search.ts";
 import { ragAnswerBodySchema } from "../modules/rag/validation/rag-answer.ts";
@@ -18,6 +19,8 @@ router.post(
 
 router.post(
   "/rag/answer",
+  // P12.4: signed-in users only (viewer+); search stays public (free, local embeddings).
+  ...protect("viewer"),
   validate("body", ragAnswerBodySchema),
   // Billable (generation): 429 over the limit, 503 when the limiter is unavailable (P7.5).
   asyncHandler(rateLimit("rag_answer")),
