@@ -136,6 +136,25 @@ describe("GET /v1/review-events/:id (viewer+, no CSRF check)", () => {
   });
 });
 
+// Live board (B2): same rule. A malformed Last-Event-ID is a 400 before any Redis access.
+describe("GET /v1/board-events (viewer+, no CSRF check)", () => {
+  const path = "/v1/board-events";
+
+  it("401 UNAUTHENTICATED without a session", async () => {
+    const res = await request(app).get(path).set("Last-Event-ID", "bad");
+
+    expect(res.status).toBe(401);
+    expect(res.body.error.code).toBe("UNAUTHENTICATED");
+  });
+
+  it("a viewer passes auth without an Origin header (reaches validation: 400)", async () => {
+    const res = await request(app).get(path).set("Cookie", cookie(VIEWER_TOKEN)).set("Last-Event-ID", "bad");
+
+    expect(res.status).toBe(400);
+    expect(authenticate).toHaveBeenCalledWith(VIEWER_TOKEN);
+  });
+});
+
 describe("public routes", () => {
   it.each([
     ["get", "/v1/movies?limit=abc"],
