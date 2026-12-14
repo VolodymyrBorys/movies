@@ -1,0 +1,207 @@
+# Unit tests for observability/prometheus/rules/postgres-archiving.rules.yml (C5):
+#   cd observability/prometheus && promtool test rules tests/postgres-archiving.rules.test.yml
+#
+# Series notation: 'a+bxN' = start at a, add b each interval, N more samples; '_' = no sample.
+
+rule_files:
+  - ../rules/postgres-archiving.rules.yml
+
+evaluation_interval: 1m
+
+tests:
+  # --- PgWalArchivingFailing ------------------------------------------------------------------
+  - name: Failing fires when attempts fail and none succeed
+    interval: 1m
+    input_series:
+      - series: 'pg_stat_archiver_failed_count{job="postgres"}'
+        values: "0+3x20"
+      - series: 'pg_stat_archiver_archived_count{job="postgres"}'
+        values: "100x20"
+    alert_rule_test:
+      - eval_time: 2m
+        alertname: PgWalArchivingFailing
+        exp_alerts: [] # pending (for: 2m)
+      - eval_time: 10m
+        alertname: PgWalArchivingFailing
+        exp_alerts:
+          - exp_labels:
+              severity: critical
+            exp_annotations:
+              summary: "WAL archiving is failing (15 failed attempts in 5 min, none succeeded) — PITR stops at this point, pg_wal grows"
+              runbook_url: docs/progress/observability.md#pgwalarchivingfailing
+
+  - name: Failing stays silent on one transient failure while segments are archived
+    interval: 1m
+    input_series:
+      - series: 'pg_stat_archiver_failed_count{job="postgres"}'
+        values: "0x5 1x15"
+      - series: 'pg_stat_archiver_archived_count{job="postgres"}'
+        values: "100+1x20"
+    alert_rule_test:
+      - eval_time: 10m
+        alertname: PgWalArchivingFailing
+        exp_alerts: []
+
+  - name: Failing resolves once segments are archived again
+    interval: 1m
+    input_series:
+      - series: 'pg_stat_archiver_failed_count{job="postgres"}'
+        values: "0+3x10 30x10"
+      - series: 'pg_stat_archiver_archived_count{job="postgres"}'
+        values: "100x10 100+2x10"
+    alert_rule_test:
+      - eval_time: 9m
+        alertname: PgWalArchivingFailing
+        exp_alerts:
+          - exp_labels:
+              severity: critical
+            exp_annotations:
+              summary: "WAL archiving is failing (15 failed attempts in 5 min, none succeeded) — PITR stops at this point, pg_wal grows"
+              runbook_url: docs/progress/observability.md#pgwalarchivingfailing
+      - eval_time: 12m
+        alertname: PgWalArchivingFailing
+        exp_alerts: []
+
+  - name: Failing stays silent on an idle cluster (nothing to archive, nothing attempted)
+    interval: 1m
+    input_series:
+      - series: 'pg_stat_archiver_failed_count{job="postgres"}'
+        values: "4x20"
+      - series: 'pg_stat_archiver_archived_count{job="postgres"}'
+        values: "100x20"
+    alert_rule_test:
+      - eval_time: 15m
+        alertname: PgWalArchivingFailing
+        exp_alerts: []
+
+  # --- PgWalArchiveStale ----------------------------------------------------------------------
+  - name: Stale fires when WAL is written but nothing is archived for over 10 min
+    interval: 1m
+    input_series:
+      - series: 'pg_stat_archiver_last_archive_age{job="postgres"}'
+        values: "0+60x30"
+      - series: 'pg_stat_replication_pg_current_wal_lsn_bytes{job="postgres", slot_name="1"}'
+        values: "0+1000000x30"
+      - series: 'pg_stat_replication_pg_current_wal_lsn_bytes{job="postgres", slot_name="2"}'
+        values: "0+1000000x30"
+    alert_rule_test:
+      - eval_time: 13m
+        alertname: PgWalArchiveStale
+        exp_alerts: [] # pending (age > 600 since 11m, for: 5m)
+      - eval_time: 20m
+        alertname: PgWalArchiveStale
+        exp_alerts:
+          - exp_labels:
+              severity: warning
+              job: postgres
+            exp_annotations:
+              summary: "No WAL segment archived for 20m 0s although WAL is being written — archiving is stuck"
+              runbook_url: docs/progress/observability.md#pgwalarchivestale
+
+  - name: Stale stays silent while archiving FAILS (that is PgWalArchivingFailing; C5 drill)
+    interval: 1m
+    input_series:
+      - series: 'pg_stat_archiver_last_archive_age{job="postgres"}'
+        values: "0+60x30"
+      - series: 'pg_stat_archiver_failed_count{job="postgres"}'
+        values: "0+3x30"
+      - series: 'pg_stat_replication_pg_current_wal_lsn_bytes{job="postgres", slot_name="1"}'
+        values: "0+1000000x30"
+    alert_rule_test:
+      - eval_time: 20m
+        alertname: PgWalArchiveStale
+        exp_alerts: []
+
+  - name: Stale stays silent on an idle primary (old archive, WAL position unchanged)
+    interval: 1m
+    input_series:
+      - series: 'pg_stat_archiver_last_archive_age{job="postgres"}'
+        values: "3600+60x30"
+      - series: 'pg_stat_replication_pg_current_wal_lsn_bytes{job="postgres", slot_name="1"}'
+        values: "5000000x30"
+    alert_rule_test:
+      - eval_time: 25m
+        alertname: PgWalArchiveStale
+        exp_alerts: []
+
+  - name: Stale stays silent while archiving keeps up with the writes
+    interval: 1m
+    input_series:
+      - series: 'pg_stat_archiver_last_archive_age{job="postgres"}'
+        values: "30x30"
+      - series: 'pg_stat_replication_pg_current_wal_lsn_bytes{job="postgres", slot_name="1"}'
+        values: "0+1000000x30"
+    alert_rule_test:
+      - eval_time: 25m
+        alertname: PgWalArchiveStale
+        exp_alerts: []
+
+  # --- PgWalDirectoryLarge --------------------------------------------------------------------
+  - name: WAL directory fires when pg_wal stays above 2 GiB
+    interval: 1m
+    input_series:
+      - series: 'pg_wal_size_bytes{job="postgres"}'
+        values: "3221225472x20"
+    alert_rule_test:
+      - eval_time: 12m
+        alertname: PgWalDirectoryLarge
+        exp_alerts:
+          - exp_labels:
+              severity: warning
+              job: postgres
+            exp_annotations:
+              summary: "pg_wal holds 3GiB — WAL is retained (archiver or a replication slot)"
+              runbook_url: docs/progress/observability.md#pgwaldirectorylarge
+
+  - name: WAL directory ignores a short spike
+    interval: 1m
+    input_series:
+      - series: 'pg_wal_size_bytes{job="postgres"}'
+        values: "318767104x5 3221225472x5 318767104x10"
+    alert_rule_test:
+      - eval_time: 15m
+        alertname: PgWalDirectoryLarge
+        exp_alerts: []
+
+  # --- PgArchiverMetricsMissing ---------------------------------------------------------------
+  - name: Missing archiver metrics fire while the exporter and PostgreSQL are up
+    interval: 1m
+    input_series:
+      - series: 'up{job="postgres"}'
+        values: "1x20"
+      - series: 'pg_up{job="postgres"}'
+        values: "1x20"
+    alert_rule_test:
+      - eval_time: 12m
+        alertname: PgArchiverMetricsMissing
+        exp_alerts:
+          - exp_labels:
+              severity: warning
+              job: postgres
+            exp_annotations:
+              summary: postgres_exporter reports no pg_stat_archiver metrics — archiving alerts are blind
+              runbook_url: docs/progress/observability.md#pgarchivermetricsmissing
+
+  - name: Missing archiver metrics stay silent when the exporter is down (ExporterDown covers it)
+    interval: 1m
+    input_series:
+      - series: 'up{job="postgres"}'
+        values: "0x20"
+    alert_rule_test:
+      - eval_time: 15m
+        alertname: PgArchiverMetricsMissing
+        exp_alerts: []
+
+  - name: Missing archiver metrics stay silent when the series exist
+    interval: 1m
+    input_series:
+      - series: 'up{job="postgres"}'
+        values: "1x20"
+      - series: 'pg_up{job="postgres"}'
+        values: "1x20"
+      - series: 'pg_stat_archiver_archived_count{job="postgres"}'
+        values: "100x20"
+    alert_rule_test:
+      - eval_time: 15m
+        alertname: PgArchiverMetricsMissing
+        exp_alerts: []

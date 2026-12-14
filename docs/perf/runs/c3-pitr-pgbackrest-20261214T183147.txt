@@ -1,0 +1,15 @@
+C3 PITR drill · mode pgbackrest · 2026-12-14 18:31:47 +0200 · primary :5432 (/opt/homebrew/var/postgresql@17) · restore → /Users/volodymyr/pg-restore/5440 :5440
+1. T = 2026-12-14 18:31:49.95278+02 · DROP TABLE important done · its WAL segment 00000001000000050000006F
+   archived up to 00000001000000050000006F after 1078 ms
+   on the primary now: 0 table(s) named important
+2026-12-14 18:31:53.463 P00   WARN: unknown group 'admin' in backup manifest mapped to current group
+2. files restored in 2237 ms (977M)
+3. start → replay paused at the target in 925 ms · RTO (files + replay) = 3162 ms
+   last replayed commit: 2026-12-14 18:31:47.805827+02 (T = 2026-12-14 18:31:49.95278+02)
+   WAL segments fetched from the archive: 14
+   log: 2026-12-14 18:31:55.965 EET [27478] LOG:  consistent recovery state reached at 5/62000120
+   log: 2026-12-14 18:31:56.384 EET [27478] LOG:  recovery stopping before commit of transaction 56130, time 2026-12-14 18:31:51.992733+02
+   log: 2026-12-14 18:31:56.384 EET [27478] LOG:  pausing at the end of recovery
+4. PASS: important has 10000 rows on :5440 (dropped on the primary)
+5. :5440 stopped, /Users/volodymyr/pg-restore/5440 removed
+summary → docs/perf/runs/c3-pitr-pgbackrest-20261214T183147.txt

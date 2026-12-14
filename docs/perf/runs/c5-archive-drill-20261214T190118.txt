@@ -1,0 +1,30 @@
+C5 archive-break drill · 2026-12-14 19:01:18 +0200 · primary :5432 · break 10 min
+archive_command from: /opt/homebrew/var/postgresql@17/postgresql.conf
+19:01:18  archived 349 · failed 0 (last -) · .ready 0 · pg_wal 256 MB · alerts: none
+>>> BROKEN at 19:01:19: archive_command = false
+19:01:19  archived 349 · failed 1 (last 000000010000000500000087) · .ready 1 · pg_wal 256 MB · alerts: none
+19:01:50  archived 349 · failed 4 (last 000000010000000500000087) · .ready 2 · pg_wal 256 MB · alerts: none
+19:02:20  archived 349 · failed 7 (last 000000010000000500000087) · .ready 3 · pg_wal 256 MB · alerts: none
+19:02:51  archived 349 · failed 10 (last 000000010000000500000087) · .ready 4 · pg_wal 256 MB · alerts: none
+19:03:21  archived 349 · failed 13 (last 000000010000000500000087) · .ready 5 · pg_wal 256 MB · alerts: none
+19:03:51  archived 349 · failed 16 (last 000000010000000500000087) · .ready 6 · pg_wal 256 MB · alerts: none
+19:04:22  archived 349 · failed 19 (last 000000010000000500000087) · .ready 7 · pg_wal 256 MB · alerts: none
+19:04:52  archived 349 · failed 22 (last 000000010000000500000087) · .ready 8 · pg_wal 272 MB · alerts: none
+19:05:22  archived 349 · failed 25 (last 000000010000000500000087) · .ready 9 · pg_wal 288 MB · alerts: none
+19:05:52  archived 349 · failed 28 (last 000000010000000500000087) · .ready 10 · pg_wal 304 MB · alerts: PgWalArchivingFailing=pending
+19:06:23  archived 349 · failed 31 (last 000000010000000500000087) · .ready 11 · pg_wal 304 MB · alerts: PgWalArchivingFailing=pending
+19:06:53  archived 349 · failed 34 (last 000000010000000500000087) · .ready 12 · pg_wal 304 MB · alerts: PgWalArchivingFailing=pending
+19:07:24  archived 349 · failed 37 (last 000000010000000500000087) · .ready 13 · pg_wal 304 MB · alerts: PgWalArchivingFailing=pending
+19:07:54  archived 349 · failed 40 (last 000000010000000500000087) · .ready 14 · pg_wal 304 MB · alerts: PgWalArchivingFailing=firing
+19:08:24  archived 349 · failed 43 (last 000000010000000500000087) · .ready 15 · pg_wal 304 MB · alerts: PgWalArchivingFailing=firing
+19:08:55  archived 349 · failed 46 (last 000000010000000500000087) · .ready 16 · pg_wal 304 MB · alerts: PgWalArchivingFailing=firing
+19:09:25  archived 349 · failed 49 (last 000000010000000500000087) · .ready 17 · pg_wal 304 MB · alerts: PgWalArchivingFailing=firing
+19:09:56  archived 349 · failed 52 (last 000000010000000500000087) · .ready 18 · pg_wal 304 MB · alerts: PgWalArchivingFailing=firing
+19:10:26  archived 349 · failed 55 (last 000000010000000500000087) · .ready 19 · pg_wal 304 MB · alerts: PgWalArchivingFailing=firing
+19:10:56  archived 349 · failed 58 (last 000000010000000500000087) · .ready 20 · pg_wal 320 MB · alerts: PgWalArchivingFailing=firing PgWalArchiveStale=pending
+>>> RESTORED archive_command: /opt/homebrew/bin/pgbackrest --stanza=demo --config=/Users/v…
+19:11:27  archived 360 · failed 60 (last 000000010000000500000087) · .ready 9 · pg_wal 336 MB · alerts: PgWalArchivingFailing=firing PgWalArchiveStale=pending
+19:11:42  archived 369 · failed 60 (last 000000010000000500000087) · .ready 0 · pg_wal 336 MB · alerts: none
+>>> backlog drained and no PgWal* alert active
+Next (owner): pgbackrest --stanza=demo check   # the archive accepts segments again
+summary → docs/perf/runs/c5-archive-drill-20261214T190118.txt

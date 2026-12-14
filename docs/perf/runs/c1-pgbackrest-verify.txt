@@ -1,0 +1,2 @@
+2026-12-14 18:16:23.062 P00   INFO: verify command begin 2.60.1: --config=/Users/volodymyr/software/postgresql/pgbackrest/pgbackrest.conf --exec-id=20991-a6f9ffcd --log-level-console=info --log-level-file=info --log-path=/Users/volodymyr/software/postgresql/pgbackrest/log --repo1-path=/Users/volodymyr/software/postgresql/pgbackrest --stanza=demo
+2026-12-14 18:16:40.000 P00   INFO: verify command end: completed successfully (16944ms)

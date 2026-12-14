@@ -10,9 +10,14 @@ import type {
   MovieStatus,
   MovieStatusUpdate,
   MovieStatusUpdateResponse,
+  Playback,
+  PlaybackResponse,
+  ProgressUpdate,
   ReviewJob,
   ReviewJobResponse,
   UpdateMovieBody,
+  WatchProgress,
+  WatchProgressResponse,
 } from './api.types';
 
 export interface MovieListQuery {
@@ -95,6 +100,37 @@ export class MoviesApi {
         observe: 'response',
       })
       .pipe(map((res) => ({ job: requireBody(res).data, accepted: res.status === 202 })));
+  }
+
+  /** GET /v1/movies/:id/playback (viewer+): a fresh presigned URL each call (`no-store`). */
+  getPlayback(id: string): Observable<Playback> {
+    return this.http
+      .get<PlaybackResponse>(`/v1/movies/${encodeURIComponent(id)}/playback`)
+      .pipe(map((body) => body.data));
+  }
+
+  /** GET /v1/movies/:id/progress (viewer+): saved position of the signed-in user, or null. */
+  getProgress(id: string): Observable<WatchProgress | null> {
+    return this.http
+      .get<WatchProgressResponse>(`/v1/movies/${encodeURIComponent(id)}/progress`)
+      .pipe(map((body) => body.data));
+  }
+
+  /**
+   * PUT heartbeat (204, also when the server dropped it as stale). `keepalive`: the request
+   * survives the page being closed or reloaded (pagehide), like sendBeacon but with PUT.
+   */
+  putProgress(id: string, update: ProgressUpdate): Observable<void> {
+    return this.http
+      .put(`/v1/movies/${encodeURIComponent(id)}/progress`, update, { keepalive: true })
+      .pipe(map(() => undefined));
+  }
+
+  /** Watched to the end: forget the position (204, also when none was saved). */
+  deleteProgress(id: string): Observable<void> {
+    return this.http
+      .delete(`/v1/movies/${encodeURIComponent(id)}/progress`, { keepalive: true })
+      .pipe(map(() => undefined));
   }
 
   getReviewJob(id: string): Observable<ReviewJob> {

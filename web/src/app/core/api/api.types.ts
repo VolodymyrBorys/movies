@@ -105,6 +105,41 @@ export interface ReviewJobResponse {
   data: ReviewJob;
 }
 
+/**
+ * GET /v1/movies/:id/playback (V1): a short-lived presigned URL on this origin (`/movies-media/…`,
+ * proxied to object storage). A bearer credential until it expires: never log or store it.
+ */
+export interface Playback {
+  url: string;
+  /** Server clock; the client counts from `expiresInSeconds` instead (its own clock may be off). */
+  expiresAt: string;
+  expiresInSeconds: number;
+  contentType: string;
+}
+
+export interface PlaybackResponse {
+  data: Playback;
+}
+
+/** GET /v1/movies/:id/progress (V1.6): the signed-in user's saved position, or null. */
+export interface WatchProgress {
+  positionSeconds: number;
+  durationSeconds: number;
+  updatedAt: string;
+}
+
+export interface WatchProgressResponse {
+  data: WatchProgress | null;
+}
+
+/** PUT /v1/movies/:id/progress body: a heartbeat; `seq` grows within one `sessionId`. */
+export interface ProgressUpdate {
+  positionSeconds: number;
+  durationSeconds: number;
+  sessionId: string;
+  seq: number;
+}
+
 /** Error body of every /v1 error response (src/utils/errors.ts). */
 export interface ApiErrorBody {
   error: { code: string; message: string };

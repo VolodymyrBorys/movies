@@ -210,6 +210,21 @@ for (const route of IDEMPOTENCY_ROUTES) {
   for (const outcome of IDEMPOTENCY_OUTCOMES) idempotencyRequestsTotal.inc({ route, outcome }, 0);
 }
 
+// --- Watch progress (V1.6) ---------------------------------------------------------
+// One count per PUT /v1/movies/:id/progress that reached the database. `stale` = a heartbeat
+// older than the stored one of the same session (dropped by the upsert's WHERE): a rising share
+// means retries or reordered requests. Rate ≈ viewers / 15 s.
+export const PLAYBACK_PROGRESS_OUTCOMES = ["written", "stale", "not_found"] as const;
+
+export const playbackProgressWritesTotal = new Counter({
+  name: "playback_progress_writes_total",
+  help: "Watch progress heartbeats by outcome",
+  labelNames: ["outcome"] as const,
+  registers: [metricsRegistry],
+});
+
+for (const outcome of PLAYBACK_PROGRESS_OUTCOMES) playbackProgressWritesTotal.inc({ outcome }, 0);
+
 // Expired-key cleanup (worker, P10.7 d): same run outcomes as outbox retention.
 export const idempotencyKeysCleanupDeletedTotal = new Counter({
   name: "idempotency_keys_cleanup_deleted_total",

@@ -29,6 +29,10 @@ browsers accept on `http://localhost` only through their localhost exception (Sa
   The dev proxy (`proxy.conf.json`) forwards the browser's `Origin` unchanged — `changeOrigin` only rewrites
   `Host` — so the API's CSRF check sees `http://localhost:4200` (in the default `AUTH_ALLOWED_ORIGINS`).
   Proven by `scripts/p13-ui-drill.sh`.
+- Video (phase V1): `/movies-media/*` is proxied to MinIO (`127.0.0.1:9000`) with `changeOrigin: false`.
+  The API presigns URLs for `MEDIA_PUBLIC_ENDPOINT=http://localhost:4200`; SigV4 signs the `Host` header,
+  so the proxy must keep `Host: localhost:4200` — rewriting it would make every video request 403.
+  Video bytes go browser → proxy → MinIO, never through the API.
 - The session cookie is `HttpOnly`: the UI never sees or stores a token (no `localStorage`/`sessionStorage`
   for auth). Who is logged in comes only from `GET /v1/auth/me`; a 401 means "go to login".
 - Roles are enforced by the API; the UI hides what a role can't do, but never relies on that for security.

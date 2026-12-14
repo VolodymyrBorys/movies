@@ -1,0 +1,39 @@
+2026-12-14 18:16:56.583 P00   INFO: backup command begin 2.60.1: --config=/Users/volodymyr/software/postgresql/pgbackrest/pgbackrest.conf --exec-id=21234-59bddb13 --log-level-console=info --log-level-file=info --log-path=/Users/volodymyr/software/postgresql/pgbackrest/log --pg1-path=/opt/homebrew/var/postgresql@17 --repo1-path=/Users/volodymyr/software/postgresql/pgbackrest --repo1-retention-full=2 --stanza=demo --start-fast --type=full
+2026-12-14 18:16:56.620 P00   INFO: execute backup start: backup begins after the requested immediate checkpoint completes
+2026-12-14 18:16:56.842 P00   INFO: backup start archive = 000000010000000500000062, lsn = 5/62000028
+2026-12-14 18:16:56.842 P00   INFO: check archive for prior segment 000000010000000500000061
+2026-12-14 18:17:08.238 P00   INFO: execute backup stop and wait for all WAL segments to archive
+2026-12-14 18:17:08.542 P00   INFO: backup stop archive = 000000010000000500000062, lsn = 5/62000120
+2026-12-14 18:17:08.545 P00   INFO: check archive for segment(s) 000000010000000500000062:000000010000000500000062
+2026-12-14 18:17:08.669 P00   INFO: new backup label = 20261214-181656F
+2026-12-14 18:17:08.714 P00   INFO: full backup size = 976MB, file total = 2251
+2026-12-14 18:17:08.714 P00   INFO: backup command end: completed successfully (12135ms)
+2026-12-14 18:17:08.714 P00   INFO: expire command begin 2.60.1: --config=/Users/volodymyr/software/postgresql/pgbackrest/pgbackrest.conf --exec-id=21234-59bddb13 --log-level-console=info --log-level-file=info --log-path=/Users/volodymyr/software/postgresql/pgbackrest/log --repo1-path=/Users/volodymyr/software/postgresql/pgbackrest --repo1-retention-full=2 --stanza=demo
+2026-12-14 18:17:08.717 P00   INFO: repo1: 17-1 remove archive, start = 000000010000000000000001, stop = 000000010000000000000007
+2026-12-14 18:17:08.717 P00   INFO: expire command end: completed successfully (3ms)
+pgbackrest --stanza=demo --type=full backup  10,31s user 0,57s system 89% cpu 12,160 total
+stanza: demo
+    status: ok
+    cipher: none
+
+    db (current)
+        wal archive min/max (17): 000000010000000000000008/000000010000000500000063
+
+        full backup: 20250625-222557F
+            timestamp start/stop: 2025-06-25 22:25:57+03 / 2025-06-25 22:26:00+03
+            wal start/stop: 000000010000000000000008 / 000000010000000000000008
+            database size: 36.4MB, database backup size: 36.4MB
+            repo1: backup set size: 13.5MB, backup size: 13.5MB
+
+        incr backup: 20250625-222557F_20250625-223138I
+            timestamp start/stop: 2025-06-25 22:31:38+03 / 2025-06-25 22:31:39+03
+            wal start/stop: 00000001000000000000000A / 00000001000000000000000A
+            database size: 36.4MB, database backup size: 8.3KB
+            repo1: backup set size: 13.5MB, backup size: 406B
+            backup reference total: 1 full
+
+        full backup: 20261214-181656F
+            timestamp start/stop: 2026-12-14 18:16:56+02 / 2026-12-14 18:17:08+02
+            wal start/stop: 000000010000000500000062 / 000000010000000500000062
+            database size: 976MB, database backup size: 976MB
+            repo1: backup set size: 193.9MB, backup size: 193.9MB

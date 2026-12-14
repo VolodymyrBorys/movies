@@ -29,8 +29,9 @@ export async function resetState(): Promise<void> {
   }
 
   await PG.writeQuery(
-    // idempotency_keys (P10.7) references app_users: TRUNCATE without it would fail.
-    "TRUNCATE movies, cache_invalidation_outbox, review_jobs, message_outbox, documents, app_users, app_sessions, idempotency_keys RESTART IDENTITY",
+    // idempotency_keys (P10.7) references app_users, playback_progress (V1.6) both app_users and
+    // movies: TRUNCATE without them would fail.
+    "TRUNCATE movies, cache_invalidation_outbox, review_jobs, message_outbox, documents, app_users, app_sessions, idempotency_keys, playback_progress RESTART IDENTITY",
   );
   await REDIS.client.flushDb();
 }

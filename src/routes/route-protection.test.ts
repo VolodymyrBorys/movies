@@ -30,7 +30,7 @@ const { SESSION_COOKIE } = await import("../modules/auth/session-token.ts");
 
 const MOVIE = "11111111-1111-4111-8111-111111111111";
 
-type Method = "post" | "patch" | "delete";
+type Method = "post" | "put" | "patch" | "delete";
 const ADMIN_ROUTES: ReadonlyArray<[Method, string]> = [
   ["post", "/v1/movies"],
   ["patch", `/v1/movies/${MOVIE}`],
@@ -41,6 +41,9 @@ const VIEWER_ROUTES: ReadonlyArray<[Method, string]> = [
   ["post", "/v1/rag/answer"],
   ["post", "/v1/agent/ask"],
   ["post", "/v1/agent/ask/stream"],
+  // V1.6 watch progress: state-changing, so the Origin check applies like on any write.
+  ["put", `/v1/movies/${MOVIE}/progress`],
+  ["delete", `/v1/movies/${MOVIE}/progress`],
 ];
 const PROTECTED = [...ADMIN_ROUTES, ...VIEWER_ROUTES];
 

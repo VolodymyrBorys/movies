@@ -16,13 +16,33 @@
 // (200) — streams are opened in batches, SETTLE_MS (2000) after the last one, INSECURE_TLS=1
 // (kind's local CA; lab only), AUTH_ORIGIN (default: BASE_URL's origin), RUN_LABEL.
 //
+// MARKS (disruption drills: Redis restart, API rollout). Mark the moment of the disruption —
+// press Enter in this terminal, or from another one `kill -USR2 <pid>` (the pid is printed at
+// start), e.g. in the same command as the disruption:
+//   kill -USR2 <pid>; brew services restart redis
+//   kill -USR2 <pid>; kubectl -n movies rollout restart deploy/movies-api
+// The summary then has a timeline per mark: resets by reason, refused/failed reconnects, how
+// long until every stream was live again, and each write's time relative to the last mark.
+// Use a long run so there is time before and after: WRITES=60 (≈ 3 min at 3 s).
+//
+// Each (write, stream) pair is classified:
+//   delivered — the upsert arrived within DELIVERY_TIMEOUT_MS;
+//   late      — it arrived, but later;
+//   reloaded  — it did not arrive, but the stream got `reset` and was `ready` again after the
+//               PATCH committed: the UI reloads the board on that `ready`, so the change is
+//               shown — by the reload, not by the event (`reloadDelayMs`: commit → reload, i.e.
+//               how long the open board did not show it);
+//   missing   — none of these: a change the open board never shows (the failure that matters).
+//
 // Hypothesis (B7): delivery p95 ≤ 1.5 s, dominated by the 1 s outbox poll; 0 missing; resets
 // only on purpose (Redis restart). Per-process cap: 200 streams → on the host with one API,
 // CONNECTIONS > 200 are refused with 503 BOARD_STREAM_BUSY (reported, not retried).
 //
 // Side effects: WRITES PATCHes of one movie with its CURRENT status (version +WRITES, nothing
 // visible changes, rank unchanged), each with If-Match; one login + logout; CONNECTIONS long
-// requests against the API (and Envoy in kind). Nothing else is written.
+// requests against the API (and Envoy in kind). Nothing else is written. A PATCH that fails
+// on the network (API down during a rollout) may or may not have committed: it is reported as
+// failed and not measured; the next write re-reads the movie's version.
 //
 // The latency is measured from the PATCH request start (the event can arrive before the PATCH
 // response): it includes the PATCH itself (reported separately as patchMs). Clock: this
@@ -35,6 +55,7 @@ import https from "node:https";
 import { mkdirSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { monitorEventLoopDelay, performance } from "node:perf_hooks";
+import { createInterface } from "node:readline";
 
 // --- config ---------------------------------------------------------------------------------
 
@@ -61,6 +82,8 @@ const ORIGIN = process.env["AUTH_ORIGIN"] ?? BASE_URL.origin;
 const RUN_LABEL = process.env["RUN_LABEL"] ?? "";
 const MOVIE_ID_ENV = process.env["MOVIE_ID"];
 const HYPOTHESIS_P95_MS = 1_500;
+/** Re-reading the movie after a failed PATCH (API down): give up after this long. */
+const RECOVER_MS = 60_000;
 
 const isHttps = BASE_URL.protocol === "https:";
 // One agent for everything: unlimited sockets (each SSE stream holds one for its lifetime).
@@ -69,6 +92,9 @@ const agent = isHttps
   : new http.Agent({ keepAlive: true, maxSockets: Infinity });
 
 const sleep = (ms: number) => new Promise<void>((resolve) => setTimeout(resolve, ms));
+const t0 = performance.now();
+/** Seconds since the drill started, for log lines. */
+const since = (at: number) => `+${((at - t0) / 1_000).toFixed(1)}s`;
 
 // --- HTTP helpers ---------------------------------------------------------------------------
 
@@ -133,6 +159,8 @@ function errorCode(body: unknown): string {
   return "unknown";
 }
 
+const message = (error: unknown) => (error instanceof Error ? error.message : String(error));
+
 // --- session --------------------------------------------------------------------------------
 
 async function login(): Promise<string> {
@@ -170,6 +198,19 @@ async function readMovie(id: string, auth: Record<string, string>): Promise<Movi
   return { id, status, version };
 }
 
+/** readMovie, retried while the API is down (rollout / restart). */
+async function readMovieWhenBack(id: string, auth: Record<string, string>): Promise<MovieState> {
+  const deadline = performance.now() + RECOVER_MS;
+  for (;;) {
+    try {
+      return await readMovie(id, auth);
+    } catch (error: unknown) {
+      if (performance.now() > deadline) throw new Error(`API not back after ${RECOVER_MS} ms: ${message(error)}`);
+      await sleep(1_000);
+    }
+  }
+}
+
 async function pickMovieId(auth: Record<string, string>): Promise<string> {
   if (MOVIE_ID_ENV) return MOVIE_ID_ENV;
   const res = await requestJson("GET", "/v1/movies?limit=1", auth);
@@ -195,16 +236,20 @@ class BoardStream {
   open = false; // a 200 stream is open right now
   refused: string | null = null; // initial open refused (busy / unavailable / HTTP status)
   reconnects = 0;
-  refusedReconnects = 0;
-  errors = 0;
   events = 0;
-  readonly resets = new Map<string, number>();
-  private req: http.ClientRequest | null = null;
-  private stopped = false;
-
+  readonly readyAt: number[] = [];
+  readonly resetAt: { at: number; reason: string }[] = [];
+  /** Reconnects answered with a non-200 (503 busy/unavailable, 502 during a rollout …). */
+  readonly refusedAt: { at: number; code: string }[] = [];
+  /** Network errors (API down, connection reset). */
+  readonly errorAt: number[] = [];
+  /** Server-side closes of an open stream (lifetime, reset, API shutdown / rollout). */
+  readonly closedAt: number[] = [];
   readonly index: number;
   private readonly auth: Record<string, string>;
   private readonly onUpsert: DeliveryListener;
+  private req: http.ClientRequest | null = null;
+  private stopped = false;
 
   constructor(index: number, auth: Record<string, string>, onUpsert: DeliveryListener) {
     this.index = index;
@@ -246,16 +291,17 @@ class BoardStream {
           res.on("end", () => {
             let code = `HTTP ${res.statusCode ?? 0}`;
             try {
-              code = errorCode(JSON.parse(text) as unknown);
+              const parsed = errorCode(JSON.parse(text) as unknown);
+              if (parsed !== "unknown") code = parsed;
             } catch {
-              // keep the status
+              // keep the status (e.g. an Envoy 503 page during a rollout)
             }
             if (onFirstResponse) {
               this.refused = code; // initial open: report, don't retry
             } else {
-              this.refusedReconnects += 1;
-              const retryAfter = Number(res.headers["retry-after"] ?? 5);
-              setTimeout(() => this.connect(), (Number.isFinite(retryAfter) ? retryAfter : 5) * 1_000);
+              this.refusedAt.push({ at: performance.now(), code });
+              const retryAfter = Number(res.headers["retry-after"] ?? 1);
+              setTimeout(() => this.connect(), (Number.isFinite(retryAfter) ? retryAfter : 1) * 1_000);
             }
             settle();
           });
@@ -278,6 +324,7 @@ class BoardStream {
         res.on("close", () => {
           this.open = false;
           if (this.stopped) return;
+          this.closedAt.push(performance.now());
           // Server-side close (lifetime 120 s ±10 %, reset, shutdown): resume at once, like the UI.
           this.reconnects += 1;
           setTimeout(() => this.connect(), 0);
@@ -286,7 +333,7 @@ class BoardStream {
     );
     req.on("error", () => {
       if (this.stopped) return;
-      this.errors += 1;
+      this.errorAt.push(performance.now());
       this.open = false;
       if (onFirstResponse && !settled) {
         this.refused = "connect_error";
@@ -317,6 +364,7 @@ class BoardStream {
     switch (event) {
       case "ready":
         this.ready = true;
+        this.readyAt.push(performance.now());
         return;
       case "reset": {
         let reason = "unknown";
@@ -326,7 +374,7 @@ class BoardStream {
         } catch {
           // keep unknown
         }
-        this.resets.set(reason, (this.resets.get(reason) ?? 0) + 1);
+        this.resetAt.push({ at: performance.now(), reason });
         this.lastId = null; // reload semantics: reconnect without Last-Event-ID (as the UI does)
         return;
       }
@@ -347,6 +395,25 @@ class BoardStream {
         if (event === "removed") this.events += 1;
     }
   }
+
+  /** The first `ready` after `at`, or null (not live again yet). */
+  readyAfter(at: number): number | null {
+    return this.readyAt.find((t) => t > at) ?? null;
+  }
+
+  /**
+   * The UI reloads the board on the first `ready` after a `reset`: the earliest such reload
+   * after the PATCH committed (the reset itself may come before the write — the stream was
+   * down during it — or after). Null: no reload ever showed the change.
+   */
+  reloadAfter(committedAt: number): number | null {
+    let earliest: number | null = null;
+    for (const { at } of this.resetAt) {
+      const reload = this.readyAfter(at);
+      if (reload !== null && reload > committedAt && (earliest === null || reload < earliest)) earliest = reload;
+    }
+    return earliest;
+  }
 }
 
 // --- measurement ----------------------------------------------------------------------------
@@ -355,11 +422,19 @@ interface WriteRecord {
   n: number;
   expectedVersion: number;
   startedAt: number;
+  committedAt: number | null; // PATCH response received
   patchMs: number | null;
-  patchStatus: number | null;
+  patchStatus: number | null; // 0 = network error
+  patchError: string | null;
   expected: Set<number>; // streams that were ready when the write started
   delivered: Map<number, number>; // stream → latency ms (from the PATCH request start)
   duplicates: number;
+}
+
+interface Mark {
+  n: number;
+  at: number;
+  iso: string;
 }
 
 function percentile(sorted: readonly number[], p: number): number | null {
@@ -381,6 +456,58 @@ function stats(values: readonly number[]) {
   };
 }
 
+function countBy<T>(items: readonly T[], key: (item: T) => string): Record<string, number> {
+  const counts: Record<string, number> = {};
+  for (const item of items) counts[key(item)] = (counts[key(item)] ?? 0) + 1;
+  return counts;
+}
+
+type PairClass = "delivered" | "late" | "reloaded" | "missing";
+
+function classify(write: WriteRecord, stream: BoardStream): { kind: PairClass; reloadDelayMs?: number } {
+  const latency = write.delivered.get(stream.index);
+  if (latency !== undefined) return { kind: latency <= DELIVERY_TIMEOUT_MS ? "delivered" : "late" };
+  const reload = write.committedAt === null ? null : stream.reloadAfter(write.committedAt);
+  if (reload !== null && write.committedAt !== null) return { kind: "reloaded", reloadDelayMs: reload - write.committedAt };
+  return { kind: "missing" };
+}
+
+/** What happened to the streams after one mark (until the next mark or the end). */
+function markTimeline(mark: Mark, until: number, streams: readonly BoardStream[]) {
+  const inWindow = (at: number) => at >= mark.at && at < until;
+  const resets = streams.flatMap((s) => s.resetAt.filter((r) => inWindow(r.at)));
+  const refused = streams.flatMap((s) => s.refusedAt.filter((r) => inWindow(r.at)));
+  const errors = streams.flatMap((s) => s.errorAt.filter(inWindow));
+  const closes = streams.flatMap((s) => s.closedAt.filter(inWindow));
+  const disrupted = streams.filter(
+    (s) => s.resetAt.some((r) => inWindow(r.at)) || s.errorAt.some(inWindow) || s.refusedAt.some((r) => inWindow(r.at)),
+  );
+  // Back = the stream's first `ready` after its LAST disruption in the window.
+  const backAfter = disrupted.map((s) => {
+    const last = Math.max(
+      ...s.resetAt.filter((r) => inWindow(r.at)).map((r) => r.at),
+      ...s.errorAt.filter(inWindow),
+      ...s.refusedAt.filter((r) => inWindow(r.at)).map((r) => r.at),
+    );
+    const ready = s.readyAfter(last);
+    return ready === null ? null : ready - mark.at;
+  });
+  const back = backAfter.filter((ms): ms is number => ms !== null);
+  return {
+    mark: mark.n,
+    at: mark.iso,
+    resets: countBy(resets, (r) => r.reason),
+    firstResetMs: resets.length > 0 ? round(Math.min(...resets.map((r) => r.at)) - mark.at) : null,
+    refusedReconnects: countBy(refused, (r) => r.code),
+    connectErrors: errors.length,
+    serverCloses: closes.length,
+    streamsDisrupted: disrupted.length,
+    streamsNotBack: backAfter.length - back.length,
+    allBackMs: back.length > 0 && back.length === backAfter.length ? round(Math.max(...back)) : null,
+    backMs: stats(back),
+  };
+}
+
 // --- main -----------------------------------------------------------------------------------
 
 async function main(): Promise<void> {
@@ -392,8 +519,22 @@ async function main(): Promise<void> {
   const auth = { Cookie: `__Host-sid=${token}`, Origin: ORIGIN };
   const streams: BoardStream[] = [];
 
+  // Marks: Enter in this terminal or SIGUSR2.
+  const marks: Mark[] = [];
+  const addMark = (source: string) => {
+    const at = performance.now();
+    marks.push({ n: marks.length + 1, at, iso: new Date().toISOString() });
+    console.log(`>>> MARK ${marks.length} (${source}) at ${since(at)}`);
+  };
+  const onUsr2 = () => addMark("SIGUSR2");
+  process.on("SIGUSR2", onUsr2);
+  const stdin = process.stdin.isTTY ? createInterface({ input: process.stdin }) : null;
+  stdin?.on("line", () => addMark("Enter"));
+
   let stopping = false;
   const cleanup = async () => {
+    process.off("SIGUSR2", onUsr2);
+    stdin?.close();
     for (const stream of streams) stream.stop();
     await requestJson("POST", "/v1/auth/logout", auth).catch(() => undefined);
     agent.destroy();
@@ -408,6 +549,7 @@ async function main(): Promise<void> {
   const movieId = await pickMovieId(auth);
   let movie = await readMovie(movieId, auth);
   console.log(`base ${BASE_URL.origin} · movie ${movie.id} (status ${movie.status}, version ${movie.version})`);
+  console.log(`pid ${process.pid} — mark a disruption: Enter here, or: kill -USR2 ${process.pid}`);
 
   const writes: WriteRecord[] = [];
   const pendingByVersion = new Map<number, WriteRecord>();
@@ -437,14 +579,12 @@ async function main(): Promise<void> {
   }
   await sleep(SETTLE_MS);
 
-  const refused = new Map<string, number>();
-  for (const stream of streams) {
-    if (stream.refused !== null) refused.set(stream.refused, (refused.get(stream.refused) ?? 0) + 1);
-  }
-  const readyCount = streams.filter((s) => s.ready).length;
-  console.log(
-    `streams: ${CONNECTIONS} requested, ${readyCount} ready, refused ${JSON.stringify(Object.fromEntries(refused))}`,
+  const refused = countBy(
+    streams.filter((s) => s.refused !== null),
+    (s) => s.refused ?? "",
   );
+  const readyCount = streams.filter((s) => s.ready).length;
+  console.log(`streams: ${CONNECTIONS} requested, ${readyCount} ready, refused ${JSON.stringify(refused)}`);
   if (readyCount === 0) throw new Error("no stream became ready — nothing to measure");
 
   for (let n = 1; n <= WRITES && !stopping; n++) {
@@ -452,8 +592,10 @@ async function main(): Promise<void> {
       n,
       expectedVersion: movie.version + 1,
       startedAt: performance.now(),
+      committedAt: null,
       patchMs: null,
       patchStatus: null,
+      patchError: null,
       expected: new Set(streams.filter((s) => s.ready && s.refused === null).map((s) => s.index)),
       delivered: new Map(),
       duplicates: 0,
@@ -461,25 +603,36 @@ async function main(): Promise<void> {
     writes.push(record);
     pendingByVersion.set(record.expectedVersion, record);
 
-    const res = await requestJson(
-      "PATCH",
-      `/v1/movies/${encodeURIComponent(movie.id)}`,
-      { ...auth, "If-Match": `"${movie.version}"` },
-      { status: movie.status },
-    );
+    let res: JsonResponse | null = null;
+    try {
+      res = await requestJson(
+        "PATCH",
+        `/v1/movies/${encodeURIComponent(movie.id)}`,
+        { ...auth, "If-Match": `"${movie.version}"` },
+        { status: movie.status },
+      );
+    } catch (error: unknown) {
+      record.patchError = message(error);
+    }
     record.patchMs = performance.now() - record.startedAt;
-    record.patchStatus = res.status;
-    const data = isRecord(res.body) ? res.body["data"] : undefined;
-    if (res.status === 200 && isRecord(data) && typeof data["version"] === "number") {
+    record.patchStatus = res?.status ?? 0;
+    const data = res !== null && isRecord(res.body) ? res.body["data"] : undefined;
+
+    if (res?.status === 200 && isRecord(data) && typeof data["version"] === "number") {
+      record.committedAt = performance.now();
       movie = { ...movie, version: data["version"] };
       if (data["version"] !== record.expectedVersion) {
         console.warn(`write ${n}: version ${data["version"]}, expected ${record.expectedVersion}`);
       }
     } else {
-      // 412 = someone else wrote the movie meanwhile; re-read and go on (this write is not measured).
-      console.warn(`write ${n}: PATCH → HTTP ${res.status} ${errorCode(res.body)}; re-reading the movie`);
+      // 412 = someone else wrote the movie; 0 = network error (API down: committed or not —
+      // unknown). Not measured; re-read the version (waiting for the API) and go on.
+      const why = res === null ? `network error (${record.patchError})` : `HTTP ${res.status} ${errorCode(res.body)}`;
+      console.warn(`write ${String(n).padStart(3)} ${since(record.startedAt)}: PATCH → ${why}; not measured`);
       pendingByVersion.delete(record.expectedVersion);
-      movie = await readMovie(movie.id, auth);
+      movie = await readMovieWhenBack(movie.id, auth);
+      const rest = record.startedAt + WRITE_INTERVAL_MS - performance.now();
+      if (rest > 0 && n < WRITES) await sleep(rest);
       continue;
     }
 
@@ -489,35 +642,59 @@ async function main(): Promise<void> {
     }
     const got = stats([...record.delivered.values()]);
     console.log(
-      `write ${String(n).padStart(3)}: PATCH ${res.status} ${Math.round(record.patchMs)} ms · delivered ` +
-        `${record.delivered.size}/${record.expected.size} · p50 ${got.p50} p95 ${got.p95} max ${got.max} ms`,
+      `write ${String(n).padStart(3)} ${since(record.startedAt)}: PATCH ${record.patchStatus} ` +
+        `${Math.round(record.patchMs)} ms · delivered ${record.delivered.size}/${record.expected.size} · ` +
+        `p50 ${got.p50} p95 ${got.p95} max ${got.max} ms`,
     );
     const rest = record.startedAt + WRITE_INTERVAL_MS - performance.now();
     if (rest > 0 && n < WRITES) await sleep(rest);
   }
 
-  // Late arrivals of the last writes.
-  await sleep(Math.min(2_000, DELIVERY_TIMEOUT_MS));
+  // Late arrivals and reloads after the last writes.
+  await sleep(Math.min(5_000, DELIVERY_TIMEOUT_MS));
   loopDelay.disable();
+  const endedAt = performance.now();
 
-  const measured = writes.filter((w) => w.patchStatus === 200);
+  const measured = writes.filter((w) => w.committedAt !== null);
   const latencies: number[] = [];
-  let expectedPairs = 0;
-  let lateOrMissing = 0;
+  const reloadDelays: number[] = [];
+  const pairs: Record<PairClass, number> = { delivered: 0, late: 0, reloaded: 0, missing: 0 };
   let duplicates = 0;
-  for (const write of measured) {
-    expectedPairs += write.expected.size;
+  const lastMarkBefore = (at: number) => [...marks].reverse().find((m) => m.at <= at) ?? null;
+  const perWrite = measured.map((write) => {
     duplicates += write.duplicates;
-    for (const stream of write.expected) {
-      const latency = write.delivered.get(stream);
-      if (latency === undefined || latency > DELIVERY_TIMEOUT_MS) lateOrMissing += 1;
-      else latencies.push(latency);
+    const classes: Record<PairClass, number> = { delivered: 0, late: 0, reloaded: 0, missing: 0 };
+    for (const index of write.expected) {
+      const stream = streams[index];
+      if (stream === undefined) continue;
+      const { kind, reloadDelayMs } = classify(write, stream);
+      classes[kind] += 1;
+      pairs[kind] += 1;
+      if (reloadDelayMs !== undefined) reloadDelays.push(reloadDelayMs);
+      const latency = write.delivered.get(index);
+      if (kind === "delivered" && latency !== undefined) latencies.push(latency);
     }
-  }
-  const resets: Record<string, number> = {};
-  for (const stream of streams) {
-    for (const [reason, count] of stream.resets) resets[reason] = (resets[reason] ?? 0) + count;
-  }
+    const mark = lastMarkBefore(write.startedAt);
+    return {
+      n: write.n,
+      version: write.expectedVersion,
+      sinceStartS: round((write.startedAt - t0) / 1_000),
+      sinceMarkS: mark === null ? null : round((write.startedAt - mark.at) / 1_000),
+      patchMs: round(write.patchMs),
+      expected: write.expected.size,
+      ...classes,
+      ...stats([...write.delivered.values()].filter((ms) => ms <= DELIVERY_TIMEOUT_MS)),
+    };
+  });
+  const failedWrites = writes
+    .filter((w) => w.committedAt === null)
+    .map((w) => ({ n: w.n, sinceStartS: round((w.startedAt - t0) / 1_000), status: w.patchStatus, error: w.patchError }));
+
+  const resets = countBy(
+    streams.flatMap((s) => s.resetAt),
+    (r) => r.reason,
+  );
+  const timeline = marks.map((mark, i) => markTimeline(mark, marks[i + 1]?.at ?? endedAt, streams));
   const delivery = stats(latencies);
   const patch = stats(measured.map((w) => w.patchMs ?? 0));
 
@@ -537,29 +714,27 @@ async function main(): Promise<void> {
     movieId: movie.id,
     streams: {
       ready: readyCount,
-      refused: Object.fromEntries(refused),
+      refused,
       reconnects: streams.reduce((sum, s) => sum + s.reconnects, 0),
-      refusedReconnects: streams.reduce((sum, s) => sum + s.refusedReconnects, 0),
-      errors: streams.reduce((sum, s) => sum + s.errors, 0),
+      refusedReconnects: countBy(
+        streams.flatMap((s) => s.refusedAt),
+        (r) => r.code,
+      ),
+      connectErrors: streams.reduce((sum, s) => sum + s.errorAt.length, 0),
       resets,
       eventsReceived: streams.reduce((sum, s) => sum + s.events, 0),
     },
-    writes: { attempted: writes.length, measured: measured.length },
+    writes: { attempted: writes.length, measured: measured.length, failed: failedWrites },
     deliveryMsFromPatchStart: delivery,
     patchMs: patch,
-    pairs: { expected: expectedPairs, delivered: latencies.length, lateOrMissing, duplicates },
-    perWrite: measured.map((w) => ({
-      n: w.n,
-      version: w.expectedVersion,
-      patchMs: round(w.patchMs),
-      expected: w.expected.size,
-      delivered: w.delivered.size,
-      ...stats([...w.delivered.values()]),
-    })),
+    pairs: { expected: Object.values(pairs).reduce((a, b) => a + b, 0), ...pairs, duplicates },
+    reloadDelayMs: stats(reloadDelays),
+    marks: timeline,
+    perWrite,
     clientLoopLagMaxMs: round(loopDelay.max / 1e6),
     hypothesis: {
       p95LeMs: HYPOTHESIS_P95_MS,
-      holds: delivery.p95 !== null && delivery.p95 <= HYPOTHESIS_P95_MS && lateOrMissing === 0,
+      holds: delivery.p95 !== null && delivery.p95 <= HYPOTHESIS_P95_MS && pairs.missing === 0,
     },
   };
 
@@ -572,10 +747,28 @@ async function main(): Promise<void> {
   writeFileSync(file, `${JSON.stringify(summary, null, 2)}\n`);
 
   console.log(
-    `\ndelivery (from PATCH start) p50 ${delivery.p50} · p95 ${delivery.p95} · p99 ${delivery.p99} · max ${delivery.max} ms ` +
-      `over ${latencies.length}/${expectedPairs} pairs; late/missing ${lateOrMissing}, duplicates ${duplicates}`,
+    `\ndelivery (from PATCH start) p50 ${delivery.p50} · p95 ${delivery.p95} · p99 ${delivery.p99} · max ${delivery.max} ms`,
   );
-  console.log(`PATCH p95 ${patch.p95} ms · resets ${JSON.stringify(resets)} · reconnects ${summary.streams.reconnects}`);
+  console.log(
+    `pairs: ${summary.pairs.expected} expected · delivered ${pairs.delivered} · late ${pairs.late} · ` +
+      `reloaded ${pairs.reloaded} · MISSING ${pairs.missing} · duplicates ${duplicates}`,
+  );
+  if (reloadDelays.length > 0) {
+    const r = summary.reloadDelayMs;
+    console.log(`reloaded: commit → board reload p50 ${r.p50} · p95 ${r.p95} · max ${r.max} ms`);
+  }
+  console.log(
+    `PATCH p95 ${patch.p95} ms · failed writes ${failedWrites.length} · resets ${JSON.stringify(resets)} · ` +
+      `reconnects ${summary.streams.reconnects} · refused reconnects ${JSON.stringify(summary.streams.refusedReconnects)}`,
+  );
+  for (const t of timeline) {
+    console.log(
+      `mark ${t.mark} (${t.at}): resets ${JSON.stringify(t.resets)} (first after ${t.firstResetMs} ms) · ` +
+        `refused ${JSON.stringify(t.refusedReconnects)} · connect errors ${t.connectErrors} · ` +
+        `server closes ${t.serverCloses} · ` +
+        `${t.streamsDisrupted} streams disrupted, ${t.streamsNotBack} not back · all back after ${t.allBackMs} ms`,
+    );
+  }
   console.log(`client event-loop lag max ${summary.clientLoopLagMaxMs} ms`);
   console.log(`hypothesis p95 ≤ ${HYPOTHESIS_P95_MS} ms and 0 missing: ${summary.hypothesis.holds ? "HOLDS" : "FAILS"}`);
   console.log(`summary → ${file}`);
@@ -586,6 +779,6 @@ async function main(): Promise<void> {
 }
 
 main().catch((error: unknown) => {
-  console.error(error instanceof Error ? error.message : error);
+  console.error(message(error));
   process.exit(1);
 });

@@ -1,0 +1,20 @@
+C3 PITR drill · mode native · 2026-12-14 18:40:17 +0200 · primary :5432 (/opt/homebrew/var/postgresql@17) · restore → /Users/volodymyr/pg-restore/5440 :5440
+0. base backup (plain) → /Users/volodymyr/pg-backup/c3-native-20261214T184017 in 2972 ms, 1.0G
+   pg_verifybackup: OK
+1. T = 2026-12-14 18:40:23.59554+02 · DROP TABLE important done · its WAL segment 000000010000000500000077
+   archived up to 000000010000000500000077 after 1092 ms
+   on the primary now: 0 table(s) named important
+2. files restored in 1341 ms (1.0G)
+3. start → replay paused at the target in 851 ms · RTO (files + replay) = 2192 ms
+   last replayed commit: 2026-12-14 18:40:21.453452+02 (T = 2026-12-14 18:40:23.59554+02)
+   WAL segments fetched from the archive: 3
+   log: 2026-12-14 18:40:28.612 EET [31099] LOG:  consistent recovery state reached at 5/75000120
+   log: 2026-12-14 18:40:28.710 EET [31099] LOG:  recovery stopping before commit of transaction 56139, time 2026-12-14 18:40:25.455664+02
+   log: 2026-12-14 18:40:28.710 EET [31099] LOG:  pausing at the end of recovery
+4. read while paused: ERROR:  canceling statement due to lock timeout LINE 1: SELECT count(*) FROM important                              ^
+   lock on the restored copy: AccessExclusiveLock held by startup
+   promoted (recovery ended, new timeline) in 296 ms
+4. PASS: important has 10000 rows on :5440 (dropped on the primary)
+5. :5440 stopped, /Users/volodymyr/pg-restore/5440 removed
+   native base backup kept: /Users/volodymyr/pg-backup/c3-native-20261214T184017 (remove when no longer needed)
+summary → docs/perf/runs/c3-pitr-native-20261214T184017.txt

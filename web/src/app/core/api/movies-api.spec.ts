@@ -71,6 +71,20 @@ describe('MoviesApi', () => {
     expect(got.created_at).toBe('2026-11-19T10:00:00.123456Z');
   });
 
+  it('gets a playback URL from /v1/movies/:id/playback and returns its data', async () => {
+    const playback = {
+      url: 'http://localhost:4200/movies-media/samples/sample-720p.mp4?X-Amz-Signature=abc',
+      expiresAt: '2026-12-14T10:15:00.000Z',
+      expiresInSeconds: 900,
+      contentType: 'video/mp4',
+    };
+    const result = firstValueFrom(api.getPlayback(movie.id));
+    const req = backend.expectOne(`/v1/movies/${movie.id}/playback`);
+    expect(req.request.method).toBe('GET');
+    req.flush({ data: playback });
+    expect(await result).toEqual(playback);
+  });
+
   it('sends If-Match on update and returns the new ETag', async () => {
     const result = firstValueFrom(api.update(movie.id, { status: 'published' }, '"3"'));
     const req = backend.expectOne(`/v1/movies/${movie.id}`);

@@ -465,6 +465,32 @@ More than 10 % of live board SSE streams ended with `reset` for 10 min (> 3 rese
    - `too_far` → clients away long enough to miss > 1000 events (sleeping laptops at a high write rate); harmless unless constant.
 2. Resets should not loop: after `reset` the UI reconnects without `Last-Event-ID` (`web/src/app/core/api/board-events-api.ts`); a loop means a client that keeps the old id (custom client, old UI build).
 
+### PgWalArchivingFailing
+
+`archive_command` (`pgbackrest … archive-push`) keeps failing and no segment was archived for 5 min (C5, `rules/postgres-archiving.rules.yml`). PITR cannot reach past the first unarchived segment, and PostgreSQL keeps every unarchived segment in `pg_wal` until the disk is full. Guide: `docs/backup-restore.md`.
+1. Why: PostgreSQL server log (`archive command failed with exit code …` + pgBackRest's stderr) — pgBackRest writes no `archive-push` log file here (C1). `psql -c "SELECT * FROM pg_stat_archiver"`: `last_failed_wal`, `last_failed_time`.
+2. Usual causes: repo path missing/unwritable or disk full (`df -h ~/software/postgresql/pgbackrest`), wrong `--config`/stanza after a change, `archive_command` edited (`SHOW archive_command`), pgBackRest upgraded (`pgbackrest version`), a segment already in the repo with different content (pgBackRest refuses to overwrite — a second cluster pushing to the same stanza?).
+3. Test the command by hand: `pgbackrest --stanza=demo check` (forces a WAL switch and waits for it in the archive).
+4. After the fix the archiver catches up on its own (the `.ready` files are pushed in order); watch `archived_count` rise and `pg_wal_size_bytes` fall. Take a new full backup if the archive was broken long: the old backup + broken chain is not restorable past the gap.
+
+### PgWalArchiveStale
+
+WAL is being written but no segment was archived for > 10 min, without archive failures (C5): `archive_command` hangs (pgBackRest waiting on a lock, a slow/unresponsive repo), or the archiver process is stuck. Effect as above — PITR window frozen, `pg_wal` growing. Blind while no standby is connected (the WAL position comes from `pg_stat_replication`).
+1. `SELECT pid, backend_type, wait_event_type, wait_event, state FROM pg_stat_activity WHERE backend_type = 'archiver';` and `ps aux | grep 'archive-push'` — a long-running push?
+2. `pg_ls_archive_statusdir()` → how many `.ready` are waiting (`SELECT count(*) FROM pg_ls_archive_statusdir() WHERE name LIKE '%.ready'`).
+3. Kill a hung `pgbackrest archive-push` process: the archiver retries the segment. pgBackRest locks: `~/software/postgresql/pgbackrest` lock files / `/tmp/pgbackrest/` (stale lock after a crash).
+
+### PgWalDirectoryLarge
+
+`pg_wal` above 2 GiB for 10 min (C5; normal ≈ 300 MB). Something retains WAL: the archiver (see the two alerts above) or a replication slot (`PostgresReplicationSlotRetainingWal`, `PostgresReplicationSlotInactive`; `max_slot_wal_keep_size = -1` here). The disk filling is the user-facing risk — this alert is never inhibited.
+1. `SELECT slot_name, active, pg_size_pretty(pg_wal_lsn_diff(pg_current_wal_lsn(), restart_lsn)) FROM pg_replication_slots;`
+2. `SELECT count(*) FROM pg_ls_archive_statusdir() WHERE name LIKE '%.ready';` (archiver backlog)
+3. Never delete files in `pg_wal` by hand — fix the cause; PostgreSQL removes them at the next checkpoint.
+
+### PgArchiverMetricsMissing
+
+postgres_exporter is up and connected but exposes no `pg_stat_archiver_*` (C5): the archiving alerts are blind. Most likely an exporter upgrade renamed or dropped the built-in archiver query — compare `curl -s localhost:9090/api/v1/label/__name__/values | tr ',' '\n' | grep archiv` with the names in `rules/postgres-archiving.rules.yml`.
+
 ### RateLimiterUnavailable
 
 Limiter calls to Redis fail; the two billable routes answer 503 `RATE_LIMIT_UNAVAILABLE` (fail-closed, owner decision P7.5). Cache paths and readiness are unaffected.
@@ -508,6 +534,8 @@ Which alerts have been **seen firing live** (Prometheus/Alertmanager, not promto
 | `ExporterDown` | — | ⏳ cheap: stop one exporter (candidate in P1.2) |
 | `EnvoyCertExpiringSoon`, `EnvoyMetricsMissing` (2026-12-13) | — (kind only) | ⏳ P10 open items |
 | `BoardEventLagHigh`, `BoardStreamResets` (B6, 2026-12-14) | — | ⏳ live board B7 drills |
+| `PgWalArchivingFailing` (C5) | drill 2026-12-14: pending +4.5 min, firing +6.6 min after `archive_command = false`, resolved 23 s after the restore (`docs/progress/backup.md` → C5) | ✅ fired + resolved |
+| `PgWalArchiveStale`, `PgWalDirectoryLarge`, `PgArchiverMetricsMissing` (C5, 2026-12-14) | — (Stale went pending as a duplicate in the drill → fixed) | ⏳ |
 
 ## Drill log
 
