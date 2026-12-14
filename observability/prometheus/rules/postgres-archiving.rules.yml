@@ -1,0 +1,83 @@
+# WAL archiving (C5, 2026-12-14; docs/progress/backup.md). The primary archives every WAL segment
+# with pgBackRest (archive_command = pgbackrest archive-push, archive_timeout = 60 s). PITR needs
+# an unbroken archive: once archiving stops, no restore can reach past that point, and PostgreSQL
+# keeps every unarchived segment in pg_wal until the disk is full.
+#
+# Series from postgres_exporter v0.17.1 (built-in queries on the primary):
+#   pg_stat_archiver_archived_count / _failed_count   counters of pg_stat_archiver
+#   pg_stat_archiver_last_archive_age                  seconds since last_archived_time
+#   pg_wal_size_bytes                                  size of pg_wal
+#   pg_stat_replication_pg_current_wal_lsn_bytes       current WAL position (per walsender)
+#
+# "Seconds since the last archive" alone is wrong on an idle cluster: archive_timeout switches a
+# segment only if WAL was written, so a quiet primary legitimately archives nothing for hours —
+# the same trap as time-based replica lag (P3.6). Staleness is therefore judged only when the WAL
+# position moved. LAB: that position comes from pg_stat_replication, i.e. it exists only while a
+# standby is connected; without standbys PgWalArchiveStale is blind (PgWalArchivingFailing and
+# PgWalDirectoryLarge still work).
+groups:
+  - name: postgres-archiving
+    rules:
+      - alert: PgWalArchivingFailing
+        # archive_command exits non-zero: the archiver retries a segment 3 times, then again on its
+        # next cycle (≤ 60 s) → several failures a minute while broken. "No success" separates a
+        # broken archive from one transient failure. Idle and broken = nothing to archive, nothing
+        # at risk yet: silent until WAL is written.
+        expr: |
+          sum(increase(pg_stat_archiver_failed_count{job="postgres"}[5m])) > 0
+          and on ()
+          sum(increase(pg_stat_archiver_archived_count{job="postgres"}[5m])) == 0
+        for: 2m
+        labels:
+          severity: critical
+        annotations:
+          summary: "WAL archiving is failing ({{ $value | humanize }} failed attempts in 5 min, none succeeded) — PITR stops at this point, pg_wal grows"
+          runbook_url: docs/progress/observability.md#pgwalarchivingfailing
+
+      - alert: PgWalArchiveStale
+        # Archiving neither fails nor succeeds (a hung archive_command, a stuck lock in the repo)
+        # while WAL is being written. WAL written 2–7 min ago must have been archived within
+        # archive_timeout (60 s) + push time, i.e. at most ~6 min ago — an archive older than
+        # 10 min means it is stuck. `unless` failures: a FAILING archive is PgWalArchivingFailing
+        # (C5 drill 2026-12-14: without it this rule went pending next to Failing after 10 min).
+        expr: |
+          pg_stat_archiver_last_archive_age{job="postgres"} > 600
+          and on ()
+          (
+            max(pg_stat_replication_pg_current_wal_lsn_bytes{job="postgres"} offset 2m)
+              - max(pg_stat_replication_pg_current_wal_lsn_bytes{job="postgres"} offset 7m)
+          ) > 0
+          unless on ()
+          sum(increase(pg_stat_archiver_failed_count{job="postgres"}[10m])) > 0
+        for: 5m
+        labels:
+          severity: warning
+        annotations:
+          summary: "No WAL segment archived for {{ $value | humanizeDuration }} although WAL is being written — archiving is stuck"
+          runbook_url: docs/progress/observability.md#pgwalarchivestale
+
+      - alert: PgWalDirectoryLarge
+        # Something keeps WAL on the primary: the archiver (failing/stuck) or a replication slot.
+        # Normal here: ~300 MB (max_wal_size 1 GB + wal_keep_size 128 MB bound the steady state).
+        # LAB: 2 GiB is a guess; production derives it from free space on the WAL volume.
+        expr: pg_wal_size_bytes{job="postgres"} > 2 * 1024 * 1024 * 1024
+        for: 10m
+        labels:
+          severity: warning
+        annotations:
+          summary: "pg_wal holds {{ $value | humanize1024 }}B — WAL is retained (archiver or a replication slot)"
+          runbook_url: docs/progress/observability.md#pgwaldirectorylarge
+
+      - alert: PgArchiverMetricsMissing
+        # The rules above go silent if the series disappear (exporter upgrade). Exporter or
+        # PostgreSQL down is reported by ExporterDown / PostgresDown instead.
+        expr: |
+          absent(pg_stat_archiver_archived_count{job="postgres"})
+          unless on () (up{job="postgres"} == 0)
+          unless on () (pg_up{job="postgres"} == 0)
+        for: 10m
+        labels:
+          severity: warning
+        annotations:
+          summary: postgres_exporter reports no pg_stat_archiver metrics — archiving alerts are blind
+          runbook_url: docs/progress/observability.md#pgarchivermetricsmissing

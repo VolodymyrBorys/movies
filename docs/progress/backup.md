@@ -107,3 +107,24 @@ Findings:
 2. Both paths fetch WAL the same way (`archive-get`): what `pgbackrest restore` adds is choosing the backup set for the target, writing `restore_command` / `recovery.signal` / target settings, `--archive-mode=off`, and decompression — the recovery itself is PostgreSQL's in both.
 3. **Lock finding confirmed** with the fixed script: the lock of the uncommitted stop transaction is held by the `startup` process; reads of other tables are unaffected; promote releases it.
 4. Replay was < 1 s in both runs because the backups were minutes old; RTO for this cluster is dominated by copying ~1 GB until the WAL since the backup grows — C4 (incremental) and a backup schedule bound that.
+
+## C5 — archiving alerts (`observability/prometheus/rules/postgres-archiving.rules.yml`, runbooks in `docs/progress/observability.md`)
+
+Rules: `PgWalArchivingFailing` (failures and no success in 5 min, for 2m, critical), `PgWalArchiveStale` (archive > 10 min old while the WAL position moved 2–7 min ago and no failures — a hung archiver; blind without a connected standby), `PgWalDirectoryLarge` (> 2 GiB for 10m), `PgArchiverMetricsMissing`. Only series postgres_exporter v0.17.1 already exposes (`pg_stat_archiver_*`, `pg_wal_size_bytes`, `pg_stat_replication_pg_current_wal_lsn_bytes`) — no custom exporter queries. 13 promtool cases, mutation-checked.
+
+### Drill — broken `archive_command` (owner run 2026-12-14, `scripts/c5-archive-break-drill.sh`, `docs/perf/runs/c5-archive-drill-20261214T190118.txt`)
+
+`ALTER SYSTEM SET archive_command = 'false'` + reload for 10 min, a little WAL + a segment switch every 30 s; restored with `ALTER SYSTEM RESET` (trap).
+
+| time | event |
+| --- | --- |
+| 19:01:19 | broken; `failed` +3 per 30 s (3 tries per cycle), `.ready` +1 per switch, `archived` frozen at 349 — the PITR window stops here |
+| 19:05:52 (+4.5 min) | `PgWalArchivingFailing` **pending** — the last success left the 5-min window |
+| 19:07:54 (+6.6 min) | **firing** (`for: 2m`) |
+| 19:11:19 | restored |
+| 19:11:42 (+23 s) | 20 waiting segments archived (349 → 369), `.ready` 0, no alert active |
+
+Findings:
+1. **Detection takes ~6.6 min** from the break: 5 min for the last success to leave the window + `for: 2m`, minus scrape/eval alignment. The price of not paging on one transient failure; a shorter window would trade it for noise.
+2. **The backlog drained in ~23 s** in order — no gap in the archive (a restore can cross the outage once it is pushed). While broken, `pg_wal` grew only 256 → 336 MB: little WAL was written and old segments are recycled.
+3. **Defect found and fixed:** `PgWalArchiveStale` went pending next to `PgWalArchivingFailing` (its condition did not exclude failures) — it would have fired as a duplicate after 5 more minutes. Now `unless` failures in 10 min; regression case in the tests.
