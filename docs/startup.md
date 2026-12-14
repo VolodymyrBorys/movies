@@ -19,8 +19,8 @@ _Практичний гайд для щоденного старту на хо�
 | PostgreSQL 17 (БД `nebula`, тести — `movies_test`) | 5432 | `brew services start postgresql@17` | `pg_isready` |
 | Redis | 6379 | `brew services start redis` | `redis-cli ping` → `PONG` |
 | RabbitMQ | 5672, UI 15672 | `brew services start rabbitmq` | `rabbitmq-diagnostics ping` |
-| Qdrant | 6333 | не записано в репо — як у вас налаштовано | `curl -s localhost:6333/readyz` |
-| Ollama (`qwen3:8b`, `nomic-embed-text`) | 11434 | застосунок Ollama / `ollama serve` | `ollama list` |
+| Qdrant | 6333 | власна команда старту власника (не записана в репо) | `curl -s localhost:6333/readyz` |
+| Ollama (`qwen3:8b`, `nomic-embed-text`) | 11434 | `brew services start ollama` | `ollama list` |
 | MinIO (відео, стан OpenTofu) + Moto | 9000 / 9001 консоль, 5050 | `docker compose -f infra/local/compose.yml --env-file infra/local/.env up -d` | `curl -s -o /dev/null -w '%{http_code}\n' localhost:9000/minio/health/live` → 200 |
 | Prometheus, Grafana, Alertmanager, OTel Collector, Tempo (необов'язково) | 9090, 3001, 9093, 4318, 3200 | `npm run obs:up` (зупинити: `npm run obs:down`) | http://localhost:9090 |
 

@@ -36,8 +36,8 @@ Back to kind mode: `--replicas=1`. If Docker / the cluster is not running, there
 | PostgreSQL | 5432 | app DB `nebula`; integration tests use `movies_test` |
 | Redis | 6379 | `maxmemory-policy noeviction` (rate limiter) |
 | RabbitMQ (Homebrew) | 5672, UI 15672 | vhost `/`; tests use vhost `movies_test` |
-| Qdrant | 6333 | RAG search; how it is started on this laptop is not recorded in the repo |
-| Ollama | 11434 | models `qwen3:8b` (agent + reviews) and `nomic-embed-text` (embeddings): `ollama list` |
+| Qdrant | 6333 | RAG search; started with the owner's own command (not recorded in the repo) |
+| Ollama (Homebrew, `brew services start ollama`) | 11434 | models `qwen3:8b` (agent + reviews) and `nomic-embed-text` (embeddings): `ollama list` |
 | MinIO (`infra/local/compose.yml`) | 9000, console 9001 | video bucket `movies-media` (phase V, `docs/video.md`) + OpenTofu state; `docker compose -f infra/local/compose.yml --env-file infra/local/.env up -d` |
 
 Optional observability stack (Prometheus :9090, Grafana :3001, Alertmanager :9093, OTel Collector :4318, Tempo :3200): `npm run obs:up` / `npm run obs:down`.
