@@ -1,5 +1,6 @@
 import type { Channel } from "amqplib";
 import { DOCUMENT_INGEST_REQUESTED_ROUTING_KEY } from "../modules/documents/document-messages.ts";
+import { VIDEO_UPLOADED_ROUTING_KEY } from "../modules/media/media-messages.ts";
 import { REVIEW_REQUESTED_ROUTING_KEY } from "../modules/reviews/review-messages.ts";
 
 // Broker topology owned by this service (P5, documents P7.4). Every work queue has the same
@@ -15,7 +16,8 @@ import { REVIEW_REQUESTED_ROUTING_KEY } from "../modules/reviews/review-messages
 //                                     └──▶ default exchange, routing key <queue>
 //
 // Work queues: reviews.generate ← review.requested (P5.4),
-//              documents.ingest ← document.ingest.requested (P7.4).
+//              documents.ingest ← document.ingest.requested (P7.4),
+//              media.transcode ← video.uploaded (V2: declared, consumer in V3).
 //
 // Declarations are idempotent; re-declaring a queue with DIFFERENT arguments fails with
 // PRECONDITION_FAILED (406) and, inside the recovery `setup`, turns into an endless reconnect
@@ -109,6 +111,27 @@ export const DOCUMENTS_INGEST_WORK_QUEUE: WorkQueueSpec = Object.freeze({
   retryTiers: DOCUMENT_RETRY_TIERS,
 });
 
+export const MEDIA_TRANSCODE_QUEUE = "media.transcode";
+export const MEDIA_TRANSCODE_DEAD_LETTER_QUEUE = "media.transcode.dlq";
+
+/** Same safety net as reviews/documents. */
+export const MEDIA_TRANSCODE_DELIVERY_LIMIT = 10;
+
+/** Transcoding (V3) is long and not user-blocking: few, long tiers. Declared in V2 already. */
+export const MEDIA_TRANSCODE_RETRY_TIERS = Object.freeze([
+  { queue: "media.transcode.retry.30s", delayMs: 30_000 },
+  { queue: "media.transcode.retry.2m", delayMs: 120_000 },
+  { queue: "media.transcode.retry.10m", delayMs: 600_000 },
+] as const);
+
+export const MEDIA_TRANSCODE_WORK_QUEUE: WorkQueueSpec = Object.freeze({
+  queue: MEDIA_TRANSCODE_QUEUE,
+  deadLetterQueue: MEDIA_TRANSCODE_DEAD_LETTER_QUEUE,
+  routingKey: VIDEO_UPLOADED_ROUTING_KEY,
+  deliveryLimit: MEDIA_TRANSCODE_DELIVERY_LIMIT,
+  retryTiers: MEDIA_TRANSCODE_RETRY_TIERS,
+});
+
 // Quorum queues dead-letter at-most-once by default: a message being moved to the DLX can be
 // lost if the broker fails mid-way. at-least-once needs `x-overflow: reject-publish`
 // (otherwise the broker silently falls back to at-most-once). With no max-length set, the
@@ -177,6 +200,14 @@ export async function assertReviewConsumerTopology(channel: TopologyChannel): Pr
 /** Consumer side (document ingestion, P7.4). */
 export async function assertDocumentIngestTopology(channel: TopologyChannel): Promise<void> {
   await assertWorkQueueTopology(channel, DOCUMENTS_INGEST_WORK_QUEUE);
+}
+
+/**
+ * media.transcode (V2): declared without a consumer so `video.uploaded` is queued, not returned
+ * to the relay as unroutable (mandatory publish). The consumer arrives in V3.
+ */
+export async function assertMediaTranscodeTopology(channel: TopologyChannel): Promise<void> {
+  await assertWorkQueueTopology(channel, MEDIA_TRANSCODE_WORK_QUEUE);
 }
 
 /** Tier for the given failed attempt (1-based) of a tier list; the last tier repeats. */

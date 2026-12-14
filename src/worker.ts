@@ -15,7 +15,12 @@ import { loadReviewGeneratorConfig } from "./config/review-generator.ts";
 import { PublishChannel } from "./messaging/publish-channel.ts";
 import { QueueConsumer } from "./messaging/queue-consumer.ts";
 import { ReviewConsumer } from "./messaging/review-consumer.ts";
-import { assertDocumentIngestTopology, DOCUMENTS_INGEST_QUEUE } from "./messaging/topology.ts";
+import {
+  assertDocumentIngestTopology,
+  assertMediaTranscodeTopology,
+  DOCUMENTS_INGEST_QUEUE,
+  type TopologyChannel,
+} from "./messaging/topology.ts";
 import { documentIngestionRepository } from "./modules/documents/document-ingestion.repository.ts";
 import { qdrantDocumentService } from "./modules/rag/vector-store/qdrant-document.service.ts";
 import { createReviewGenerator } from "./modules/reviews/review-generator.ts";
@@ -153,6 +158,24 @@ async function assertDocumentTopologyOnly(model: ChannelModel): Promise<void> {
   }
 }
 
+/** Same as assertDocumentTopologyOnly, for any work queue declared without a consumer. */
+async function assertTopologyOnly(
+  model: ChannelModel,
+  assertTopology: (channel: TopologyChannel) => Promise<void>,
+  name: string,
+): Promise<void> {
+  try {
+    const channel = await model.createChannel();
+    try {
+      await assertTopology(channel);
+    } finally {
+      await channel.close().catch(() => undefined);
+    }
+  } catch (error) {
+    logger.error({ err: error }, `${name} topology declaration failed`);
+  }
+}
+
 let connection: RecoveringChannelModel | null = null;
 let metricsServer: MetricsServer | null = null;
 
@@ -190,6 +213,8 @@ async function start(): Promise<void> {
       await reviewConsumer.start(model);
       if (documentConsumer !== null) await documentConsumer.start(model);
       else await assertDocumentTopologyOnly(model);
+      // V2: video.uploaded waits in media.transcode until the V3 consumer exists.
+      await assertTopologyOnly(model, assertMediaTranscodeTopology, "Media transcode");
     },
   });
   if (isShuttingDown) return;

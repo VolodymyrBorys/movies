@@ -1,6 +1,7 @@
 import { describe, expect, it, vi } from "vitest";
 import {
   assertDocumentIngestTopology,
+  assertMediaTranscodeTopology,
   assertReviewConsumerTopology,
   DEAD_LETTER_EXCHANGE,
   DOCUMENT_RETRY_TIERS,
@@ -8,6 +9,7 @@ import {
   DOCUMENTS_INGEST_DELIVERY_LIMIT,
   DOCUMENTS_INGEST_QUEUE,
   EVENTS_EXCHANGE,
+  MEDIA_TRANSCODE_RETRY_TIERS,
   REVIEW_RETRY_TIERS,
   retryTierFor,
   retryTierIn,
@@ -151,6 +153,39 @@ describe("review queue arguments (pinned literals)", () => {
       ["reviews.generate.dlq", "movies.dlx", "reviews.generate"],
       ["reviews.generate", "movies.events", "review.requested"],
     ]);
+  });
+});
+
+describe("assertMediaTranscodeTopology (V2: declared, consumer in V3)", () => {
+  it("declares media.transcode bound to video.uploaded, its DLQ and three retry tiers", async () => {
+    const { channel, asTopology } = fakeChannel();
+
+    await assertMediaTranscodeTopology(asTopology);
+
+    expect(queueArgs(channel, "media.transcode")).toEqual({
+      "x-queue-type": "quorum",
+      "x-delivery-limit": 10,
+      "x-dead-letter-exchange": DEAD_LETTER_EXCHANGE,
+      "x-dead-letter-routing-key": "media.transcode",
+      ...AT_LEAST_ONCE,
+    });
+    expect(channel.bindQueue).toHaveBeenCalledWith("media.transcode", EVENTS_EXCHANGE, "video.uploaded");
+    expect(queueArgs(channel, "media.transcode.dlq")).toEqual({ "x-queue-type": "quorum" });
+    expect(channel.bindQueue).toHaveBeenCalledWith("media.transcode.dlq", DEAD_LETTER_EXCHANGE, "media.transcode");
+    expect(MEDIA_TRANSCODE_RETRY_TIERS.map((tier) => [tier.queue, tier.delayMs])).toEqual([
+      ["media.transcode.retry.30s", 30_000],
+      ["media.transcode.retry.2m", 120_000],
+      ["media.transcode.retry.10m", 600_000],
+    ]);
+    for (const tier of MEDIA_TRANSCODE_RETRY_TIERS) {
+      expect(queueArgs(channel, tier.queue)).toEqual({
+        "x-queue-type": "quorum",
+        "x-message-ttl": tier.delayMs,
+        "x-dead-letter-exchange": "",
+        "x-dead-letter-routing-key": "media.transcode",
+        ...AT_LEAST_ONCE,
+      });
+    }
   });
 });
 

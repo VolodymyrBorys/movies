@@ -23,6 +23,7 @@ describe("loadMediaConfig", () => {
       sampleKey: "samples/sample-720p.mp4",
       urlTtlSeconds: 900,
       region: "us-east-1",
+      uploads: null,
     });
     expect(Object.isFrozen(config)).toBe(true);
   });
@@ -85,5 +86,44 @@ describe("loadMediaConfig", () => {
     expect(() =>
       loadMediaConfig({ ...REQUIRED, MEDIA_SECRET_ACCESS_KEY: secret, MEDIA_PUBLIC_ENDPOINT: "nope" }),
     ).toThrow(expect.objectContaining({ message: expect.not.stringContaining(secret) }));
+  });
+
+  describe("uploads (V2)", () => {
+    const UPLOADS = {
+      MEDIA_S3_ENDPOINT: "http://127.0.0.1:9000",
+      MEDIA_WRITER_ACCESS_KEY_ID: "movies-media-writer",
+      MEDIA_WRITER_SECRET_ACCESS_KEY: "writer-0123456789abcdef",
+    };
+
+    it("is null when none of the three upload variables is set", () => {
+      expect(loadMediaConfig(REQUIRED)?.uploads).toBeNull();
+    });
+
+    it("loads all three", () => {
+      expect(loadMediaConfig({ ...REQUIRED, ...UPLOADS })?.uploads).toEqual({
+        s3Endpoint: "http://127.0.0.1:9000",
+        writerAccessKeyId: "movies-media-writer",
+        writerSecretAccessKey: "writer-0123456789abcdef",
+      });
+    });
+
+    it.each(Object.keys(UPLOADS))("fails fast when only %s is missing", (missing) => {
+      const env: Record<string, string> = { ...REQUIRED, ...UPLOADS };
+      delete env[missing];
+      expect(() => loadMediaConfig(env)).toThrow(new RegExp(missing));
+    });
+
+    it("rejects the reader key as the writer (separate identities)", () => {
+      expect(() =>
+        loadMediaConfig({ ...REQUIRED, ...UPLOADS, MEDIA_WRITER_ACCESS_KEY_ID: REQUIRED.MEDIA_ACCESS_KEY_ID }),
+      ).toThrow(/must differ/);
+    });
+
+    it("rejects an endpoint with credentials and never echoes the writer secret", () => {
+      const secret = "writer-0123456789abcdef";
+      expect(() =>
+        loadMediaConfig({ ...REQUIRED, ...UPLOADS, MEDIA_S3_ENDPOINT: "http://u:p@127.0.0.1:9000" }),
+      ).toThrow(expect.objectContaining({ message: expect.not.stringContaining(secret) }));
+    });
   });
 });

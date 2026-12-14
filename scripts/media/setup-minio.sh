@@ -1,6 +1,7 @@
 #!/usr/bin/env bash
 # V1.1 — MinIO setup for video playback (phase V, D2 + V1-d): bucket `movies-media`, a read-only user
 # for the API, the sample video upload, and a least-privilege check. Idempotent: safe to re-run.
+# V2 — plus the writer user for browser uploads (only under uploads/), when MEDIA_WRITER_* are set.
 # Run by the owner from the repo root, with MinIO from infra/local/compose.yml running.
 #
 #   brew install minio/stable/mc        # MinIO client (once)
@@ -11,6 +12,8 @@
 #   infra/local/.env  MINIO_ROOT_USER / MINIO_ROOT_PASSWORD      — admin, used only by this script
 #   .env              MEDIA_ACCESS_KEY_ID / MEDIA_SECRET_ACCESS_KEY — the reader the API signs URLs with
 #                     (choose them yourself, e.g. movies-media-reader / `openssl rand -hex 24`)
+#   .env              MEDIA_WRITER_ACCESS_KEY_ID / MEDIA_WRITER_SECRET_ACCESS_KEY — V2 uploads (optional;
+#                     e.g. movies-media-writer / `openssl rand -hex 24`); skipped when unset
 # mc gets them through MC_HOST_<alias> env vars and a throwaway --config-dir.
 #
 # Why a separate reader: a presigned URL carries exactly the signer's rights. Signing with the root
@@ -29,6 +32,8 @@ ENDPOINT="${MINIO_ENDPOINT:-http://127.0.0.1:9000}"
 BUCKET="movies-media"
 POLICY="movies-media-read"
 POLICY_FILE="scripts/media/media-reader-policy.json"
+WRITER_POLICY="movies-media-upload"
+WRITER_POLICY_FILE="scripts/media/media-writer-policy.json"
 SAMPLE=".cache/media/sample-720p.mp4"
 OBJECT="samples/sample-720p.mp4"
 
@@ -51,6 +56,13 @@ READER_SECRET="$(env_get .env MEDIA_SECRET_ACCESS_KEY)"
 [[ "$READER_KEY" =~ ^[A-Za-z0-9._-]{3,64}$ ]] || { echo "MEDIA_ACCESS_KEY_ID: 3-64 chars of [A-Za-z0-9._-]" >&2; exit 1; }
 (( ${#READER_SECRET} >= 16 )) || { echo "MEDIA_SECRET_ACCESS_KEY: at least 16 characters" >&2; exit 1; }
 [[ "$READER_KEY" != "$ROOT_USER" ]] || { echo "the reader must not be the root user" >&2; exit 1; }
+WRITER_KEY="$(env_get .env MEDIA_WRITER_ACCESS_KEY_ID)"
+WRITER_SECRET="$(env_get .env MEDIA_WRITER_SECRET_ACCESS_KEY)"
+if [[ -n "$WRITER_KEY" ]]; then
+  [[ "$WRITER_KEY" =~ ^[A-Za-z0-9._-]{3,64}$ ]] || { echo "MEDIA_WRITER_ACCESS_KEY_ID: 3-64 chars of [A-Za-z0-9._-]" >&2; exit 1; }
+  (( ${#WRITER_SECRET} >= 16 )) || { echo "MEDIA_WRITER_SECRET_ACCESS_KEY: at least 16 characters" >&2; exit 1; }
+  [[ "$WRITER_KEY" != "$ROOT_USER" && "$WRITER_KEY" != "$READER_KEY" ]] || { echo "the writer must be its own user" >&2; exit 1; }
+fi
 
 code="$(curl -s -m 3 -o /dev/null -w '%{http_code}' "$ENDPOINT/minio/health/live" || true)"
 [[ "$code" == "200" ]] || { echo "MinIO not live at $ENDPOINT (HTTP $code); start infra/local/compose.yml" >&2; exit 1; }
@@ -60,6 +72,9 @@ trap 'rm -rf "$CFG"' EXIT
 scheme="${ENDPOINT%%://*}"; hostport="${ENDPOINT#*://}"
 export MC_HOST_mroot="$scheme://$(urlenc "$ROOT_USER"):$(urlenc "$ROOT_PASS")@$hostport"
 export MC_HOST_mreader="$scheme://$(urlenc "$READER_KEY"):$(urlenc "$READER_SECRET")@$hostport"
+if [[ -n "$WRITER_KEY" ]]; then
+  export MC_HOST_mwriter="$scheme://$(urlenc "$WRITER_KEY"):$(urlenc "$WRITER_SECRET")@$hostport"
+fi
 mcx() { mc --config-dir "$CFG" --quiet "$@"; }
 
 echo "== bucket $BUCKET (private)"
@@ -71,6 +86,20 @@ mcx admin policy create mroot "$POLICY" "$POLICY_FILE" >/dev/null   # upsert on 
 mcx admin user add mroot "$READER_KEY" "$READER_SECRET" >/dev/null    # upsert: also rotates the secret
 if ! out="$(mcx admin policy attach mroot "$POLICY" --user "$READER_KEY" 2>&1)"; then
   grep -qi 'already' <<<"$out" || { echo "$out" >&2; exit 1; }
+fi
+
+if [[ -n "$WRITER_KEY" ]]; then
+  echo "== policy $WRITER_POLICY + user $WRITER_KEY (V2 uploads)"
+  mcx admin policy create mroot "$WRITER_POLICY" "$WRITER_POLICY_FILE" >/dev/null
+  mcx admin user add mroot "$WRITER_KEY" "$WRITER_SECRET" >/dev/null
+  if ! out="$(mcx admin policy attach mroot "$WRITER_POLICY" --user "$WRITER_KEY" 2>&1)"; then
+    grep -qi 'already' <<<"$out" || { echo "$out" >&2; exit 1; }
+  fi
+  # Incomplete multipart uploads are removed by MinIO itself after this (V2 relies on it; the
+  # worker only marks rows aborted after 24 h). Printed, not changed.
+  echo "  MinIO stale-upload settings: $(mcx admin config get mroot api 2>/dev/null | grep -oE 'stale_uploads_[a-z_]+=[^ ]+' | tr '\n' ' ' || echo 'not readable')"
+else
+  echo "== MEDIA_WRITER_* not set in .env — writer (V2 uploads) skipped"
 fi
 
 if [[ -f "$SAMPLE" ]]; then
@@ -117,5 +146,16 @@ expect deny  "put object"        bash -c 'echo probe | mc --config-dir "$1" --qu
 if [[ -f "$SAMPLE" ]]; then
   ctype="$(mcx stat --json "mroot/$BUCKET/$OBJECT" | grep -o '"Content-Type":"[^"]*"' | head -1 || true)"
   echo "== object: $ctype, $(mcx stat --json "mroot/$BUCKET/$OBJECT" | grep -o '"size":[0-9]*' | head -1)"
+fi
+if [[ -n "$WRITER_KEY" ]]; then
+  echo "== least privilege (as $WRITER_KEY)"
+  PROBE="uploads/setup-probe/probe.txt"
+  expect allow "put under uploads/"   bash -c 'echo probe | mc --config-dir "$1" --quiet pipe "$2"' _ "$CFG" "mwriter/$BUCKET/$PROBE"
+  expect allow "read under uploads/"  bash -c 'mc --config-dir "$1" --quiet cat "$2" >/dev/null' _ "$CFG" "mwriter/$BUCKET/$PROBE"
+  expect deny  "put outside uploads/" bash -c 'echo probe | mc --config-dir "$1" --quiet pipe "$2"' _ "$CFG" "mwriter/$BUCKET/samples/probe.txt"
+  expect deny  "read the sample"      bash -c 'mc --config-dir "$1" --quiet cat "$2" >/dev/null' _ "$CFG" "mwriter/$BUCKET/$OBJECT"
+  expect deny  "list bucket"          mcx ls "mwriter/$BUCKET/"
+  expect deny  "delete under uploads/" mcx rm "mwriter/$BUCKET/$PROBE"
+  mcx rm "mroot/$BUCKET/$PROBE" >/dev/null 2>&1 || true
 fi
 exit "$fail"

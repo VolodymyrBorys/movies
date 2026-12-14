@@ -225,6 +225,57 @@ export const playbackProgressWritesTotal = new Counter({
 
 for (const outcome of PLAYBACK_PROGRESS_OUTCOMES) playbackProgressWritesTotal.inc({ outcome }, 0);
 
+// --- Video uploads (V2) -------------------------------------------------------------
+// Upload lifecycle events on the API. `incomplete` = complete was called with parts missing or
+// sizes off (409); `lost` = the multipart upload vanished in object storage and no object exists
+// (e.g. MinIO's stale-upload expiry) → the row is marked failed.
+export const MEDIA_UPLOAD_EVENTS = [
+  "started",
+  "resumed",
+  "completed",
+  "aborted",
+  "incomplete",
+  "lost",
+] as const;
+export type MediaUploadEvent = (typeof MEDIA_UPLOAD_EVENTS)[number];
+
+export const mediaUploadsTotal = new Counter({
+  name: "media_uploads_total",
+  help: "Video upload lifecycle events on the API",
+  labelNames: ["event"] as const,
+  registers: [metricsRegistry],
+});
+
+for (const event of MEDIA_UPLOAD_EVENTS) mediaUploadsTotal.inc({ event }, 0);
+
+// The API's own object-storage calls (part bytes never pass through the API). outcome:
+// ok | unavailable (no answer / 5xx → 503 to the client) | error (an S3 answer, e.g. AccessDenied).
+export const mediaStorageRequestDuration = new Histogram({
+  name: "media_storage_request_duration_seconds",
+  help: "Object storage calls made by the API for uploads, by operation and outcome",
+  labelNames: ["operation", "outcome"] as const,
+  buckets: [0.005, 0.01, 0.025, 0.05, 0.1, 0.25, 0.5, 1, 2.5, 5, 10],
+  registers: [metricsRegistry],
+});
+
+// Stale-upload cleanup (worker, V2): uploading rows older than 24 h → aborted. Same run outcomes
+// as outbox retention.
+export const mediaUploadCleanupAbortedTotal = new Counter({
+  name: "media_upload_cleanup_aborted_total",
+  help: "Stale uploads (uploading > 24 h) marked aborted by the worker",
+  registers: [metricsRegistry],
+});
+
+export const mediaUploadCleanupRunsTotal = new Counter({
+  name: "media_upload_cleanup_runs_total",
+  help: "Stale-upload cleanup runs by outcome",
+  labelNames: ["outcome"] as const,
+  registers: [metricsRegistry],
+});
+
+mediaUploadCleanupAbortedTotal.inc(0);
+for (const outcome of OUTBOX_RETENTION_OUTCOMES) mediaUploadCleanupRunsTotal.inc({ outcome }, 0);
+
 // Expired-key cleanup (worker, P10.7 d): same run outcomes as outbox retention.
 export const idempotencyKeysCleanupDeletedTotal = new Counter({
   name: "idempotency_keys_cleanup_deleted_total",

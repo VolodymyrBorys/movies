@@ -35,6 +35,11 @@ const ADMIN_ROUTES: ReadonlyArray<[Method, string]> = [
   ["post", "/v1/movies"],
   ["patch", `/v1/movies/${MOVIE}`],
   ["delete", `/v1/movies/${MOVIE}`],
+  // V2 uploads (V2-a: admin only).
+  ["post", `/v1/movies/${MOVIE}/uploads`],
+  ["post", `/v1/media-uploads/${MOVIE}/part-urls`],
+  ["post", `/v1/media-uploads/${MOVIE}/complete`],
+  ["delete", `/v1/media-uploads/${MOVIE}`],
 ];
 const VIEWER_ROUTES: ReadonlyArray<[Method, string]> = [
   ["post", `/v1/movies/${MOVIE}/review`],
