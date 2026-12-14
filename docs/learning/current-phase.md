@@ -4,7 +4,9 @@ _Read at session start. P10.7 app-level write idempotency closed with open items
 
 Owner order (2026-12-12): P12 Auth → P13 Angular UI → **selected open items** (done: P10.7 incl. f, P11 trivy gate built; session 39 added: Ollama bound, P5.4b, `/v1/metrics` edge block, `EnvoyMetricsMissing`, documents topology int test) → all live drills at the very end.
 
-**Next task:** owner applies and verifies the **`x-canary` restriction, option A** — implemented 2026-12-14 (session 41; decisions: 10 req/s per match, `sanitize: true`), not applied; steps in `docs/progress/kubernetes.md` → "`x-canary` restriction" → Open. After that: another item from the `phases.md` "Open at closure" lists or the live round (P8 adversarial re-run, P9 HPA timeline, P11 destroy runbook). Before that (owner): the verification backlog of session 39 (`docs/session-log.md` → Next steps), the first trivy gate run (`ci.yml` job `image`), the open browser items below.
+**Next task:** another item from the `phases.md` "Open at closure" lists or the live round (P8 adversarial re-run, P9 HPA timeline, P11 destroy runbook). Before that (owner): the verification backlog of session 39 (`docs/session-log.md` → Next steps), the first trivy gate run (`ci.yml` job `image`), the open browser items below.
+
+Done 2026-12-14 (session 41): **`x-canary` restriction** (option A: api key + 10 req/s per match) — applied and verified in kind by the owner (`docs/progress/kubernetes.md` → "`x-canary` restriction"; open there: canary log-header check, route tests).
 
 ## Open side tasks from 2026-12-13 (details in the linked homes)
 
