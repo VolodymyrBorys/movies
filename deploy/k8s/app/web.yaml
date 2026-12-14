@@ -28,7 +28,7 @@ spec:
       enableServiceLinks: false
       securityContext:
         runAsNonRoot: true
-        runAsUser: 101 # the nginx-unprivileged image's user
+        runAsUser: 101 # the official nginx image's `nginx` user (web/Dockerfile)
         runAsGroup: 101
         seccompProfile:
           type: RuntimeDefault

@@ -12,18 +12,3 @@
 # CVE-0000-00000 exp:2027-01-31
 #
 # Entries are added only from a real CI/local scan result, never guessed.
-
-# nginx 1.30.6-r1 (movies-web:ci, alpine 3.24.2; base nginxinc/nginx-unprivileged:1.30.6-alpine-slim),
-# fixed in 1.30.7-r0. Found by the first gate run (CI run 49238496918, 2026-12-14). Not reachable
-# here: web/nginx/nginx.conf has only `listen 8080;` (plain HTTP/1.1 — no mail proxy, no http2, no
-# quic/HTTP/3); TLS and HTTP/2 terminate at Envoy. No image with 1.30.7 on Docker Hub yet
-# (latest 1.30.6-alpine-slim = the pinned digest, 2026-10-19). Bump the digest when
-# 1.30.7-alpine-slim appears and delete these lines. Accepted: owner, 2026-12-14.
-# mail proxy use-after-free
-CVE-2026-113425 exp:2026-12-28
-# HTTP/3 use-after-free
-CVE-2026-121810 exp:2026-12-28
-# HTTP/2 flow control window overflow
-CVE-2026-123007 exp:2026-12-28
-# HTTP/2 use-after-free
-CVE-2026-123633 exp:2026-12-28

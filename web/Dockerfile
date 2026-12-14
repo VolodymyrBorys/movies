@@ -5,10 +5,17 @@
 #
 # Base images pinned by digest (as the API image, P9.1). Refresh deliberately:
 #   docker buildx imagetools inspect node:26.13.1-bookworm-slim
-#   docker buildx imagetools inspect nginxinc/nginx-unprivileged:1.30.6-alpine-slim
+#   docker buildx imagetools inspect nginx:1.30.9-alpine-slim
 ARG NODE_IMAGE=node:26.13.1-bookworm-slim@sha256:0042e17d232a87a2cd485be1da7900fca4d10a4ad11b29e9285da1d2e54798c9
-# nginx stable 1.30.6, alpine-slim, runs as UID 101 on port 8080 (Docker Hub index digest, 2026-10-19).
-ARG NGINX_IMAGE=nginxinc/nginx-unprivileged:1.30.6-alpine-slim@sha256:5d8bb9437d74a600ec5dbf90c035451c724dc33eac8d3a71078f6f8612c345f6
+# Official nginx stable 1.30.9, alpine-slim (Docker Hub index digest, published 2026-12-12).
+# Was nginxinc/nginx-unprivileged until 2026-12-14: that image stopped following releases
+# (last build 2026-10-19 = 1.30.6, while 1.30.7–1.30.9 shipped security fixes) and the CI trivy
+# gate needed CVE exceptions for it. Non-root does not come from the base image: nginx.conf runs
+# without root (listen 8080, pid + temp paths under /tmp, no `user` directive) and `USER 101`
+# below = the image's own `nginx` user (UID/GID 101). The image's /docker-entrypoint.d scripts
+# can't edit the unused conf.d/default.conf as UID 101 on a read-only root fs: they log that and
+# go on (nginx.conf doesn't include conf.d).
+ARG NGINX_IMAGE=nginx:1.30.9-alpine-slim@sha256:2192246648c6f5e77d39051cc572201eca0eb006a4bad0347eeab4768415b682
 
 # --- build: production bundle -------------------------------------------------------------
 FROM ${NODE_IMAGE} AS build
