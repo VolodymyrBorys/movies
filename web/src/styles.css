@@ -14,3 +14,25 @@
   --color-primary-hover: var(--color-indigo-700);
   --color-danger: var(--color-red-700);
 }
+
+/*
+ * Board drag & drop (@angular/cdk/drag-drop): the CDK ships no visual styles. Global CSS on
+ * purpose — the strict CSP (`style-src 'self'`) allows this file, not inline <style> blocks.
+ */
+.cdk-drag-preview {
+  box-shadow: 0 8px 16px rgb(15 23 42 / 0.2);
+  border-radius: 0.375rem;
+}
+.cdk-drag-placeholder {
+  opacity: 0.35;
+}
+.cdk-drag-animating,
+.cdk-drop-list-dragging .cdk-drag:not(.cdk-drag-placeholder) {
+  transition: transform 200ms cubic-bezier(0, 0, 0.2, 1);
+}
+@media (prefers-reduced-motion: reduce) {
+  .cdk-drag-animating,
+  .cdk-drop-list-dragging .cdk-drag:not(.cdk-drag-placeholder) {
+    transition: none;
+  }
+}

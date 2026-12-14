@@ -1,4 +1,5 @@
 import { InjectionToken } from '@angular/core';
+import { retry, throwError, timer, type MonoTypeOperatorFunction } from 'rxjs';
 import { ApiError } from '../../core/api/api-error';
 
 /**
@@ -42,6 +43,20 @@ export function saveRetryDelay(
   }
   const base = Math.min(config.baseDelayMs * 2 ** (retry - 1), config.maxDelayMs);
   return Math.round(base * (0.8 + 0.4 * random()));
+}
+
+/**
+ * rxjs operator: retry uncertain outcomes with the policy above, pass definite answers through.
+ * The request must carry an Idempotency-Key (resubscribing resends the identical request).
+ */
+export function retryUncertainSave<T>(config: SaveRetryConfig): MonoTypeOperatorFunction<T> {
+  return retry({
+    count: config.retries,
+    delay: (error: unknown, n) =>
+      isUncertainSaveError(error)
+        ? timer(saveRetryDelay(n, error, config))
+        : throwError(() => error),
+  });
 }
 
 /** Printable ASCII, 36 chars: within the server's 1–255 `[!-~]` rule. */

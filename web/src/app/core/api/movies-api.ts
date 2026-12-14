@@ -6,7 +6,8 @@ import type {
   MovieDetails,
   MoviePage,
   MovieResponse,
-  MovieSort,
+  MovieListSort,
+  MovieStatus,
   MovieStatusUpdate,
   MovieStatusUpdateResponse,
   ReviewJob,
@@ -18,7 +19,9 @@ export interface MovieListQuery {
   /** 1–100, server default 20. */
   limit?: number;
   cursor?: string;
-  sort?: MovieSort;
+  /** 'rank' = one board column: requires `status`. */
+  sort?: MovieListSort;
+  status?: MovieStatus;
 }
 
 /** A movie together with its strong ETag (`"<version>"`), needed for `If-Match` on PATCH. */
@@ -48,6 +51,7 @@ export class MoviesApi {
     if (query.limit !== undefined) params = params.set('limit', query.limit);
     if (query.cursor !== undefined) params = params.set('cursor', query.cursor);
     if (query.sort !== undefined) params = params.set('sort', query.sort);
+    if (query.status !== undefined) params = params.set('status', query.status);
     return this.http.get<MoviePage>('/v1/movies', { params });
   }
 

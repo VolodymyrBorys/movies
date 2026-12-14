@@ -14,6 +14,7 @@ import { ApiError } from '../../core/api/api-error';
 import type { MovieListItem, MovieSort } from '../../core/api/api.types';
 import { MoviesApi } from '../../core/api/movies-api';
 import { StatusBadge } from '../../shared/ui/status-badge';
+import { MovieBoard } from './movie-board';
 
 export const PAGE_SIZE = 20;
 
@@ -21,10 +22,11 @@ export const PAGE_SIZE = 20;
  * Keyset pagination with "Load more": the API gives an opaque `nextCursor`, so there are no page
  * numbers and no "jump to page N" (that would need OFFSET). Rows inserted before the cursor never
  * shift the next page. Sort lives in the URL (`?sort=asc`) so a list is shareable and survives reload.
+ * `?view=board` shows the same movies as a board (MovieBoard, its own requests) instead.
  */
 @Component({
   selector: 'app-movie-list-page',
-  imports: [RouterLink, StatusBadge],
+  imports: [RouterLink, StatusBadge, MovieBoard],
   templateUrl: './movie-list-page.html',
 })
 export class MovieListPage {
@@ -33,6 +35,9 @@ export class MovieListPage {
   /** `?sort=` query param (router input binding); anything but "asc" means newest first. */
   readonly sort = input<string | undefined>();
   protected readonly order = computed<MovieSort>(() => (this.sort() === 'asc' ? 'asc' : 'desc'));
+  /** `?view=` query param; anything but "board" means the list. */
+  readonly view = input<string | undefined>();
+  protected readonly board = computed(() => this.view() === 'board');
 
   protected readonly movies = signal<MovieListItem[]>([]);
   protected readonly nextCursor = signal<string | null>(null);
@@ -46,9 +51,14 @@ export class MovieListPage {
   constructor() {
     // A new sort starts a new list; the in-flight request of the old one is cancelled, so a late
     // response can never be appended to the wrong list.
+    // The board loads its own columns: the list makes no request while it is shown.
     effect(() => {
       const order = this.order();
-      untracked(() => this.reset(order));
+      const board = this.board();
+      untracked(() => {
+        this.request?.unsubscribe();
+        if (!board) this.reset(order);
+      });
     });
     inject(DestroyRef).onDestroy(() => this.request?.unsubscribe());
   }
