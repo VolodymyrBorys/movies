@@ -997,3 +997,34 @@ _Not in the original roadmap: added by the owner 2026-12-12 after P12. Decisions
 
 #### Open at closure
 See `docs/progress/ui.md` → "Open items": canary (`deploy/k8s/canary/`) still on API image `p9.5` until re-applied; web pod resources unmeasured; same-tag `movies-web` rebuild needs `rollout restart`; CI job `web` green on PR #24 (2026-12-14; UI image gate green with 4 accepted nginx CVEs); per-test e2e/edge-drill output and the `movies-web` trivy result not recorded; `web/e2e/` not covered by ESLint; RAG answer / agent screens (U1 later iteration); the P10 "5xx at a cluster-adding route apply" did not reproduce in one run (not closed).
+
+### Phase C — Backup + PITR (**closed with open items 2026-12-14**, owner; moved from `current-phase.md`)
+
+_Not in the original roadmap: chosen by the owner 2026-12-14 ("C"). Results, findings and drill logs: `docs/progress/backup.md`; how-to: `docs/backup-restore.md`._
+
+
+Goal: prove RPO (bounded by `archive_timeout`), measure RTO for the ~1 GB cluster, and prove a backup restores. A replica is not a backup (a `DROP` replicates in ms); PITR = base backup + archived WAL replayed to a target time. Details and results: `docs/progress/backup.md`.
+
+**C0 found pgBackRest already in place** (owner's setup: stanza `demo`, repo `~/software/postgresql/pgbackrest`, `retention-full=2`, `archive_command = pgbackrest … archive-push %p`, `archive_timeout=60`, 249 segments archived, 0 failed). **Option A (owner, 2026-12-14):** pgBackRest stays the system of record (`archive_command` untouched); the restore mechanism is studied natively (`pg_basebackup`, `recovery.signal`, `recovery_target_time`, `restore_command`) and compared with `pgbackrest restore`. No app code, migrations or npm dependencies.
+
+Decisions: **D1** (revised) the archive is pgBackRest's repo; native base backups go to `~/pg-backup/` outside the repo (LAB: same disk as the data — a disk loss takes both). **D2** `archive_mode = on` (already). **D3** no primary restart needed so far (`archive_command`/`summarize_wal` are reloadable). **D4** restores go to a throwaway cluster on :5440; the primary and the app are never touched by a drill.
+
+- [x] C0 recon — `scripts/c0-backup-recon.sql` → `docs/perf/runs/c0-backup-recon.txt` (owner, 2026-12-14)
+- [x] C1 audit (owner, 2026-12-14; `backup.md` → C1: only an 18-month-old backup, 1381 WAL segments 1.0 GB, verify ok, retention never ran) — original item: `pgbackrest info` / version / log, what `archive-push` does (compression, checksum, no overwrite, sync vs async), archive size vs WAL written (the `archive_timeout` padding); drill (later, approval): broken archiving → WAL piles up in `pg_wal`
+- [x] C2 (owner, 2026-12-14; `backup.md` → C2: pgBackRest full 12.1 s 976 → 194 MB; pg_basebackup 13.7 s; PG 17 can't verify tar → use `-Fp`; guide `docs/backup-restore.md`) — original item: native `pg_basebackup` (tar, manifest, fast checkpoint) + `pg_verifybackup`, and `pgbackrest backup`; size and duration of both
+- [x] C3 (owner, 2026-12-14; `backup.md` → C3): (a) pgBackRest PASS, RTO 3.2 s; (b) native PASS, RTO 2.2 s; finding: the replayed lock of the stop transaction blocks reads of that table while paused — original item: PITR drill on :5440, database `pitr_drill` (not `nebula`): note T, "accidental" `DROP TABLE`; (a) native: base backup + `recovery.signal` + `restore_command = pgbackrest archive-get` + `recovery_target_time = T`; (b) `pgbackrest restore --type=time`; table back in both; RTO and real RPO
+- [x] C4 (owner, 2026-12-14; `backup.md` → C4): PASS — native incremental 0.8 s / 58 MB vs pgBackRest file-level incr 6.8 s / 198 MB → 62.5 MB; combine 2.3 s; `summarize_wal` now on. Open: pgBackRest block incremental (`repo1-block`) — original item: incremental: PG 17 (`summarize_wal=on`, `pg_basebackup --incremental`, `pg_combinebackup`) vs pgBackRest diff/incr
+- [x] C5 (2026-12-14; `backup.md` → C5): 4 archiving alerts, 13 promtool cases; drill: `PgWalArchivingFailing` pending +4.5 min, firing +6.6 min after the break, backlog drained in 23 s after the fix; defect fixed (`PgWalArchiveStale` duplicated Failing). Open: `pg_wal` growth / `PgWalDirectoryLarge` and `PgWalArchiveStale` never seen live; retention check after the next full
+- [x] Retention check (owner, 2026-12-14; `backup.md` → Retention): third full → June 2025 set + old WAL expired in 0.48 s, archive 1.2 GB → 124 MB; PITR window now from 2026-12-14 18:16. Open: no backup schedule
+- [ ] C6 (optional) offsite repo (MinIO as pgBackRest `repo2`, S3 type) + restore from it
+
+Production mapping (→ `docs/progress/cloud.md` at the end): RDS automated backups + PITR do C1–C3; RPO/RTO, retention and restore tests are still ours to define and prove.
+
+#### Open at closure
+- **No backup schedule:** fulls/incrs only by hand; the PITR window is "2 fulls back" and replay time grows with WAL since the last backup — a launchd job (+ an alert on the age of the newest backup) is the missing piece.
+- **C6 offsite** not done: repo, archive and data on one disk (`LAB:`); pgBackRest `repo2` on MinIO (P11) is the candidate. `cipher: none`.
+- Full loss of the primary (`docs/backup-restore.md` §6: restore in place, re-clone the replicas, app cache) never drilled.
+- Alerts never seen live: `PgWalArchiveStale` (blind without a connected standby), `PgWalDirectoryLarge`, `PgArchiverMetricsMissing`; detection delay of `PgWalArchivingFailing` is ~6.6 min by design.
+- pgBackRest block incremental (`repo1-block` + `repo1-bundle`) not tried; the 58 MB of the native incremental not split into blocks vs streamed WAL.
+- No `archive-push` log file in the pgBackRest log directory (cause unknown); `data_checksums = off`; foreign `repmgr/` tree (225 files) inside the data directory is copied into every backup.
+- Native backups under `~/pg-backup/` (C2–C4, several GB) are the owner's to remove.

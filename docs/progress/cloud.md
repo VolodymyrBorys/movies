@@ -423,3 +423,20 @@ rm infra/envs/aws-emulated/*.tfplan infra/envs/kind/*.tfplan
 - Deletion protections that must be set deliberately: RDS `deletion_protection` + `skip_final_snapshot` (a final snapshot keeps costing), Secrets Manager recovery window, S3 `force_destroy` for non-empty buckets, KMS key deletion window (7–30 days, billed meanwhile).
 - Outside any state: CloudWatch log groups created by services, EBS snapshots, ECR images, Elastic IPs left unassociated.
 - Proof of "nothing billable": tag every resource (`default_tags` in the provider) and list by tag (`aws resourcegroupstaggingapi get-resources --tag-filters Key=project,Values=movies`) + Cost Explorer the next day; Tofu's empty state proves only what Tofu knew about.
+
+## 14. Backup + PITR: lab vs RDS (phase C, 2026-12-14)
+
+What phase C proved locally (`docs/progress/backup.md`) and what the managed service would take over (decision in §11: PostgreSQL → RDS).
+
+| Concern | Lab (proved in C) | RDS |
+| --- | --- | --- |
+| WAL archiving | pgBackRest `archive-push`, `archive_timeout = 60 s` → RPO ≤ ~1 min; alerts `PgWalArchivingFailing` (seen live, ~6.6 min to fire) | continuous transaction-log backup to S3 every ~5 min → RPO ~5 min (AWS docs value, unverified here); not configurable |
+| Base backups | by hand (`pgb --type=full`, `pg_basebackup`); **no schedule** | automated daily snapshot in a backup window + manual snapshots |
+| Retention | `repo1-retention-full=2` → window = 2 fulls back (proved: 18 months of WAL expired in 0.5 s) | backup retention period 0–35 days; manual snapshots kept until deleted |
+| PITR | restore a copy to :5440, target time, pause, inspect, promote (RTO 2–3 s for 1.2 GB + fresh backup) | restore creates a **new instance** (new endpoint) at a time in the retention window; RTO = instance creation + replay (minutes, size-dependent) — then the app must be re-pointed |
+| Incremental | PG 17 block-level / pgBackRest file-level (C4) | snapshots are incremental at the storage level (EBS) — invisible to the user |
+| Verify | `pgb verify`, `pg_verifybackup`, restore drill | nothing to verify by hand — but a restore drill is still the only proof (and the only RTO number) |
+| Offsite / encryption | not done (one disk, `cipher: none`) | S3 in-region by default; cross-region automated backups + KMS encryption as options |
+
+What stays ours with RDS: choosing RPO/RTO targets, the retention period, regular restore drills (a restored instance + data checks), the "accidental DELETE" procedure — RDS restores whole instances, so pulling rows back into the live DB (`docs/backup-restore.md` §3 step 6, incl. cache/ETag consistency) is the same work. Not emulated: Moto (P11) does not model RDS backups/PITR.
+

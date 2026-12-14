@@ -161,3 +161,8 @@ Findings:
 1. Retention works as configured once there are more fulls than `retention-full`: the June 2025 set and 18 months of WAL went in < 0.5 s. **The PITR window now starts at 2026-12-14 18:16** — nothing earlier is restorable (accepted by the owner before the run).
 2. The window is "2 fulls back", so its length depends on how often a full is taken — still no schedule (open item). Incr/diff backups of the oldest full are expired with it.
 3. `--type=full` took 19.5 s for 1.2 GB (12.1 s for 976 MB in C2): roughly linear in the cluster size, one gzip process.
+
+## Closure (2026-12-14, owner: "close phase C")
+
+Proved: a restore to the moment before an accidental `DROP` works by both paths (pgBackRest 3.2 s, native 2.2 s, for 1.2 GB with a fresh backup); RPO bounded by `archive_timeout` (60 s) and the archive keeps up (pushed 1.1 s after a switch, a 20-segment backlog drained in 23 s); broken archiving is detected (`PgWalArchivingFailing`, ~6.6 min); retention removes old backups and WAL; PG 17 incrementals are block-level. Production mapping: `docs/progress/cloud.md` §14. Open items: `docs/learning/phases.md` → Phase C "Open at closure" — first of all **a backup schedule** (without it the RTO numbers above do not hold: replay grows with the age of the newest backup).
+
