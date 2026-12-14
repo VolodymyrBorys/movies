@@ -18,6 +18,7 @@ _Code is the source of truth. Phase plans are **plans**, not a description of wh
 | `docs/progress/<topic>.md` | Technical source of truth per topic (`messaging`, `rag`, `postgres`, `observability`, `tracing`, `agent`, `kubernetes`, `cloud`, `auth`, `ui`, `backup`); perf: `docs/perf/baseline.md` | when the task needs it |
 | `docs/system-overview.md` | Explainer (Ukrainian): whole system — functionality, read/write paths, outbox, live updates, replicas, Redis, broker, RAG, auth, observability, load results, failure table | no (for humans) |
 | `docs/backup-restore.md` | How-to (Ukrainian): PostgreSQL backups (pgBackRest + native), PITR restore to :5440, returning lost rows, full-loss procedure | when backing up / restoring |
+| `docs/video.md` | Explainer (Ukrainian): video playback, watch progress, uploads — flows, endpoints, config, failure handling, drills (phase V) | no (for humans) |
 | `docs/running.md` | How to run: host vs kind mode, one-worker rule, configuration switches, symptoms → cause | when starting/configuring processes |
 | `docs/practices.md` | Rollout practices: expand/contract migrations, locks, backfills, deploying changed code; the rollout in progress (board rank) | before a schema change or a rollout |
 | `docs/sessions/archive/` | Past session logs, roadmap snapshot | no (history only) |
