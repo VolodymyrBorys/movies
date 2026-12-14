@@ -3,38 +3,39 @@
 Last session only; rewritten on each save. Previous checkpoints: `docs/sessions/archive/` (history, not read at session start).
 "owner" = verified by the repository owner outside the assistant sandbox. Plan: `docs/learning-roadmap.md`, active phase: `docs/learning/current-phase.md`; per-topic details: `docs/progress/`.
 
-## 2026-12-14 (session 44) · Live board B6/B7 + two gap-detection fixes, phase C Backup + PITR closed, phase V planned
+## 2026-12-14 (session 45) · Phase V: playback, watch progress, uploads
 
-Branch `board-live` (checked out). Commits: `e9691fb` B6, `cc32b9e` drill script, `7b0166b` docs, `7c80d2c` gap fixes — **pushed by the owner up to here, CI green, no PR yet**; not pushed: `4aa9786` B7 results + practices §2.1, `f8dac29` drill marks, `c8c23b2` C0–C2 + guide, `ce75934` C3, `42a43f1` C5, `c60646a` C4, `ffa9d82` retention, `6ea0149` phase C closure, plus this save (uncommitted). Owner's, untouched: three `docs/perf/runs/2026-12-13T1*-search-contention.json`, two `…-board-fanout-{redis,api}-restart.json` (runs without a disruption — delete or keep).
+Branch `video-v1` (created by the owner from `board-live` at `79373bb`). Commits: `c942037` V1.1–V1.2, `a90278f` V1.3, `f775031` V1.6, `00aaf03` CLAUDE.md current state (V1), `2e193f3` V1.4, `62bd980` V2.1, `2e712d8` V2.1 checks, `a48b344` `docs/video.md`, plus the session 45 save commit. **Not pushed by the assistant** (no GitHub credentials in the sandbox) → owner pushes. Deleted at the owner's request (unreferenced): the three invalid `2026-12-13T1{3-42,4-12,4-42}*-search-contention.json` runs and the two `2026-12-14T12-0*-board-fanout-{redis,api}-restart.json` runs without a disruption. Owner's, untouched: `.env.example` (modified, unreadable in the sandbox).
 
 ### Completed
-- Live board B6 (alerts, inhibition, Grafana row, runbooks) and B7 fan-out drill (`docs/progress/ui.md` → "Live board", "B7 fan-out drill"); live board closed with open items → `phases.md` → "Selected open items round".
-- Two production bugs found by the first int-test run, fixed in `7c80d2c` (`ui.md` → "Bugs found by the first int-test run").
-- `docs/system-overview.md` (Ukrainian explainer of the whole system).
-- Phase C Backup + PITR, C0–C5 + retention, closed with open items (`docs/progress/backup.md`, how-to `docs/backup-restore.md`, `phases.md` → Phase C, `cloud.md` §14).
-- Phase V Video playback planned; D1–D5 approved; V1 plan written, decisions V1-a…d pending (`current-phase.md`).
+- V1 video playback on the host: sample video + MinIO bucket/reader (`scripts/media/`), `GET /v1/movies/:id/playback` (presigned, local signing), `VideoPlayer` with refresh on expiry, dev proxy `/movies-media`; V1.4 drill passed (owner).
+- V1.6 server-side watch progress (`playback_progress`, `GET/PUT/DELETE /v1/movies/:id/progress`, "Continue from m:ss").
+- V2.1 browser uploads (admin): `media_assets`, presigned multipart, `ListParts` check, `video.uploaded` in the same transaction, `media.transcode` declared, stale cleanup, writer identity, `VideoUploader` + `UploadRunner`.
+- `docs/video.md` (Ukrainian walkthrough + drills), `docs/progress/media.md` (decisions, failure modes, verification).
 
-### Decisions (owner unless noted)
-- Live board gap rule: `Last-Event-ID` < `recorded-first-entry-id` and `entries-added` > `length` (assistant; `max-deleted-entry-id` is XDEL-only); a failed catch-up = reset `catchup_failed`.
-- A new side effect in a shared outbox handler ships to every consumer before anything relies on it (option A, `docs/practices.md` §2.1).
-- Phase C: keep the owner's pgBackRest as system of record, study restore natively (option A); D1 archive = pgBackRest repo, native backups `~/pg-backup/`; restores only on :5440; `summarize_wal` turned on (stays on).
-- Phase V: D1 synthetic `ffmpeg` video, D2 MinIO from P11 with own bucket/user, D3 `@aws-sdk/*` + `hls.js` + `ffmpeg`, D4 `media_assets` table + outbox, D5 V1–V4 (V5 optional).
+### Decisions (owner unless noted; reasons in `docs/progress/media.md`)
+- V1-a…d: same-origin proxy, viewer+, TTL 15 min + refresh, `mc` script (not OpenTofu).
+- Watch progress on the server (option B), ordered by `session_id`/`seq`, no app rate limit.
+- V2-a…e: admin uploads, parts from `ListParts`, outbox event now with a consumer-less queue, sample stays until V3, ≤ 2 GiB / 16 MiB parts.
+- Assistant: expiry judged on the browser clock from `expiresInSeconds`; SDK checksum defaults `WHEN_REQUIRED` (else unsigned-by-browser headers → 403); reporter armed only after the resume seek; stale cleanup DB-only (MinIO `stale_uploads_expiry=24h`).
 
 ### Verification
-- Assistant: `npx tsc -p .` OK after each change; `npx vitest run src/modules/movies/` 121 passed; route/metrics-server tests fail in the sandbox only with `listen EPERM`; promtool: all rule files + 10 test files green, new rules mutation-checked (board, archiving); `bash -n` of the drill scripts.
-- Owner: board int tests + route-protection green, CI green on the push; B7 run 1 (21/60 writes lost to old-build kind consumers) and run 2 host-only (11 940/11 940, p95 923 ms, 0 resets); C1 `pgb verify` OK; C3 PITR PASS both paths (RTO 3.2 s / 2.2 s); C4 PASS; C5 drill (`PgWalArchivingFailing` firing +6.6 min, resolved 23 s after the fix); retention (archive 1.2 GB → 124 MB).
-- **Not verified:** B7 Redis/API restart drills (marks never triggered), live board in kind (old image) and two browsers; `catchup_failed` path; `PgWalArchiveStale`/`PgWalDirectoryLarge`/`PgArchiverMetricsMissing` live; backup schedule, C6 offsite, full-loss restore; phase V: nothing run yet.
+- Assistant: `npx tsc -p .` and web `tsc` (app + spec) OK after each step; `eslint`/`prettier` on changed web files; vitest unit — media config 28, playback-url (SigV4 recomputed with `node:crypto`), progress validation, upload service 19, upload storage 9, topology 20; full `npx vitest run` fails only in 14 route/server files with `listen EPERM`; `bash -n` of the media scripts.
+- Owner: `make-sample.sh` (63 MB, faststart OK), `setup-minio.sh` all PASS (reader + writer), migrations `1797276516843` and `1797277908352` on the app DB, route tests (`movie-playback`, `movie-progress`, `media-uploads`, `route-protection`), integration (`progress.int.test.ts`, `media-assets.int.test.ts`), `ng test`; live `curl` (206/200/403 tampered/403 expired/403 unsigned); V1.4 browser drill; V2.1 browser upload of the sample, `video.uploaded` queued in `media.transcode`.
+- **Not verified:** V2.2 (1 GB, pause/resume, reload, offline, cancel); V1.4 p.5 (play vs pause after an automatic refresh) and p.11 (`n_tup_hot_upd` on the app DB) not reported; kind (V1.5); `mc stat` denial as the reader (cause unknown).
 
 ### Known issues / carried over
-- kind runs `board-rank.1` (no live-board producer) and canary `p9.5`: both steal outbox events (§2.1). The owner scaled kind API + canary to 0 (and possibly deleted the HPA) for B7 run 2 — restore with a new image via `deploy.sh`.
+- `video-v1` and the 9 unpushed `board-live` commits under it: push + PR `board-live` → `master` first (owner).
+- kind still on `board-rank.1` (no live-board producer, no media) and canary `p9.5`; API + canary possibly scaled to 0 for B7 run 2 — redeploy via `deploy.sh` with a new image (owner).
+- `.env.example`: add the `MEDIA_*` names (owner; the sandbox cannot read it).
+- `ffmpeg` (Homebrew) without libfreetype; `minio-mc` deprecated (disabled 2027-07-17).
+- Angular CLI does not start in the sandbox (`~/.angular-config.json`); route tests need local ports → owner-run.
 - `git switch` fails in the sandbox (`.env.example`) → branches in the owner's terminal.
-- CLAUDE.md "Current state" outdated (board, live board, CI integration, nginx, phase C, phase V) — update proposed in sessions 43/44, not applied.
-- Native backups under `~/pg-backup/` (C2–C4, several GB) to remove (owner); `repmgr/` inside the PG data directory; no `archive-push` log file (cause unknown).
-- From session 43: dead code after the rank contract; `npm audit` (1 high) not analysed; Grafana list-cache panels miss `movies_board`; HOT/EXPLAIN after the backfill.
-- Older: canary log-header check, route tests after the logger change, `k8s:validate`; Prometheus recreate for `ReviewJobsReconciled`/`EnvoyMetricsMissing` (owner said docker + Prometheus were updated this session — not confirmed for those two); UI review draft + P10.7 f/g in the browser; `*.tfplan` to delete; limits per process; reconciled messages without trace context; `/healthz`/`/readyz` public via Envoy.
+- From session 44: native backups under `~/pg-backup/` to remove; `repmgr/` in the PG data dir; no `archive-push` log; B7 restart drills; `catchup_failed` path; 3 archiving alerts unseen live; backup schedule, C6 offsite, full-loss drill.
+- From session 43 and older: dead code after the rank contract; `npm audit` (1 high) not analysed; Grafana list-cache panels miss `movies_board`; HOT/EXPLAIN after the backfill; canary log-header check; `k8s:validate`; Prometheus recreate for `ReviewJobsReconciled`/`EnvoyMetricsMissing`; UI review draft + P10.7 f/g in the browser; `*.tfplan` to delete; limits per process; reconciled messages without trace context; `/healthz`/`/readyz` public via Envoy.
 
 ### Next steps
-1. Owner: V1.0 recon (3 commands in `current-phase.md`) + decide V1-a…d.
-2. Assistant: record the decisions, V1.1 (`scripts/media/`: sample video, `mc` setup), then V1.2 API.
-3. Owner: push the unpushed commits, open PR `board-live` → `master`; kind on a new image (API + canary + `movies-web`), restore replicas/HPA.
-4. Owner: approve or edit the CLAUDE.md "Current state" update (proposed below in this session's summary).
+1. Owner: push `video-v1` (and `board-live`), PR `board-live` → `master`.
+2. Owner: V2.2 drill (`docs/video.md` §10, 1 GB file command there); report p.5/p.11 from V1.4 if known.
+3. Assistant: V3 plan (transcoding consumer, HLS ladder, new `media_assets` states, `ffmpeg` in the worker image) for owner approval.
+4. Owner: approve or edit the proposed CLAUDE.md "Current state" update for V2 (session 45 summary).
