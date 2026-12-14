@@ -3,14 +3,15 @@
 Last session only; rewritten on each save. Previous checkpoints: `docs/sessions/archive/` (history, not read at session start).
 "owner" = verified by the repository owner outside the assistant sandbox. Plan: `docs/learning-roadmap.md`, active phase: `docs/learning/current-phase.md`; per-topic details: `docs/progress/`.
 
-## 2026-12-14 (session 41) · `x-canary` restriction implemented (option A), drill p10-6-c precondition fixed
+## 2026-12-14 (session 41) · `x-canary` restriction implemented (option A), verified in kind, Phase 10 item 2 closed; drill p10-6-c precondition fixed
 
-Branch `p3-session-27-save`. Commits: `c3f8a69` (x-canary restriction + CLAUDE.md line), `9211c01` (drill c precondition), this save. Not pushed: the branch is 5 commits ahead of `origin` before this save (session 39–40 saves + this session). Untracked/modified, owner's (not touched): `.env.example` (unreadable in the sandbox); three invalid k6 summaries `docs/perf/runs/2026-12-13T1{3-42-48,4-12-01,4-42-55}*-search-contention.json` (keep or delete — owner).
+Branch `p3-session-27-save`. Commits: `c3f8a69` (x-canary restriction + CLAUDE.md line), `9211c01` (drill c precondition), `1c5f7e1` (first save), `00ec3ef` (live results, item 2 closed, k6 summary `…06-58-16-174Z-rollout-p10-6-b.json`), this save. Not pushed: the branch is 7 commits ahead of `origin` before this save (session 39–40 saves + this session). Untracked/modified, owner's (not touched): `.env.example` (unreadable in the sandbox); three invalid k6 summaries `docs/perf/runs/2026-12-13T1{3-42-48,4-12-01,4-42-55}*-search-contention.json` (keep or delete — owner).
 
 ### Completed
 - `x-canary` restriction, option A, steps 1–6 of `phases.md` → Phase 10 item 2 (`c3f8a69`): SecurityPolicy `movies-api-canary-key` (`apiKeyAuth` on rule `canary-header`, header `x-canary-key`, `sanitize: true`, Secret `movies/canary-access-keys`), BTP `movies-api-canary` (local 10 req/s per match), `LOG_REDACT` + `x-canary-key` + unit test, `scripts/lib/canary-key.sh`, drills b/c send the key, new `drills/p10-x-canary-key.sh`; docs `docs/progress/kubernetes.md` → "`x-canary` restriction", CLAUDE.md P10.6 line (owner-approved).
 - `drills/p10-6-c-retry-get.sh`: rule-order precondition = prefix of the 5 indexed rules (was an exact 4-name match, stale since `events`/`metrics-deny`) (`9211c01`).
 - Session-40 checkpoint archived to `docs/sessions/archive/2026-12.md` (append verified with `cmp`).
+- Owner applied and verified the restriction in kind (`drills/p10-6-b-timeouts.sh`, `drills/p10-x-canary-key.sh` ×2 incl. `FAIL_CLOSED=1`); results recorded (`00ec3ef`) → `docs/progress/kubernetes.md` → "`x-canary` restriction"; Phase 10 item 2 closed; CLAUDE.md line updated.
 
 ### Decisions (owner)
 - Rate limit on `canary-header`: 10 req/s per match (effective 70 over 7 matches).
