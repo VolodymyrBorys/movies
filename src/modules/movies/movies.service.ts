@@ -98,6 +98,8 @@ export class MovieService {
    * One board column (GET /v1/movies?status=&sort=rank). Cached like the list and under the
    * SAME list version key: every movie write (incl. a board move) bumps it, so one invalidation
    * covers list and board pages. Own prefix `board`: a column page never collides with a list page.
+   * v3 (B3, 2026-12-14): items gained `rank`; v2 pages (without it) are never read again and
+   * expire by their TTL.
    */
   private async getBoardColumn(
     status: MovieStatus,
@@ -114,7 +116,7 @@ export class MovieService {
     return this.cachedPage(
       "movies_board",
       (listVersion) =>
-        `movies:v2:board:v${listVersion}:status:${status}:limit:${limit}:cursor:${cursor === null ? "first" : encodeBoardCursor(cursor)}`,
+        `movies:v3:board:v${listVersion}:status:${status}:limit:${limit}:cursor:${cursor === null ? "first" : encodeBoardCursor(cursor)}`,
       (consistency) => moviesRepository.getBoardColumn(status, limit, cursor, consistency),
     );
   }
