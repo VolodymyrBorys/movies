@@ -446,7 +446,7 @@ export const boardSseSessionsTotal = new Counter({
   registers: [metricsRegistry],
 });
 
-export const BOARD_SSE_RESET_REASONS = ["trimmed", "ahead", "too_far", "redis_reconnect"] as const;
+export const BOARD_SSE_RESET_REASONS = ["trimmed", "ahead", "too_far", "redis_reconnect", "catchup_failed"] as const;
 
 export const boardSseResetsTotal = new Counter({
   name: "board_sse_resets_total",

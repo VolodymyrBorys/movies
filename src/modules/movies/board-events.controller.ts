@@ -17,8 +17,9 @@ import {
   BOARD_SSE_SETTINGS,
   BoardEventsHub,
   catchUp,
-  EMPTY_STREAM_ID,
   isStreamId,
+  parseStreamTrimInfo,
+  UNTRIMMED,
   type BoardCatchUpReader,
   type BoardResetReason,
   type BoardStreamReader,
@@ -104,23 +105,17 @@ const streamReader: BoardStreamReader = {
 };
 
 const catchUpReader: BoardCatchUpReader = {
-  async maxDeletedId() {
+  async trimInfo() {
     let reply: unknown;
     try {
-      // Raw command: the flat RESP2 reply is a field/value list; only one field is needed.
+      // Raw command; its reply shape (object / Map / flat array) is handled by parseStreamTrimInfo.
       reply = await REDIS.client.sendCommand(["XINFO", "STREAM", BOARD_EVENTS_STREAM]);
     } catch (error: unknown) {
       // No stream yet: nothing was ever trimmed.
-      if (error instanceof Error && /no such key/i.test(error.message)) return EMPTY_STREAM_ID;
+      if (error instanceof Error && /no such key/i.test(error.message)) return UNTRIMMED;
       throw error;
     }
-    if (!Array.isArray(reply)) throw new Error("XINFO STREAM: unexpected reply");
-    const index = reply.indexOf("max-deleted-entry-id");
-    const value: unknown = index >= 0 ? reply[index + 1] : undefined;
-    if (typeof value !== "string" || !isStreamId(value)) {
-      throw new Error("XINFO STREAM: no max-deleted-entry-id (Redis < 7?)");
-    }
-    return value;
+    return parseStreamTrimInfo(reply);
   },
   async range(afterId, toId, count) {
     // `(id` = exclusive start (Redis ≥ 6.2).
@@ -234,9 +229,10 @@ export const streamBoardEvents = async (req: Request, res: Response) => {
         ? { entries: [] }
         : await catchUp(catchUpReader, lastEventId, attached.cursor, BOARD_SSE_SETTINGS.maxCatchUp).catch(
             (error: unknown) => {
-              // The stream is live; a failed catch-up can't be told apart from a gap → reload.
+              // The stream is live, but a gap can't be ruled out → reload. Own reason (not
+              // `trimmed`): reporting Redis errors as trims hid two bugs on 2026-12-14.
               logger.warn({ err: error }, "Board events catch-up failed");
-              return { reset: "trimmed" as const };
+              return { reset: "catchup_failed" as const };
             },
           );
 

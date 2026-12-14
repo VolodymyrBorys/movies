@@ -2027,7 +2027,7 @@
       "id": 46,
       "type": "timeseries",
       "title": "Resets / min by reason",
-      "description": "redis_reconnect = the hub's Redis reader reconnected (expected once per open stream after a Redis restart); trimmed = the resume point was trimmed (MAXLEN ~10000) or catch-up failed; ahead = client's Last-Event-ID is newer than the stream (stream lost); too_far = > 1000 missed events. Alert BoardStreamResets: > 10 % of stream ends for 10 min.",
+      "description": "redis_reconnect = the hub's Redis reader reconnected (expected once per open stream after a Redis restart); trimmed = the resume point was trimmed (MAXLEN ~10000); catchup_failed = reading the missed entries from Redis failed (API log); ahead = client's Last-Event-ID is newer than the stream (stream lost); too_far = > 1000 missed events. Alert BoardStreamResets: > 10 % of stream ends for 10 min.",
       "datasource": {
         "type": "prometheus",
         "uid": "prometheus"

@@ -17,6 +17,7 @@ import type { BoardEvent } from "./board-events.ts";
 //   too_far — more than maxCatchUp entries missed (a reload is cheaper than the replay);
 //   redis_reconnect — the reader reconnected: entries may have been lost with a crashed Redis
 //                     (same reasoning as the list version bump on every reconnect, P4.5).
+//   catchup_failed — reading the missed entries (XINFO / XRANGE) failed: a gap can't be ruled out.
 
 export const BOARD_SSE_SETTINGS = Object.freeze({
   /** XREAD BLOCK; the reader's command timeout is set above it. */
@@ -41,7 +42,7 @@ export interface StreamEntry {
   event: BoardEvent;
 }
 
-export type BoardResetReason = "trimmed" | "ahead" | "too_far" | "redis_reconnect";
+export type BoardResetReason = "trimmed" | "ahead" | "too_far" | "redis_reconnect" | "catchup_failed";
 
 /** Redis entry id "<ms>-<seq>". */
 const STREAM_ID = /^(\d{1,20})-(\d{1,20})$/;
@@ -168,22 +169,69 @@ export class BoardEventsHub {
   }
 }
 
+/** Head trim state of the stream, from XINFO STREAM (Redis ≥ 7). */
+export interface StreamTrimInfo {
+  /** `recorded-first-entry-id`: the oldest entry still in the stream ("0-0" when empty). */
+  firstId: string;
+  /** `entries-added` − `length`: entries removed so far (we never XDEL: only the MAXLEN trim). */
+  removed: number;
+}
+
+/** No stream (never written, or lost): nothing was ever trimmed. */
+export const UNTRIMMED: StreamTrimInfo = Object.freeze({ firstId: EMPTY_STREAM_ID, removed: 0 });
+
 /** Shared-client reads for one connection's catch-up. */
 export interface BoardCatchUpReader {
-  /**
-   * XINFO STREAM `max-deleted-entry-id` (Redis ≥ 7): the greatest id ever removed by the MAXLEN
-   * trim, "0-0" if none (or no stream). Entries were lost for a client iff this id > its
-   * Last-Event-ID. (The oldest remaining id is no such signal: a client that saw `ready` on an
-   * empty stream is older than every later entry without having missed anything.)
-   */
-  maxDeletedId(): Promise<string>;
+  trimInfo(): Promise<StreamTrimInfo>;
   /** Entries with afterId < id <= toId, at most count. */
   range(afterId: string, toId: string, count: number): Promise<StreamEntry[]>;
 }
 
+/**
+ * The head trim state from a raw `XINFO STREAM` reply. node-redis 6 hands `sendCommand`
+ * replies back mapped: a plain object (seen with Redis 8.10, int test 2026-12-14), a `Map`
+ * (RESP3 type mapping) or the flat RESP2 field/value array — all three are accepted. Throws
+ * when a field is missing (Redis < 7) or malformed.
+ */
+export function parseStreamTrimInfo(reply: unknown): StreamTrimInfo {
+  let field: (name: string) => unknown;
+  if (Array.isArray(reply)) {
+    field = (name) => {
+      // Field names sit at even positions; a value equal to a name must not match.
+      for (let i = 0; i + 1 < reply.length; i += 2) if (reply[i] === name) return reply[i + 1];
+      return undefined;
+    };
+  } else if (reply instanceof Map) {
+    field = (name) => reply.get(name);
+  } else if (typeof reply === "object" && reply !== null) {
+    field = (name) => (reply as Record<string, unknown>)[name];
+  } else {
+    throw new Error("XINFO STREAM: unexpected reply");
+  }
+
+  const firstId = field("recorded-first-entry-id");
+  const added = Number(field("entries-added"));
+  const length = Number(field("length"));
+  if (typeof firstId !== "string" || !isStreamId(firstId) || !Number.isInteger(added) || !Number.isInteger(length)) {
+    throw new Error("XINFO STREAM: no recorded-first-entry-id / entries-added / length (Redis < 7?)");
+  }
+  return { firstId, removed: Math.max(0, added - length) };
+}
+
 export type CatchUpResult = { entries: StreamEntry[] } | { reset: BoardResetReason };
 
-/** Replays (lastEventId, cursor] or says why the client must reload instead. */
+/**
+ * Replays (lastEventId, cursor] or says why the client must reload instead.
+ *
+ * Gap detection (fixed 2026-12-14): the MAXLEN trim removes a PREFIX of the stream, and Redis
+ * does not record trimmed ids in `max-deleted-entry-id` (only XDEL does — int test: after
+ * XTRIM it stayed 0-0, so a client silently missed the trimmed events). A client at L can have
+ * lost entries only if L itself is gone: L < `recorded-first-entry-id` and something was
+ * removed. Exact for L = 0-0 (`ready` on an empty stream: every removed entry came after it).
+ * For a real entry id it is conservative: if L was exactly the last trimmed entry nothing
+ * after it is missing, but the client still reloads — a spare reload, never a silent gap.
+ * LAB: relies on the stream never seeing XDEL (only XADD … MAXLEN ~).
+ */
 export async function catchUp(
   reader: BoardCatchUpReader,
   lastEventId: string,
@@ -194,7 +242,8 @@ export async function catchUp(
   if (order === 0) return { entries: [] };
   if (order > 0) return { reset: "ahead" };
 
-  if (compareStreamIds(await reader.maxDeletedId(), lastEventId) > 0) return { reset: "trimmed" };
+  const trim = await reader.trimInfo();
+  if (trim.removed > 0 && compareStreamIds(lastEventId, trim.firstId) < 0) return { reset: "trimmed" };
 
   const entries = await reader.range(lastEventId, cursor, maxCatchUp + 1);
   if (entries.length > maxCatchUp) return { reset: "too_far" };

@@ -459,7 +459,8 @@ Live board events (write → publish to `movies:board:events`) have p95 > 5 s fo
 More than 10 % of live board SSE streams ended with `reset` for 10 min (> 3 resets per 5 min; B6). Each reset makes the client reload the board — one board read per viewer, cache permitting. A single burst after a Redis restart (`redis_reconnect`, once per open stream) is expected and does not fire. Inhibited by `RedisDown`.
 1. Dashboard row "Live board" → "Resets / min by reason":
    - `redis_reconnect` repeating → the hub's reader keeps reconnecting: Redis flapping or the blocking connection being killed (`timeout` in Redis config, a proxy idle timeout). API log "Board events read failed; retrying".
-   - `trimmed` → clients resume from ids already trimmed (MAXLEN ~10000): write rate × reconnect gap exceeds the stream length, or catch-up reads fail (API log "Board events catch-up failed").
+   - `trimmed` → clients resume from ids already trimmed (MAXLEN ~10000): write rate × reconnect gap exceeds the stream length.
+   - `catchup_failed` → reading the missed entries (`XINFO STREAM` / `XRANGE` on the shared client, 100 ms timeout) failed: API log "Board events catch-up failed" with the error; usually Redis slow/unreachable (`CacheErrors` too), otherwise a reply-format change after a Redis/node-redis upgrade (`parseStreamTrimInfo`).
    - `ahead` → the stream was lost/recreated (Redis restarted without persistence, `DEL`): ids restarted below what clients hold. Expect one round, then normal; repeating = something deletes the key.
    - `too_far` → clients away long enough to miss > 1000 events (sleeping laptops at a high write rate); harmless unless constant.
 2. Resets should not loop: after `reset` the UI reconnects without `Last-Event-ID` (`web/src/app/core/api/board-events-api.ts`); a loop means a client that keeps the old id (custom client, old UI build).
