@@ -24,6 +24,28 @@
   </div>
 }
 
+@if (liveStatus() !== 'off') {
+  <p
+    class="text-muted mb-2 flex items-center gap-1 text-xs"
+    aria-live="polite"
+    data-testid="board-live"
+  >
+    <span
+      class="inline-block h-2 w-2 rounded-full"
+      [class.bg-green-500]="liveStatus() === 'live'"
+      [class.bg-gray-400]="liveStatus() !== 'live'"
+      aria-hidden="true"
+    ></span>
+    {{
+      liveStatus() === 'live'
+        ? 'Live'
+        : liveStatus() === 'connecting'
+          ? 'Connecting…'
+          : 'Reconnecting… changes by others appear after reconnect'
+    }}
+  </p>
+}
+
 @if (saving()) {
   <p class="text-muted mb-2 text-sm" aria-live="polite">Saving…</p>
 }

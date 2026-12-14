@@ -3,6 +3,7 @@ import { Component, DestroyRef, computed, inject, signal } from '@angular/core';
 import { RouterLink } from '@angular/router';
 import type { Subscription } from 'rxjs';
 import { ApiError } from '../../core/api/api-error';
+import { BoardEventsApi, type BoardLiveEvent } from '../../core/api/board-events-api';
 import {
   MOVIE_STATUSES,
   type BoardPosition,
@@ -12,6 +13,7 @@ import {
 import { MoviesApi } from '../../core/api/movies-api';
 import { AuthStore } from '../../core/auth/auth-store';
 import { StatusBadge } from '../../shared/ui/status-badge';
+import { applyLiveEvent, type LiveBoardEvent } from './board-live';
 import {
   SAVE_RETRY_CONFIG,
   isUncertainSaveError,
@@ -20,6 +22,11 @@ import {
 } from './save-retry';
 
 export const BOARD_PAGE_SIZE = 20;
+/** Without `ready` by then (slow or failing stream), the board loads without live updates. */
+export const BOARD_LIVE_READY_TIMEOUT_MS = 3_000;
+
+/** off = anonymous or no access; live = events flowing; reconnecting = the stream dropped. */
+export type BoardLiveStatus = 'off' | 'connecting' | 'live' | 'reconnecting';
 
 interface Column {
   cards: MovieListItem[];
@@ -51,6 +58,13 @@ const emptyColumn = (): Column => ({ cards: [], nextCursor: null, loading: false
  * 404, 403) the board reloads from the server instead of undoing locally — other cards may have
  * changed too. Uncertain outcomes (network/5xx) are retried with the same key, then offered as
  * "Retry" (applied at most once).
+ *
+ * Live updates (B5, signed-in users; protocol: src/modules/movies/board-events.controller.ts):
+ * the stream opens first and the columns load on its `ready`, so no change between "loaded" and
+ * "live" is missed. Events are snapshots with a version (board-live.ts). They wait in a queue
+ * while a move is saving or uncertain or a column is loading, then apply in order — a queued
+ * event never lands on top of an optimistic card or a half-loaded column. `reset` → reload on the
+ * next `ready`. Lost stream → "Reconnecting…", the board stays usable as a static one.
  */
 @Component({
   selector: 'app-movie-board',
@@ -79,14 +93,83 @@ export class MovieBoard {
     () => !this.canEdit() || this.saving() || this.pending() !== null,
   );
 
+  protected readonly liveStatus = signal<BoardLiveStatus>('off');
+
   private readonly requests = new Map<MovieStatus, Subscription>();
+  private readonly boardEvents = inject(BoardEventsApi);
+  private live: Subscription | null = null;
+  private readyTimer: ReturnType<typeof setTimeout> | null = null;
+  private liveQueue: LiveBoardEvent[] = [];
+  /** The next `ready` reloads the columns (first connect, after `reset`). */
+  private reloadOnReady = true;
+  private loadedOnce = false;
 
   constructor() {
-    this.loadAll();
     inject(DestroyRef).onDestroy(() => {
       // Column reads are cancelled; a PATCH in flight is not (it may still commit).
       for (const request of this.requests.values()) request.unsubscribe();
+      this.live?.unsubscribe();
+      if (this.readyTimer !== null) clearTimeout(this.readyTimer);
     });
+    // Session known (the usual case: guards/header resolved it) → decide now; else after `me`.
+    if (this.auth.resolved()) this.start();
+    else void this.auth.ensureLoaded().then(() => this.start());
+  }
+
+  private start(): void {
+    if (!this.auth.isLoggedIn()) {
+      this.loadAll(); // anonymous: static board (the stream is viewer+)
+      return;
+    }
+    this.liveStatus.set('connecting');
+    this.readyTimer = setTimeout(() => {
+      if (!this.loadedOnce) this.loadAll();
+    }, BOARD_LIVE_READY_TIMEOUT_MS);
+    this.live = this.boardEvents.stream().subscribe({
+      next: (event) => this.onLiveEvent(event),
+      error: () => {
+        // 401/403: no live access — keep (or show) the static board.
+        this.liveStatus.set('off');
+        if (!this.loadedOnce) this.loadAll();
+      },
+    });
+  }
+
+  private onLiveEvent(event: BoardLiveEvent): void {
+    switch (event.type) {
+      case 'ready':
+        this.liveStatus.set('live');
+        if (this.readyTimer !== null) {
+          clearTimeout(this.readyTimer);
+          this.readyTimer = null;
+        }
+        if (this.reloadOnReady) {
+          this.reloadOnReady = false;
+          this.liveQueue = [];
+          this.loadAll();
+        }
+        return;
+      case 'reset':
+        this.reloadOnReady = true;
+        return;
+      case 'disconnected':
+        this.liveStatus.set('reconnecting');
+        if (!this.loadedOnce) this.loadAll();
+        return;
+      default:
+        this.liveQueue.push(event);
+        this.flushLive();
+    }
+  }
+
+  /** Applies queued live events unless a move or a column load is in progress. */
+  private flushLive(): void {
+    if (this.liveQueue.length === 0 || this.saving() || this.pending() !== null) return;
+    const columns = this.columns();
+    if (MOVIE_STATUSES.some((status) => columns[status].loading)) return;
+    const queued = this.liveQueue;
+    this.liveQueue = [];
+    this.columns.set(queued.reduce((cols, event) => applyLiveEvent(cols, event), columns));
   }
 
   protected loadMore(status: MovieStatus): void {
@@ -201,6 +284,7 @@ export class MovieBoard {
               },
             };
           });
+          this.flushLive();
         },
         error: (error: unknown) => {
           this.saving.set(false);
@@ -219,6 +303,7 @@ export class MovieBoard {
   }
 
   private loadAll(): void {
+    this.loadedOnce = true;
     for (const status of MOVIE_STATUSES) {
       this.columns.update((cols) => ({ ...cols, [status]: emptyColumn() }));
       this.fetch(status, undefined);
@@ -236,7 +321,7 @@ export class MovieBoard {
         ...(cursor === undefined ? {} : { cursor }),
       })
       .subscribe({
-        next: (page) =>
+        next: (page) => {
           this.columns.update((cols) => ({
             ...cols,
             [status]: {
@@ -245,9 +330,13 @@ export class MovieBoard {
               loading: false,
               error: null,
             },
-          })),
-        error: (error: unknown) =>
-          this.patchColumn(status, { loading: false, error: describeLoadError(error) }),
+          }));
+          this.flushLive();
+        },
+        error: (error: unknown) => {
+          this.patchColumn(status, { loading: false, error: describeLoadError(error) });
+          this.flushLive();
+        },
       });
     this.requests.set(status, request);
   }

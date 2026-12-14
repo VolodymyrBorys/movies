@@ -1,7 +1,9 @@
 import { HttpTestingController, type TestRequest } from '@angular/common/http/testing';
 import { type ComponentFixture, TestBed } from '@angular/core/testing';
 import { provideRouter } from '@angular/router';
+import { Subject, concat, of } from 'rxjs';
 import type { MovieListItem, MoviePage, MovieStatus, SessionUser } from '../../core/api/api.types';
+import { BoardEventsApi, type BoardLiveEvent } from '../../core/api/board-events-api';
 import { AuthStore } from '../../core/auth/auth-store';
 import { admin, flushMe, httpTestingProviders, viewer } from '../../core/auth/test-helpers';
 import { BOARD_PAGE_SIZE, MovieBoard } from './movie-board';
@@ -34,6 +36,10 @@ interface FakeDrop {
 
 describe('MovieBoard', () => {
   let fixture: ComponentFixture<MovieBoard>;
+  // Fake live stream: `ready` at once (the columns load right away, as without live updates),
+  // then whatever a test pushes.
+  let liveEvents: Subject<BoardLiveEvent>;
+  let streamCalls: number;
   let backend: HttpTestingController;
   let root: HTMLElement;
 
@@ -105,11 +111,22 @@ describe('MovieBoard', () => {
 
   beforeEach(() => {
     retryConfig = { retries: 0, baseDelayMs: 1, maxDelayMs: 5 };
+    liveEvents = new Subject<BoardLiveEvent>();
+    streamCalls = 0;
     TestBed.configureTestingModule({
       providers: [
         provideRouter([]),
         ...httpTestingProviders(),
         { provide: SAVE_RETRY_CONFIG, useFactory: () => retryConfig },
+        {
+          provide: BoardEventsApi,
+          useValue: {
+            stream: () => {
+              streamCalls += 1;
+              return concat(of<BoardLiveEvent>({ type: 'ready' }), liveEvents);
+            },
+          },
+        },
       ],
     });
     backend = TestBed.inject(HttpTestingController);
@@ -285,5 +302,85 @@ describe('MovieBoard', () => {
     await flushBoard();
     expect(button('Retry')).toBeUndefined();
     expect(titles('draft')).toEqual(['Movie 1', 'Movie 2', 'Movie 3']);
+  });
+
+  describe('live updates (B5)', () => {
+    const liveText = () =>
+      root.querySelector('[data-testid=board-live]')?.textContent?.trim() ?? '';
+
+    it('signed-in users get the live stream; anonymous visitors a static board', async () => {
+      await open(viewer);
+      expect(streamCalls).toBe(1);
+      expect(liveText()).toContain('Live');
+    });
+
+    it('anonymous: no stream, no indicator', async () => {
+      await open(null);
+      expect(streamCalls).toBe(0);
+      expect(liveText()).toBe('');
+    });
+
+    it("someone else's move: the card goes to its column at its rank place", async () => {
+      await open(viewer);
+
+      liveEvents.next({
+        type: 'upsert',
+        card: { ...d2, status: 'published', rank: '-1', version: 2 },
+      });
+      await settle();
+
+      expect(titles('draft')).toEqual(['Movie 1', 'Movie 3']);
+      expect(titles('published')).toEqual(['Movie 2', 'Movie 11']);
+    });
+
+    it('a deleted movie disappears; a stale snapshot is ignored', async () => {
+      await open(viewer);
+
+      liveEvents.next({ type: 'upsert', card: { ...p1, rank: '1', version: 3 } }); // shown: version 4
+      liveEvents.next({ type: 'removed', id: d1.id });
+      await settle();
+
+      expect(titles('draft')).toEqual(['Movie 2', 'Movie 3']);
+      expect(titles('published')).toEqual(['Movie 11']);
+    });
+
+    it('events wait while a move is saving, then apply', async () => {
+      await open(admin);
+
+      choose('Movie 3', 'up');
+      liveEvents.next({
+        type: 'upsert',
+        card: { ...d1, status: 'archived', rank: '1', version: 2 },
+      });
+      await settle();
+      expect(titles('archived')).toEqual([]); // queued
+
+      expectPatch(d3.id).flush({ data: { id: d3.id, status: 'draft', version: 2 } });
+      await settle();
+      expect(titles('archived')).toEqual(['Movie 1']);
+      expect(titles('draft')).toEqual(['Movie 3', 'Movie 2']);
+    });
+
+    it('`reset`: the next `ready` reloads the columns', async () => {
+      await open(viewer);
+
+      liveEvents.next({ type: 'reset' });
+      liveEvents.next({ type: 'ready' });
+      await flushBoard({ draft: page([d3]) });
+
+      expect(titles('draft')).toEqual(['Movie 3']);
+    });
+
+    it('a dropped stream shows "Reconnecting…"; the next ready does not reload', async () => {
+      await open(viewer);
+
+      liveEvents.next({ type: 'disconnected' });
+      await settle();
+      expect(liveText()).toContain('Reconnecting');
+
+      liveEvents.next({ type: 'ready' }); // resumed with Last-Event-ID: nothing to reload
+      await settle();
+      expect(liveText()).toContain('Live');
+    });
   });
 });

@@ -32,6 +32,8 @@ export interface MovieListItem {
   title: string;
   status: MovieStatus;
   version: number;
+  /** Board read only (`sort=rank`, live board B3): numeric text — compare with compareRank, never as a number. */
+  rank?: string;
 }
 
 export interface MoviePage {
