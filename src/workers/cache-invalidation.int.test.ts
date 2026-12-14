@@ -2,6 +2,7 @@ import { afterAll, beforeAll, beforeEach, describe, expect, it } from "vitest";
 import { PG } from "../infrastructure/postgres.ts";
 import { REDIS } from "../infrastructure/redis.ts";
 import { moviesRepository } from "../modules/movies/movies.repository.ts";
+import { BOARD_EVENTS_STREAM, parseBoardEvent } from "../modules/movies/board-events.ts";
 import { runCacheInvalidationBatch } from "./cache-invalidation.ts";
 import {
   insertMovie,
@@ -136,5 +137,46 @@ describe("cache invalidation outbox worker", () => {
 
     const [event] = await outboxRows();
     expect(event?.processed_at).toBeInstanceOf(Date);
+  });
+});
+
+describe("board events (B1): outbox → Redis Stream", () => {
+  async function boardEvents() {
+    const entries = await REDIS.client.xRange(BOARD_EVENTS_STREAM, "-", "+");
+    return (entries ?? []).map(({ message }) => parseBoardEvent(message as Record<string, string>));
+  }
+
+  it("appends the committed state of an updated movie (status, rank as text, version)", async () => {
+    const id = await insertMovie({ createdAt: "2026-01-01T00:00:00.000000Z", status: "draft" });
+
+    await moviesRepository.updateMovie(id, "published", null);
+    await runCacheInvalidationBatch();
+
+    const [event, ...rest] = await boardEvents();
+    expect(rest).toHaveLength(0);
+    expect(event).toMatchObject({ type: "upsert", id, title: "Test movie", status: "published", version: 2 });
+    // Top of the new column: a negative epoch-based numeric, kept as text.
+    expect(event?.type === "upsert" && /^-\d+(\.\d+)?$/.test(event.rank)).toBe(true);
+  });
+
+  it("two writes before one batch → two events with the same latest snapshot", async () => {
+    const id = await insertMovie({ createdAt: "2026-01-01T00:00:00.000000Z", status: "draft" });
+
+    await moviesRepository.updateMovie(id, "published", null);
+    await moviesRepository.updateMovie(id, "archived", null);
+    await runCacheInvalidationBatch();
+
+    const events = await boardEvents();
+    expect(events).toHaveLength(2);
+    for (const event of events) expect(event).toMatchObject({ status: "archived", version: 3 });
+  });
+
+  it("appends `removed` for a deleted movie", async () => {
+    const id = await insertMovie({ createdAt: "2026-01-01T00:00:00.000000Z" });
+
+    await moviesRepository.deleteMovie(id);
+    await runCacheInvalidationBatch();
+
+    expect(await boardEvents()).toEqual([{ type: "removed", id }]);
   });
 });

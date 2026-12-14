@@ -9,9 +9,15 @@ export const API_PREFIX = '/v1/';
 
 /**
  * 401 on these endpoints is an answer, not an expired session: `me` → "nobody is logged in",
- * `login` → wrong credentials. Redirecting there would loop or hide the error.
+ * `login` → wrong credentials. Redirecting there would loop or hide the error. `board-events`:
+ * the board itself is public; a session lost mid-stream only turns live updates off.
  */
-const NO_REDIRECT_ON_401 = new Set(['/v1/auth/me', '/v1/auth/login', '/v1/auth/logout']);
+const NO_REDIRECT_ON_401 = new Set([
+  '/v1/auth/me',
+  '/v1/auth/login',
+  '/v1/auth/logout',
+  '/v1/board-events',
+]);
 
 /**
  * Maps every failed /v1 call to ApiError and sends the user to /login when a session is missing

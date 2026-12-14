@@ -11,6 +11,7 @@ import {
   startCacheInvalidationWorker,
   stopCacheInvalidationWorker,
 } from "./workers/cache-invalidation-runner.ts";
+import { stopBoardEvents } from "./modules/movies/board-events.controller.ts";
 // import { logger } from "./logging/logger.ts";
 // import { pool } from "./infra/db/postgres.ts";
 // import { cpuPool } from "./services/cpu-pool.ts";
@@ -93,6 +94,8 @@ async function shutdown(reason: string, exitCode = 0): Promise<void> {
     });
 
     await stopCacheInvalidationWorker();
+    // Streams already ended (abortInFlightRequests → shutdownSignal); this closes the reader.
+    await stopBoardEvents();
     await Promise.allSettled([PG.closeConnection(), REDIS.destroy()]);
 
     // 2. Закрити worker pool.

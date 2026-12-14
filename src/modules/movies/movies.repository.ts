@@ -16,6 +16,11 @@ export interface MovieListItem {
   title: string;
   status: MovieStatus;
   version: number;
+  /**
+   * Board read only (`sort=rank`, live board B3): numeric as PostgreSQL text — a client places a
+   * card from a live event (B2) among loaded cards by it; a JS number would round it.
+   */
+  rank?: string;
 }
 
 export interface MoviePage {
@@ -226,7 +231,7 @@ class MoviesRepository {
    * index movies_status_rank_id_idx; id breaks rank ties so the order is total.
    * `rank IS NOT NULL`: before the backfill a NULL rank sorts last and no keyset comparison
    * can pass it, so such rows would show on a short first page only; after the NOT NULL step
-   * the condition is redundant (PG 17 drops it in planning). Same item shape as the list.
+   * the condition is redundant (PG 17 drops it in planning). List item shape + `rank` (B3).
    */
   async getBoardColumn(
     status: MovieStatus,
@@ -265,7 +270,7 @@ class MoviesRepository {
     const last = page[page.length - 1];
 
     return {
-      data: page.map(({ cursor_rank: _omit, ...movie }) => movie),
+      data: page.map(({ cursor_rank, ...movie }) => ({ ...movie, rank: cursor_rank })),
       hasMore,
       nextCursor:
         hasMore && last ? encodeBoardCursor({ rank: last.cursor_rank, id: last.id }) : null,

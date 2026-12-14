@@ -1,0 +1,184 @@
+# Unit tests for observability/prometheus/rules/board.rules.yml (B6):
+#   cd observability/prometheus && promtool test rules tests/board.rules.test.yml
+#
+# Series notation: 'a+bxN' = start at a, add b each interval, N more samples; '_' = no sample.
+# Histograms use a subset of the real buckets (1, 5, 10, +Inf): enough for histogram_quantile.
+
+rule_files:
+  - ../rules/board.rules.yml
+
+evaluation_interval: 1m
+
+tests:
+  # --- BoardEventLagHigh ----------------------------------------------------------------------
+  - name: Lag fires when p95 stays above 5 s
+    interval: 1m
+    input_series:
+      # 10 events/min, all between 5 s and 10 s → p95 = 5 + 0.95 × 5 = 9.75 s.
+      - series: 'board_event_lag_seconds_bucket{job="movies-api", le="1"}'
+        values: "0x20"
+      - series: 'board_event_lag_seconds_bucket{job="movies-api", le="5"}'
+        values: "0x20"
+      - series: 'board_event_lag_seconds_bucket{job="movies-api", le="10"}'
+        values: "0+10x20"
+      - series: 'board_event_lag_seconds_bucket{job="movies-api", le="+Inf"}'
+        values: "0+10x20"
+      - series: 'board_event_lag_seconds_count{job="movies-api"}'
+        values: "0+10x20"
+    alert_rule_test:
+      - eval_time: 9m
+        alertname: BoardEventLagHigh
+        exp_alerts: [] # pending (for: 10m)
+      - eval_time: 12m
+        alertname: BoardEventLagHigh
+        exp_alerts:
+          - exp_labels:
+              severity: warning
+            exp_annotations:
+              summary: Live board events arrive late (p95 write → publish 9.75s, normal ≤ ~1 s)
+              runbook_url: docs/progress/observability.md#boardeventlaghigh
+
+  - name: Lag stays silent when events are fast
+    interval: 1m
+    input_series:
+      - series: 'board_event_lag_seconds_bucket{job="movies-api", le="1"}'
+        values: "0+10x20"
+      - series: 'board_event_lag_seconds_bucket{job="movies-api", le="5"}'
+        values: "0+10x20"
+      - series: 'board_event_lag_seconds_bucket{job="movies-api", le="10"}'
+        values: "0+10x20"
+      - series: 'board_event_lag_seconds_bucket{job="movies-api", le="+Inf"}'
+        values: "0+10x20"
+      - series: 'board_event_lag_seconds_count{job="movies-api"}'
+        values: "0+10x20"
+    alert_rule_test:
+      - eval_time: 15m
+        alertname: BoardEventLagHigh
+        exp_alerts: []
+
+  - name: Lag ignores a one-off backlog flush (e.g. appends retried after Redis was down)
+    interval: 1m
+    input_series:
+      # 10 fast events/min; at minute 3 a flush of 100 events older than 10 s.
+      - series: 'board_event_lag_seconds_bucket{job="movies-api", le="1"}'
+        values: "0+10x25"
+      - series: 'board_event_lag_seconds_bucket{job="movies-api", le="5"}'
+        values: "0+10x25"
+      - series: 'board_event_lag_seconds_bucket{job="movies-api", le="10"}'
+        values: "0+10x25"
+      - series: 'board_event_lag_seconds_bucket{job="movies-api", le="+Inf"}'
+        values: "0 10 20 130+10x23"
+      - series: 'board_event_lag_seconds_count{job="movies-api"}'
+        values: "0 10 20 130+10x23"
+    alert_rule_test:
+      - eval_time: 8m
+        alertname: BoardEventLagHigh
+        exp_alerts: [] # pending only
+      - eval_time: 15m
+        alertname: BoardEventLagHigh
+        exp_alerts: [] # the flush left the 5m window before for: 10m elapsed
+
+  - name: Lag stays silent at idle (fewer than 5 events in 5 min) and on the worker's series
+    interval: 1m
+    input_series:
+      # One slow event every 2 minutes.
+      - series: 'board_event_lag_seconds_bucket{job="movies-api", le="1"}'
+        values: "0x30"
+      - series: 'board_event_lag_seconds_bucket{job="movies-api", le="5"}'
+        values: "0x30"
+      - series: 'board_event_lag_seconds_bucket{job="movies-api", le="10"}'
+        values: "0+0.5x30"
+      - series: 'board_event_lag_seconds_bucket{job="movies-api", le="+Inf"}'
+        values: "0+0.5x30"
+      - series: 'board_event_lag_seconds_count{job="movies-api"}'
+        values: "0+0.5x30"
+      # The worker process never observes; a slow series under its job must not count anyway.
+      - series: 'board_event_lag_seconds_bucket{job="movies-worker", le="10"}'
+        values: "0+10x30"
+      - series: 'board_event_lag_seconds_bucket{job="movies-worker", le="+Inf"}'
+        values: "0+10x30"
+      - series: 'board_event_lag_seconds_count{job="movies-worker"}'
+        values: "0+10x30"
+    alert_rule_test:
+      - eval_time: 25m
+        alertname: BoardEventLagHigh
+        exp_alerts: []
+
+  # --- BoardStreamResets ----------------------------------------------------------------------
+  - name: Resets fire when sustained (2 of 12 session ends per minute)
+    interval: 1m
+    input_series:
+      - series: 'board_sse_resets_total{job="movies-api", reason="redis_reconnect"}'
+        values: "0+2x20"
+      - series: 'board_sse_resets_total{job="movies-api", reason="trimmed"}'
+        values: "0x20"
+      - series: 'board_sse_sessions_total{job="movies-api", outcome="reset"}'
+        values: "0+2x20"
+      - series: 'board_sse_sessions_total{job="movies-api", outcome="lifetime"}'
+        values: "0+10x20"
+    alert_rule_test:
+      - eval_time: 9m
+        alertname: BoardStreamResets
+        exp_alerts: []
+      - eval_time: 12m
+        alertname: BoardStreamResets
+        exp_alerts:
+          - exp_labels:
+              severity: warning
+            exp_annotations:
+              summary: "16.67% of live board streams end in a reset (clients reload the board)"
+              runbook_url: docs/progress/observability.md#boardstreamresets
+
+  - name: Resets ignore the one-off burst of a Redis restart
+    interval: 1m
+    input_series:
+      # 50 open streams all reset once at minute 3, then reconnect and live normally.
+      - series: 'board_sse_resets_total{job="movies-api", reason="redis_reconnect"}'
+        values: "0 0 0 50x22"
+      - series: 'board_sse_sessions_total{job="movies-api", outcome="reset"}'
+        values: "0 0 0 50x22"
+      - series: 'board_sse_sessions_total{job="movies-api", outcome="lifetime"}'
+        values: "0+20x25"
+    alert_rule_test:
+      - eval_time: 7m
+        alertname: BoardStreamResets
+        exp_alerts: [] # pending
+      - eval_time: 15m
+        alertname: BoardStreamResets
+        exp_alerts: []
+
+  - name: Resets stay silent at a handful (≤ 3 in 5 min) even at a high ratio
+    interval: 1m
+    input_series:
+      - series: 'board_sse_resets_total{job="movies-api", reason="ahead"}'
+        values: "0+0.4x30"
+      - series: 'board_sse_sessions_total{job="movies-api", outcome="reset"}'
+        values: "0+0.4x30"
+      - series: 'board_sse_sessions_total{job="movies-api", outcome="lifetime"}'
+        values: "0+0.5x30"
+    alert_rule_test:
+      - eval_time: 25m
+        alertname: BoardStreamResets
+        exp_alerts: []
+
+  - name: Refused requests (busy/unavailable) don't dilute the reset ratio
+    interval: 1m
+    input_series:
+      # Ratio over streams 2/12 = 16.7 %; with the 503s counted it would be 2/112 < 10 %.
+      - series: 'board_sse_resets_total{job="movies-api", reason="trimmed"}'
+        values: "0+2x20"
+      - series: 'board_sse_sessions_total{job="movies-api", outcome="reset"}'
+        values: "0+2x20"
+      - series: 'board_sse_sessions_total{job="movies-api", outcome="lifetime"}'
+        values: "0+10x20"
+      - series: 'board_sse_sessions_total{job="movies-api", outcome="busy"}'
+        values: "0+100x20"
+    alert_rule_test:
+      - eval_time: 12m
+        alertname: BoardStreamResets
+        exp_alerts:
+          - exp_labels:
+              severity: warning
+            exp_annotations:
+              summary: "16.67% of live board streams end in a reset (clients reload the board)"
+              runbook_url: docs/progress/observability.md#boardstreamresets

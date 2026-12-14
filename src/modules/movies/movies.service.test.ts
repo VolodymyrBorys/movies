@@ -104,7 +104,7 @@ describe("MovieService.getMovies board column (sort=rank)", () => {
     await service.getMovies({ limit: 5, sort: "rank", status: "published" });
 
     expect(REDIS.get).toHaveBeenCalledWith(
-      "movies:v2:board:vv1:status:published:limit:5:cursor:first",
+      "movies:v3:board:vv1:status:published:limit:5:cursor:first",
     );
     const [sql, params] = vi.mocked(PG.writeQuery).mock.calls[0]!;
     expect(sql).toMatch(/WHERE status = \$1 AND rank IS NOT NULL\s+ORDER BY rank, id/);

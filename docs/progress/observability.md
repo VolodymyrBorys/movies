@@ -447,6 +447,24 @@ A cluster (kind) remote-writes metrics but no Envoy target of Gateway `movies` i
 2. Proxy pods: `kubectl -n envoy-gateway-system get pods -l gateway.envoyproxy.io/owning-gateway-name=movies` (Running/Ready?); controller `kubectl -n envoy-gateway-system logs deploy/envoy-gateway` (translation errors drop listeners).
 3. Scrape: agent targets (`kubectl -n monitoring port-forward deploy/prometheus-agent 9090` → `/targets`, job `envoy`): no target = discovery keep-rule no longer matches (pod labels `gateway.envoyproxy.io/owning-gateway-*` or port name `metrics` changed after an Envoy Gateway upgrade — `deploy/k8s/monitoring/prometheus.yml`); target down = scrape error (Role in `envoy-gateway-system`, port 19001).
 
+### BoardEventLagHigh
+
+Live board events (write → publish to `movies:board:events`) have p95 > 5 s for 10 min with ≥ 5 events per 5 min (B6, `rules/board.rules.yml`; normal ≤ ~1 s = the outbox poll). Users see other people's changes late; nothing is lost. Inhibited by `RedisDown`, `OutboxBacklogTooOld`, `PostgresDown` (the usual causes). A one-off flush of a backlog (e.g. after Redis was down) does not fire by design.
+1. `OutboxBacklogTooOld` / `CacheErrors` pending? → same root cause, follow those.
+2. Dashboard "Movies API" → "Cache invalidation outbox": `retry_scheduled` growing = appends failing (not logged per attempt: `SELECT last_error, attempts FROM cache_invalidation_outbox WHERE processed_at IS NULL ORDER BY id LIMIT 5`; Redis `OOM` → `RedisRejectingWritesOOM`); batch duration p95 up = the handler's snapshot query is slow (primary load, `PgPoolWaiting`).
+3. Write rate jumped (bulk edits, k6)? A burst drains at ≈ 25 events (batch) per poll per API process — expected, resolves by itself.
+
+### BoardStreamResets
+
+More than 10 % of live board SSE streams ended with `reset` for 10 min (> 3 resets per 5 min; B6). Each reset makes the client reload the board — one board read per viewer, cache permitting. A single burst after a Redis restart (`redis_reconnect`, once per open stream) is expected and does not fire. Inhibited by `RedisDown`.
+1. Dashboard row "Live board" → "Resets / min by reason":
+   - `redis_reconnect` repeating → the hub's reader keeps reconnecting: Redis flapping or the blocking connection being killed (`timeout` in Redis config, a proxy idle timeout). API log "Board events read failed; retrying".
+   - `trimmed` → clients resume from ids already trimmed (MAXLEN ~10000): write rate × reconnect gap exceeds the stream length.
+   - `catchup_failed` → reading the missed entries (`XINFO STREAM` / `XRANGE` on the shared client, 100 ms timeout) failed: API log "Board events catch-up failed" with the error; usually Redis slow/unreachable (`CacheErrors` too), otherwise a reply-format change after a Redis/node-redis upgrade (`parseStreamTrimInfo`).
+   - `ahead` → the stream was lost/recreated (Redis restarted without persistence, `DEL`): ids restarted below what clients hold. Expect one round, then normal; repeating = something deletes the key.
+   - `too_far` → clients away long enough to miss > 1000 events (sleeping laptops at a high write rate); harmless unless constant.
+2. Resets should not loop: after `reset` the UI reconnects without `Last-Event-ID` (`web/src/app/core/api/board-events-api.ts`); a loop means a client that keeps the old id (custom client, old UI build).
+
 ### RateLimiterUnavailable
 
 Limiter calls to Redis fail; the two billable routes answer 503 `RATE_LIMIT_UNAVAILABLE` (fail-closed, owner decision P7.5). Cache paths and readiness are unaffected.
@@ -489,6 +507,7 @@ Which alerts have been **seen firing live** (Prometheus/Alertmanager, not promto
 | `PostgresReplicaLagHigh`, `PostgresReplicationSlotInactive`, `PostgresReplicationSlotRetainingWal`, `PostgresReplicationMetricsMissing` | — | ⏳ P3 open items |
 | `ExporterDown` | — | ⏳ cheap: stop one exporter (candidate in P1.2) |
 | `EnvoyCertExpiringSoon`, `EnvoyMetricsMissing` (2026-12-13) | — (kind only) | ⏳ P10 open items |
+| `BoardEventLagHigh`, `BoardStreamResets` (B6, 2026-12-14) | — | ⏳ live board B7 drills |
 
 ## Drill log
 

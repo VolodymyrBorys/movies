@@ -403,6 +403,74 @@ export const reviewStreamReadErrorsTotal = new Counter({
   registers: [metricsRegistry],
 });
 
+// --- Live board (B1, 2026-12-14): outbox handler → Redis Stream movies:board:events ---------
+// Published by the cache-invalidation worker (runs in every API process). Failures are not
+// counted here: they retry through the outbox (outbox_events_total{result="retry_scheduled"}).
+export const BOARD_EVENT_TYPES = ["upsert", "removed"] as const;
+
+export const boardEventsPublishedTotal = new Counter({
+  name: "board_events_published_total",
+  help: "Board change events appended to the Redis Stream, by type",
+  labelNames: ["type"] as const,
+  registers: [metricsRegistry],
+});
+
+// now() of the claim transaction − outbox row created_at (= start of the write transaction, a
+// little before its commit): write → handler pickup (poll interval 1 s + backlog); the append
+// follows within milliseconds. Both timestamps come from PostgreSQL: no pod clock skew.
+export const boardEventLagSeconds = new Histogram({
+  name: "board_event_lag_seconds",
+  help: "Delay from the movie write (outbox row created_at) to the claim that publishes its board event",
+  buckets: [0.05, 0.1, 0.25, 0.5, 1, 1.5, 2, 5, 10, 30, 60],
+  registers: [metricsRegistry],
+});
+
+for (const type of BOARD_EVENT_TYPES) boardEventsPublishedTotal.inc({ type }, 0);
+
+// B2: GET /v1/board-events (SSE), API side.
+export const BOARD_SSE_SESSION_OUTCOMES = [
+  "lifetime", // closed at the per-connection lifetime; the client reconnects with Last-Event-ID
+  "client_closed", // the client went away
+  "reset", // the client must reload the board (reason in board_sse_resets_total)
+  "slow", // closed: too much buffered for a client that doesn't read
+  "shutdown", // the API process is stopping
+  "busy", // 503 before the stream: per-process connection cap
+  "unavailable", // 503 before the stream: Redis unreachable
+] as const;
+export type BoardSseSessionOutcome = (typeof BOARD_SSE_SESSION_OUTCOMES)[number];
+
+export const boardSseSessionsTotal = new Counter({
+  name: "board_sse_sessions_total",
+  help: "Live board SSE sessions by how they ended",
+  labelNames: ["outcome"] as const,
+  registers: [metricsRegistry],
+});
+
+export const BOARD_SSE_RESET_REASONS = ["trimmed", "ahead", "too_far", "redis_reconnect", "catchup_failed"] as const;
+
+export const boardSseResetsTotal = new Counter({
+  name: "board_sse_resets_total",
+  help: "Live board streams told to reload the board instead of resuming, by reason",
+  labelNames: ["reason"] as const,
+  registers: [metricsRegistry],
+});
+
+export const boardSseEventsSentTotal = new Counter({
+  name: "board_sse_events_sent_total",
+  help: "Board events written to live board SSE connections (one per connection)",
+  registers: [metricsRegistry],
+});
+
+export const boardSseConnections = new Gauge({
+  name: "board_sse_connections",
+  help: "Open live board SSE connections in this process",
+  registers: [metricsRegistry],
+});
+
+for (const outcome of BOARD_SSE_SESSION_OUTCOMES) boardSseSessionsTotal.inc({ outcome }, 0);
+for (const reason of BOARD_SSE_RESET_REASONS) boardSseResetsTotal.inc({ reason }, 0);
+boardSseEventsSentTotal.inc(0);
+
 for (const outcome of REVIEW_STREAM_PUBLISH_OUTCOMES) reviewStreamPublishTotal.inc({ outcome }, 0);
 for (const outcome of REVIEW_STREAM_SESSION_OUTCOMES) reviewStreamSessionsTotal.inc({ outcome }, 0);
 reviewStreamReadErrorsTotal.inc(0);

@@ -59,6 +59,41 @@ CI (`.github/workflows/ci.yml`): job `web` (`npm ci --ignore-scripts` → lint �
 - Viewers/anonymous: read-only (drop lists disabled, no select). CDK styles in global `src/styles.css` (strict CSP allows only that file).
 - Verification: `movie-board.spec.ts` (10 tests) ran green in CI (PR #24, job `web`); assistant: `ngc` strictTemplates app + spec, eslint. Not verified: browser, Playwright scenario (none written), kind image.
 
+## Live board (2026-12-14, plan approved by the owner: D1 viewer+, D2 `rank` in items, D3 keep the 1 s poll)
+
+Other users' moves, edits and deletions appear on an open board without a reload.
+
+```
+movie write ──same tx──▶ cache_invalidation_outbox ──(handler, every API pod, poll 1 s)──▶
+  invalidate list cache → XADD movies:board:events (snapshot | removed, MAXLEN ~10000)      [B1]
+API pod: ONE XREAD BLOCK reader (own Redis connection) → hub → every open SSE stream          [B2]
+GET /v1/board-events (viewer+, Envoy rule `events`, 160 s)  → UI applies by version            [B2, B4, B5]
+```
+
+| Step | Commit | What |
+| --- | --- | --- |
+| B1 | `3783e3f` | producer in `src/workers/cache-invalidation.ts` + `src/modules/movies/board-events.ts`; one snapshot query per batch (primary); cache invalidated before the append; failed append → outbox retry; non-uuid aggregate ids skipped, upper-case ids matched; `board_events_published_total{type}`, `board_event_lag_seconds` |
+| B2 | `4f0c8ea` | `src/modules/movies/board-events-hub.ts` (fan-out, cursor, catch-up), `board-events.controller.ts` (SSE), route `src/routes/board-events.ts`; `board_sse_*` |
+| B3 | `88942c5` | board items carry `rank` (text); board cache prefix `movies:v3:board:` |
+| B4 | `fa8052b` | `/v1/board-events` in HTTPRoute rule `events` (+ canary-header mirror) |
+| B5 | `7498ae7` | `web/src/app/core/api/board-events-api.ts`, `features/movies/board-live.ts`, board component + indicator |
+
+**Decisions and why.**
+- Outbox → Redis Stream, not `LISTEN/NOTIFY` (lost while disconnected, a PG connection per pod) or pub/sub after commit (lost on a crash between commit and publish, no resume).
+- Snapshot + `version`, not deltas: delivery is at-least-once and events can be reordered (two handlers, retries, resume); the client drops an event older than the card it shows. Same version = our own move → refresh the rank in place, do not reorder.
+- One blocking reader per process (fan-out in memory), not a poll per connection: Redis load does not grow with viewers. Own connection: a blocking XREAD on the shared client would stall it and trip its 100 ms timeout.
+- No gap, no duplicate on (re)connect: `attach()` adds the subscriber and returns the hub cursor H in one synchronous step; the connection replays `(Last-Event-ID, H]` from the shared client, sends `ready` with id H, then live entries (> H).
+- Gap detection (fixed 2026-12-14 after the first int-test run): reset `trimmed` iff `Last-Event-ID` < `recorded-first-entry-id` **and** `entries-added` > `length` (`XINFO STREAM`, Redis ≥ 7). The first design used `max-deleted-entry-id`, but Redis records only XDEL there — after an `XTRIM`/`MAXLEN` trim it stays `0-0`, so a client whose missed events were trimmed got `ready` and a **silent gap**. It also went unnoticed because node-redis returns `XINFO` as an object (the array-only parser threw, and a failed catch-up is reported as `trimmed`, which made the trimmed test pass by accident). The rule is exact for a client that saw `ready` on an empty stream (`0-0`: every removed entry came after it) and conservative otherwise (a client at exactly the last trimmed entry reloads without needing to). LAB: relies on never using XDEL on the stream.
+- `reset` (client reloads) when resuming is impossible: trimmed, ahead (stream lost), > 1000 missed, reader reconnected (a crashed Redis may have lost entries — same reasoning as the list version bump, P4.5), `catchup_failed` (reading the missed entries failed; own reason since 2026-12-14 — reported as `trimmed` before, which hid both gap-detection bugs).
+- Client: stream first, load on `ready` (a load before the stream opens would miss writes in between); events queue while a move saves / is uncertain or a column loads; rank compared as an exact decimal.
+- Server closes each stream after 120 s ±10 % (< Envoy 160 s; jitter spreads reconnects after a rollout); heartbeat 15 s; 200 streams/process; a client with > 256 KiB unread is closed.
+
+**Failure modes.** Redis down: streams stay open without events, the UI shows the board as last seen; after the reader reconnects every stream gets `reset` → reload. Handler lag (outbox backlog): events late — `board_event_lag_seconds`. Envoy/pod restart: client reconnects with `Last-Event-ID`, nothing lost unless trimmed. Two moves of one card inside one poll interval: two events with the same latest snapshot (harmless).
+
+**LAB: simplified.** Per-process connection cap (replicas × 200 overall); `http_requests_total` counts a stream as one long request; no per-user stream limit; no presence/cursors.
+
+**Verification.** Assistant: `tsc`, unit tests (B1 handler 9 cases, event fields, hub 21 incl. catch-up/gap/reset, route protection), web `ngc` app + spec, eslint, prettier. **Not run yet (owner):** int tests `src/workers/cache-invalidation.int.test.ts` (board block), `src/routes/board-events.int.test.ts`, `src/routes/movies-board.int.test.ts` (rank in items); `ng test` (CI); two browsers in kind (move in one, see it in the other); Envoy apply; B6 (dashboard/alerts) and B7 (fan-out latency, Redis restart, rollout drills) not done.
+
 ## Open items
 
 - P13.8: canary (`deploy/k8s/canary/`, same tag, applied separately) still on `p9.5` until re-applied; web pod resources unmeasured; rebuilding `movies-web` with the same tag needs `rollout restart`.

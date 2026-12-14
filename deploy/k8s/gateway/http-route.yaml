@@ -13,7 +13,7 @@
 #   canary-header  `x-canary: always` + `x-canary-key` → canary only (P10.5 b; key 2026-12-14)
 #   reads          GET /v1/movies*, /v1/review-jobs* — idempotent, the only class retries may cover
 #   slow           POST /v1/rag/answer, /v1/agent/ask — long timeout, no retries (billable/GPU)
-#   events         GET /v1/review-events/* — live review text (SSE, 2026-12-13): long timeout, no
+#   events         GET /v1/review-events/*, /v1/board-events (live board, B4) — SSE: long timeout, no
 #                  retries (a retried stream would only restart it), no rate limit policy
 # Rules keep their index (EG names Envoy clusters httproute/movies/movies-api/rule/<index>):
 # new rules are appended, so rule/0 (default) and rule/1 (canary-header) keep their stats.
@@ -101,6 +101,9 @@ spec:
         - path: { type: PathPrefix, value: /v1/review-events }
           method: GET
           headers: [{ name: x-canary, value: always }]
+        - path: { type: PathPrefix, value: /v1/board-events }
+          method: GET
+          headers: [{ name: x-canary, value: always }]
         - headers: [{ name: x-canary, value: always }]
       backendRefs:
         - name: movies-api-canary
@@ -151,6 +154,9 @@ spec:
         request: 160s
       matches:
         - path: { type: PathPrefix, value: /v1/review-events }
+          method: GET
+        # Live board (B4, 2026-12-14): the app closes each stream at 120 s ±10 % (< 160 s).
+        - path: { type: PathPrefix, value: /v1/board-events }
           method: GET
       backendRefs:
         - name: movies-api

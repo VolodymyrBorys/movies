@@ -79,11 +79,12 @@ describe("GET /v1/movies?status=&sort=rank (board column)", () => {
     expect(await column("draft", 100)).toEqual([top, first, second, bottom]);
   });
 
-  it("returns the list item shape and rejects sort=rank without a status", async () => {
-    await card("archived", "1");
+  it("returns the list item shape + rank as text, and rejects sort=rank without a status", async () => {
+    await card("archived", "0.1234567890123456789");
 
     const res = await request(app).get("/v1/movies").query({ status: "archived", sort: "rank" });
-    expect(Object.keys(res.body.data[0]).sort()).toEqual(["id", "status", "title", "version"]);
+    expect(Object.keys(res.body.data[0]).sort()).toEqual(["id", "rank", "status", "title", "version"]);
+    expect(res.body.data[0].rank).toBe("0.1234567890123456789");
 
     const bad = await request(app).get("/v1/movies").query({ sort: "rank" });
     expect(bad.status).toBe(400);
