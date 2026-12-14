@@ -1,0 +1,117 @@
+{
+  "drill": "board-fanout (B7)",
+  "startedAt": "2026-12-14T11:41:57.598Z",
+  "endedAt": "2026-12-14T11:42:15.506Z",
+  "config": {
+    "baseUrl": "http://127.0.0.1:3000",
+    "connections": 300,
+    "writes": 5,
+    "writeIntervalMs": 3000,
+    "deliveryTimeoutMs": 10000,
+    "openBatch": 50,
+    "runLabel": "cap"
+  },
+  "movieId": "953f533f-9e9b-4da3-89da-fc86997705a2",
+  "streams": {
+    "ready": 199,
+    "refused": {
+      "BOARD_STREAM_BUSY": 101
+    },
+    "reconnects": 0,
+    "refusedReconnects": 0,
+    "errors": 0,
+    "resets": {},
+    "eventsReceived": 995
+  },
+  "writes": {
+    "attempted": 5,
+    "measured": 5
+  },
+  "deliveryMsFromPatchStart": {
+    "count": 995,
+    "p50": 98.6,
+    "p95": 145.1,
+    "p99": 146,
+    "max": 146.2
+  },
+  "patchMs": {
+    "count": 5,
+    "p50": 9.5,
+    "p95": 15.9,
+    "p99": 15.9,
+    "max": 15.9
+  },
+  "pairs": {
+    "expected": 995,
+    "delivered": 995,
+    "lateOrMissing": 0,
+    "duplicates": 0
+  },
+  "perWrite": [
+    {
+      "n": 1,
+      "version": 76,
+      "patchMs": 13.7,
+      "expected": 199,
+      "delivered": 199,
+      "count": 199,
+      "p50": 33.8,
+      "p95": 37.1,
+      "p99": 37.5,
+      "max": 37.5
+    },
+    {
+      "n": 2,
+      "version": 77,
+      "patchMs": 15.9,
+      "expected": 199,
+      "delivered": 199,
+      "count": 199,
+      "p50": 67.1,
+      "p95": 72.1,
+      "p99": 72.3,
+      "max": 72.3
+    },
+    {
+      "n": 3,
+      "version": 78,
+      "patchMs": 9.5,
+      "expected": 199,
+      "delivered": 199,
+      "count": 199,
+      "p50": 98.6,
+      "p95": 103.1,
+      "p99": 103.4,
+      "max": 103.4
+    },
+    {
+      "n": 4,
+      "version": 79,
+      "patchMs": 8.1,
+      "expected": 199,
+      "delivered": 199,
+      "count": 199,
+      "p50": 121,
+      "p95": 124.8,
+      "p99": 125,
+      "max": 125.1
+    },
+    {
+      "n": 5,
+      "version": 80,
+      "patchMs": 7.8,
+      "expected": 199,
+      "delivered": 199,
+      "count": 199,
+      "p50": 144.3,
+      "p95": 146,
+      "p99": 146.2,
+      "max": 146.2
+    }
+  ],
+  "clientLoopLagMaxMs": 44.3,
+  "hypothesis": {
+    "p95LeMs": 1500,
+    "holds": true
+  }
+}

@@ -1,0 +1,30 @@
+pgBackRest 2.60.1
+stanza: demo
+    status: ok
+    cipher: none
+
+    db (current)
+        wal archive min/max (17): 000000010000000000000001/00000001000000050000005F
+
+        full backup: 20250625-222557F
+            timestamp start/stop: 2025-06-25 22:25:57+03 / 2025-06-25 22:26:00+03
+            wal start/stop: 000000010000000000000008 / 000000010000000000000008
+            database size: 36.4MB, database backup size: 36.4MB
+            repo1: backup set size: 13.5MB, backup size: 13.5MB
+
+        incr backup: 20250625-222557F_20250625-223138I
+            timestamp start/stop: 2025-06-25 22:31:38+03 / 2025-06-25 22:31:39+03
+            wal start/stop: 00000001000000000000000A / 00000001000000000000000A
+            database size: 36.4MB, database backup size: 8.3KB
+            repo1: backup set size: 13.5MB, backup size: 406B
+            backup reference total: 1 full
+ 19M	/Users/volodymyr/software/postgresql/pgbackrest/backup
+1,0G	/Users/volodymyr/software/postgresql/pgbackrest/archive
+    1381
+/Users/volodymyr/software/postgresql/pgbackrest/archive/demo/17-1/0000000100000003/00000001000000030000009F-12e5c50fb8e20194af21b64d3f1ab32257645377.gz
+/Users/volodymyr/software/postgresql/pgbackrest/archive/demo/17-1/0000000100000003/000000010000000300000059-99f6e3cfad6a72f0b1b27c147d28689b461a6645.gz
+/Users/volodymyr/software/postgresql/pgbackrest/archive/demo/17-1/0000000100000003/000000010000000300000044-c5e6c0e7e625a731a0d9afc5cd6fa64d69251d94.gz
+demo-backup.log
+demo-expire.log
+demo-stanza-create.log
+tail: /Users/volodymyr/software/postgresql/pgbackrest/log/demo-archive-push.log: No such file or directory

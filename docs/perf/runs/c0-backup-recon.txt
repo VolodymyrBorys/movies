@@ -1,0 +1,111 @@
+Пейджер не використовується.
+Null відображається як "(null)".
+=== server
+                                                           version                                                            | port | is_standby |         data_directory          |        started         |          now           
+------------------------------------------------------------------------------------------------------------------------------+------+------------+---------------------------------+------------------------+------------------------
+ PostgreSQL 17.12 (Homebrew) on aarch64-apple-darwin27.2.0, compiled by Apple clang version 21.0.0 (clang-2100.4.1.1), 64-bit | 5432 | f          | /opt/homebrew/var/postgresql@17 | 2026-12-14 08:05:39+02 | 2026-12-14 14:20:56+02
+(1 рядок)
+
+=== who am I (pg_basebackup needs REPLICATION or superuser; pg_ls_waldir needs pg_monitor)
+ current_user | superuser | replication | pg_monitor 
+--------------+-----------+-------------+------------
+ volodymyr    | t         | t           | t
+(1 рядок)
+
+=== WAL / archiving / backup settings (pending_restart = changed in the file, not live yet)
+          name          |       setting       |  unit  |  context   |       source       | pending_restart 
+------------------------+---------------------+--------+------------+--------------------+-----------------
+ archive_command        | (set, value hidden) | (null) | sighup     | configuration file | f
+ archive_library        | (empty)             | (null) | sighup     | default            | f
+ archive_mode           | on                  | (null) | postmaster | configuration file | f
+ archive_timeout        | 60                  | s      | sighup     | configuration file | f
+ checkpoint_timeout     | 300                 | s      | sighup     | default            | f
+ data_checksums         | off                 | (null) | internal   | default            | f
+ fsync                  | on                  | (null) | sighup     | default            | f
+ full_page_writes       | on                  | (null) | sighup     | default            | f
+ max_slot_wal_keep_size | -1                  | MB     | sighup     | default            | f
+ max_wal_senders        | 10                  | (null) | postmaster | configuration file | f
+ max_wal_size           | 1024                | MB     | sighup     | configuration file | f
+ min_wal_size           | 80                  | MB     | sighup     | configuration file | f
+ restore_command        | (empty)             | (null) | sighup     | default            | f
+ summarize_wal          | off                 | (null) | sighup     | default            | f
+ synchronous_commit     | on                  | (null) | user       | default            | f
+ wal_compression        | off                 | (null) | superuser  | default            | f
+ wal_keep_size          | 128                 | MB     | sighup     | configuration file | f
+ wal_level              | replica             | (null) | postmaster | configuration file | f
+ wal_segment_size       | 16777216            | B      | internal   | default            | f
+ wal_sender_timeout     | 60000               | ms     | user       | default            | f
+ wal_summary_keep_time  | 14400               | min    | sighup     | default            | f
+(21 рядок)
+
+=== archiver status (all zeros / nulls = archiving never ran)
+ archived_count |    last_archived_wal     |   last_archived_time   | failed_count | last_failed_wal | last_failed_time |      stats_reset       
+----------------+--------------------------+------------------------+--------------+-----------------+------------------+------------------------
+            249 | 000000010000000500000025 | 2026-12-14 14:20:19+02 |            0 | (null)          | (null)           | 2026-12-13 15:15:35+02
+(1 рядок)
+
+=== WAL files waiting for the archiver (.ready) — needs pg_monitor / superuser
+ ready_files 
+-------------
+           0
+(1 рядок)
+
+=== pg_wal now
+ segments | total  
+----------+--------
+       20 | 304 MB
+(1 рядок)
+
+=== cluster size (a base backup copies all databases)
+      datname       |  size   
+--------------------+---------
+ nebula             | 924 MB
+ movies_test        | 8782 kB
+ movies_p51_scratch | 7881 kB
+ postgres           | 7790 kB
+ template1          | 7521 kB
+ template0          | 7449 kB
+(6 рядків)
+
+ all_databases 
+---------------
+ 962 MB
+(1 рядок)
+
+=== tablespaces (pg_basebackup must map any non-default one)
+  spcname   | location 
+------------+----------
+ pg_default | 
+ pg_global  | 
+(2 рядки)
+
+=== replication slots (they also hold WAL — see max_slot_wal_keep_size)
+    slot_name    | slot_type | active | wal_status | retained 
+-----------------+-----------+--------+------------+----------
+ nebula_replica2 | physical  | t      | reserved   | 0 bytes
+ nebula_replica1 | physical  | t      | reserved   | 0 bytes
+(2 рядки)
+
+=== WAL written since the stats reset (pg_stat_wal)
+ wal_bytes | wal_records | wal_fpi |      stats_reset       | avg_per_day_since_reset 
+-----------+-------------+---------+------------------------+-------------------------
+ 1462 MB   |     5538526 |  171810 | 2026-12-13 15:15:35+02 | 1519 MB
+(1 рядок)
+
+=== WAL rate right now: LSN delta over 60 s (keep the app as it usually runs)
+ pg_sleep 
+----------
+ 
+(1 рядок)
+
+ wal_in_60s | extrapolated_per_day 
+------------+----------------------
+ 0 bytes    | 0 bytes
+(1 рядок)
+
+=== WAL summaries (PG 17, for incremental backups — empty unless summarize_wal = on)
+ summaries 
+-----------
+         0
+(1 рядок)
+
