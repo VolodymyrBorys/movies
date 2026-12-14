@@ -105,6 +105,22 @@ export interface ReviewJobResponse {
   data: ReviewJob;
 }
 
+/**
+ * GET /v1/movies/:id/playback (V1): a short-lived presigned URL on this origin (`/movies-media/…`,
+ * proxied to object storage). A bearer credential until it expires: never log or store it.
+ */
+export interface Playback {
+  url: string;
+  /** Server clock; the client counts from `expiresInSeconds` instead (its own clock may be off). */
+  expiresAt: string;
+  expiresInSeconds: number;
+  contentType: string;
+}
+
+export interface PlaybackResponse {
+  data: Playback;
+}
+
 /** Error body of every /v1 error response (src/utils/errors.ts). */
 export interface ApiErrorBody {
   error: { code: string; message: string };

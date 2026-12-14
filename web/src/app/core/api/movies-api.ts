@@ -10,6 +10,8 @@ import type {
   MovieStatus,
   MovieStatusUpdate,
   MovieStatusUpdateResponse,
+  Playback,
+  PlaybackResponse,
   ReviewJob,
   ReviewJobResponse,
   UpdateMovieBody,
@@ -95,6 +97,13 @@ export class MoviesApi {
         observe: 'response',
       })
       .pipe(map((res) => ({ job: requireBody(res).data, accepted: res.status === 202 })));
+  }
+
+  /** GET /v1/movies/:id/playback (viewer+): a fresh presigned URL each call (`no-store`). */
+  getPlayback(id: string): Observable<Playback> {
+    return this.http
+      .get<PlaybackResponse>(`/v1/movies/${encodeURIComponent(id)}/playback`)
+      .pipe(map((body) => body.data));
   }
 
   getReviewJob(id: string): Observable<ReviewJob> {

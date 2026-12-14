@@ -1,0 +1,66 @@
+<section
+  class="border-border bg-surface mt-6 rounded-lg border p-6"
+  aria-labelledby="video-heading"
+>
+  <h2 id="video-heading" class="mb-3 text-lg font-semibold">Watch</h2>
+
+  @if (!canWatch()) {
+    <p class="text-muted text-sm">
+      <a
+        routerLink="/login"
+        [queryParams]="{ returnUrl: router.url }"
+        class="text-primary underline"
+        >Log in</a
+      >
+      to watch.
+    </p>
+  } @else {
+    @if (lease(); as l) {
+      <!-- The bytes come from /movies-media/… (object storage behind this origin), never the API. -->
+      <video
+        #video
+        [src]="l.url"
+        controls
+        preload="metadata"
+        playsinline
+        class="aspect-video w-full rounded bg-black"
+        (loadedmetadata)="onLoadedMetadata(video)"
+        (loadeddata)="onLoadedData()"
+        (play)="onPlay()"
+        (pause)="onPause()"
+        (error)="onVideoError(video)"
+      ></video>
+    } @else if (state().kind === 'idle') {
+      <button
+        type="button"
+        (click)="watch()"
+        class="bg-primary hover:bg-primary-hover focus-visible:ring-primary rounded-md px-4 py-2 text-sm font-medium text-white focus-visible:ring-2 focus-visible:ring-offset-2 focus-visible:outline-none"
+      >
+        Watch
+      </button>
+    }
+
+    <div aria-live="polite" class="mt-2 text-sm">
+      @if (state(); as s) {
+        @if (s.kind === 'loading') {
+          <p class="text-muted">Loading video…</p>
+        }
+        @if (s.kind === 'error') {
+          <div
+            role="alert"
+            class="text-danger flex flex-wrap items-center gap-3 rounded-md bg-red-50 px-4 py-2"
+          >
+            <span>{{ s.message }}</span>
+            <button
+              type="button"
+              (click)="retry()"
+              class="rounded border border-red-300 px-2 py-0.5 font-medium"
+            >
+              Retry
+            </button>
+          </div>
+        }
+      }
+    </div>
+  }
+</section>
