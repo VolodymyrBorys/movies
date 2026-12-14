@@ -97,6 +97,13 @@ export const updateMovie = async (req: Request, res: Response) => {
         },
       });
       return;
+    case "position_conflict":
+      // The client's view of the column is stale (a neighbour moved, was deleted, or the
+      // two are no longer in that order): reload the column and drop again. Nothing written.
+      res.status(409).json({
+        error: { code: "POSITION_CONFLICT", message: outcome.reason },
+      });
+      return;
     case "not_found":
       // LAB: RFC 9110 evaluates If-Match on a missing resource as false (→ 412); 404 is
       // returned instead because it tells the client more. Document it in the API contract.
