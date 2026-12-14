@@ -49,10 +49,21 @@ CI (`.github/workflows/ci.yml`): job `web` (`npm ci --ignore-scripts` → lint �
 | P13.8 gateway apply under load (owner) | `npm run k6:rollout` (100 req/s, 3 m, via `https://127.0.0.1:8443`) while `kubectl apply -k deploy/k8s/gateway` adds `movies-web` | 2026-12-12: 18001 requests, **0 failed** (`docs/perf/runs/2026-12-12T12-27-24-205Z-rollout.json`) — the P10 "5xx at a cluster-adding route apply" did not reproduce (one run) |
 | P13.8 edge drill / e2e (owner) | `UI_URL=https://127.0.0.1:8443 INSECURE=1 bash scripts/p13-ui-drill.sh`, `UI_URL=… npm run e2e` | run 1: U1 + U7 (CSP, cache headers, hashed assets, 404 for missing asset, `/v1` + `/readyz` reach the API) PASS; U2/U3 404 `ROUTE_NOT_FOUND`, e2e 1 failed (`/v1/auth/me` 404) — kind ran API image `movies:p9.5` (pre-P12, no auth router; the P13.8 sequence rebuilt only `movies-web`). Fix: `newTag: p13.8` in `deploy/k8s/shared/kustomization.yaml`. Run 2 (API `movies:p13.8`, owner 2026-12-12): drill and e2e reported all passed (per-check output not recorded); e2e run in between failed only on missing `AUTH_*` in the shell → `afterAll` no longer masks that error (`0c80ec3`) |
 
+## Board view (2026-12-14, PR #24)
+
+`/movies?view=board` (toggle List/Board, `?sort=` kept for the list): `web/src/app/features/movies/movie-board.{ts,html}`. Server side and rank design: `docs/progress/postgres.md` → "Board rank".
+- Three status columns, each `GET /v1/movies?status=<s>&sort=rank` with its own keyset "Load more" (page 20).
+- CDK `cdkDropListGroup` drag & drop within and between columns; keyboard alternative: per-card `<select>` "Move…" (Up / Down / To <status>), because CDK drag is pointer-only.
+- A move is optimistic and sends `{status, position: {aboveId, belowId}}` (neighbours as shown) + `If-Match: "<version>"` + a new `Idempotency-Key`, retried via `retryUncertainSave()` (`save-retry.ts`, same policy as the status edit). Success → card version updated. 409/412/404/403 → message + whole board reloaded from the server (no local undo: other cards may have changed). Uncertain after retries → "Retry" (same key) / "Reload board".
+- One move at a time: dragging and the select are disabled while a move is in flight or its outcome unknown — the next drop must not name a neighbour whose new place the server hasn't confirmed.
+- Viewers/anonymous: read-only (drop lists disabled, no select). CDK styles in global `src/styles.css` (strict CSP allows only that file).
+- Verification: `movie-board.spec.ts` (10 tests) ran green in CI (PR #24, job `web`); assistant: `ngc` strictTemplates app + spec, eslint. Not verified: browser, Playwright scenario (none written), kind image.
+
 ## Open items
 
 - P13.8: canary (`deploy/k8s/canary/`, same tag, applied separately) still on `p9.5` until re-applied; web pod resources unmeasured; rebuilding `movies-web` with the same tag needs `rollout restart`.
-- CI job `web` (`npm ci` with the re-synced lockfile, UI image scan) not seen green on GitHub; `movies-web` trivy result and per-test e2e / edge-drill output not recorded.
+- CI job `web` green on PR #24 (2026-12-14); UI image gate green with 4 nginx CVEs accepted until 2026-12-28 (`docs/progress/cloud.md` §7). Per-test e2e / edge-drill output not recorded.
+- Board (2026-12-14): not seen in a browser; possible CSP violations from CDK drag-drop (it may inject `<style>` elements; `style-src 'self'`) — check the console in kind; no Playwright board scenario; after a reload columns show only their first page again.
 - `web/e2e/` is not covered by ESLint (not in the lint project; `e2e:typecheck` + prettier only).
 - P10 "5xx at a cluster-adding route apply": 0 failed in two runs under `k6:rollout` (P13.8; 2026-12-13 rule `events` → new cluster `rule/4`, 18001 requests) — not reproduced, not explained.
 - RAG answer screen (U1 later iteration); agent screen done 2026-12-13 (`/ask`, streaming — `docs/progress/agent.md` → "Ask streaming"), not yet in the kind `movies-web` image; `web/README.md` documents conventions only.

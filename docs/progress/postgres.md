@@ -471,3 +471,35 @@ Verified (assistant): `promtool check rules` (34 rules) + `promtool test rules t
 - Prediction "~3–3.5 min" was wrong in mechanism: on an idle primary the replay position was already still before the stall, so `changes(...[2m:]) == 0` held from the first lagging scrape; the delay is `for: 1m` alone. Under writes it is up to 2m + 1m. Rule comment corrected; still above `max_standby_streaming_delay` 30 s.
 - **Replay-based confirmed indirectly:** during the pause `flush_behind_bytes` stayed 0 while R1's `replay_behind_bytes` was 18 192 → 16 777 312 (a WAL segment switch during the pause, cause not checked); the alert fired, so the exporter's `pg_wal_lsn_diff` cannot be flush-based. The Prometheus value was not compared with the drill's number directly.
 - Drill bug: replay is resumed inside the poll loop, so `PAUSE_S=240` with the default `POLL_MAX_S=100` ended in the trap after ~107 s ("list still stale after 100 polls" is that artefact — all 100 polls were fresh). Script now refuses `PAUSE_S + 10 > POLL_MAX_S`.
+
+## Board rank — manual card order (2026-12-14, owner-approved, PR #24)
+
+Rollout order and owner commands: `docs/practices.md` §3 (single home). Here: mechanism, decisions, failure modes.
+
+**Model.** `movies.rank numeric` (unconstrained), ascending = top of a status column; board order `ORDER BY rank, id` (id breaks ties → total order for the keyset). Index `movies_status_rank_id_idx (status, rank, id)`.
+
+| Decision | Why | Alternatives rejected |
+| --- | --- | --- |
+| Fractional rank, midpoint on drop (1, 2 → 1.5) | one row written per move, no renumbering | integer gaps (frequent renumbering), separate order table |
+| `numeric` without `(p,s)` | a midpoint always exists; `numeric(p,s)` rounds into a tie | `float8` (~52 bisections at one spot → `a == b`), LexoRank strings (same growth, more code) |
+| Midpoint as `trim_scale((a + b) * 0.5)`, not `/ 2` | numeric division rounds to a scale PG picks (≥ 16 significant digits, not more than the inputs' scale once that is larger) → a deep bisection could round onto a neighbour; multiplication is exact (+1 digit); `trim_scale` keeps ranks and cursors short | — |
+| Server computes the rank from `position: {aboveId, belowId}` (current DB ranks) | the client's view may be stale; a stale/impossible position → 409 `POSITION_CONFLICT`, never a silent wrong order | client sends a number |
+| One neighbour = directly next to it (midpoint with the next/previous card read from the DB, `± 1` only at the real edge; moved card excluded) | a partly loaded column: "after the last card I see" must not jump over unloaded cards in `(a, a + 1)` | `a ± 1` (first version, changed before merge) |
+| "Top" without a position (INSERT, status change from the details page) = `-extract(epoch FROM clock_timestamp())` | reads nothing (no `min()` scan before the index existed), no race between two "min − 1" writers; backfill ranks are positive → new cards always above | `min(rank) − 1` |
+| Neighbours read without locks | `FOR SHARE` would let two crossing moves (X next to A while A moves next to X) deadlock | serialising moves per column |
+| Board read only with `status` + `sort=rank` (400 otherwise) | `(status, created_at)` has no index; a rare status would walk the whole created_at index | a status filter on the list |
+| Board pages cached under the list version key, prefix `movies:v2:board:`, label `cache="movies_board"` | one version bump (every movie write) invalidates list and board | own version key |
+| Backfill does not bump `version` (owner) | rank is in no response → ETag stays honest; a bump = false 412 for every open editor + 1M invalidations | bump |
+| Index built after the backfill; contract (5a DEFAULT + `CHECK NOT VALID`, 5b `VALIDATE` + `SET NOT NULL`) only after it, in two migrations | backfill UPDATEs skip index maintenance; a NOT VALID CHECK is enforced on every UPDATE (a NULL-rank row's PATCH would 500); ADD + VALIDATE in one transaction would hold ACCESS EXCLUSIVE through the scan | — |
+
+**Failure modes (accepted, `// LAB:` in code).** Two drops into one gap at once → equal ranks, order by id (int test). A neighbour moved concurrently after our read → the card lands next to its old place. Repeated drops at one spot grow the rank ~1 digit per 3.3 moves: no rebalance; metric `movies_rank_scale` (histogram of fractional digits per move); the board cursor (`board-cursor.ts`, max 512 chars) holds ~340 rank characters. DB clock stepping back (NTP, failover) can put a new card below an earlier "top" card. Before the backfill, NULL-rank rows are not on the board (`rank IS NOT NULL` in the read). Neighbour checks run before the version check: stale position + stale ETag → 409, not 412.
+
+**Verification.** Assistant: `tsc`, unit tests (cursor, validation, service: cache key/label, self-neighbour 400), CI on PR #24 green. **Not run yet (owner):** `src/routes/movies-board.int.test.ts` (midpoints, edges, 80 drops in one gap → 82 distinct ranks / scale 80, concurrent drops, 409 cases, If-Match, cache, idempotent replay), the dual-write block in `src/routes/movies.int.test.ts`, `src/modules/movies/rank-backfill.int.test.ts`; migrations + backfill on the app DB (HOT/dead tuples before/after, hypothesis: mostly non-HOT on the densely packed seed table); `EXPLAIN (ANALYZE, BUFFERS)` of a column page (hypothesis: Index Scan on `movies_status_rank_id_idx` with the row comparison `(rank, id) > (…)` as an index condition); `pgstatindex` near the column tops (hypothesis: 50/50 splits as in P3.3).
+
+**Contract SQL (approved by the owner 2026-12-14; write the files only after the app-DB backfill, `remainingNull = {}`).** Two migrations, so the ACCESS EXCLUSIVE of 5a is not held through 5b's scan.
+
+5a `<ts>_movies_rank_not_null_check.sql` — Up: `ALTER TABLE movies ALTER COLUMN rank SET DEFAULT (-extract(epoch FROM clock_timestamp())), ADD CONSTRAINT movies_rank_not_null CHECK (rank IS NOT NULL) NOT VALID;` Down: `ALTER TABLE movies DROP CONSTRAINT movies_rank_not_null, ALTER COLUMN rank DROP DEFAULT;` (DEFAULT keeps rank-less inserts valid: `seed-movies.sql`, pgbench, `insertMovie` test helper, psql; same expression as `TOP_OF_COLUMN_RANK_SQL` — later the explicit INSERT value can go.)
+
+5b `<ts>_movies_rank_set_not_null.sql` — Up: `ALTER TABLE movies VALIDATE CONSTRAINT movies_rank_finite; ALTER TABLE movies VALIDATE CONSTRAINT movies_rank_not_null; ALTER TABLE movies ALTER COLUMN rank SET NOT NULL;` then, as a separate statement, `ALTER TABLE movies DROP CONSTRAINT movies_rank_not_null;` Down: `ALTER TABLE movies ALTER COLUMN rank DROP NOT NULL, ADD CONSTRAINT movies_rank_not_null CHECK (rank IS NOT NULL) NOT VALID;`
+
+Same commit (owner decision): delete `scripts/backfill-movie-rank.ts`, `src/modules/movies/rank-backfill{,.int.test}.ts` and the "pre-backfill row" test in `src/routes/movies.int.test.ts` (that state can no longer exist); add int tests: INSERT without rank takes the default (top), `UPDATE … SET rank = NULL` → 23502.
