@@ -1,0 +1,97 @@
+=== BEFORE
+stanza: demo
+    status: ok
+    cipher: none
+
+    db (current)
+        wal archive min/max (17): 000000010000000000000008/0000000100000005000000D2
+
+        full backup: 20250625-222557F
+            timestamp start/stop: 2025-06-25 22:25:57+03 / 2025-06-25 22:26:00+03
+            wal start/stop: 000000010000000000000008 / 000000010000000000000008
+            database size: 36.4MB, database backup size: 36.4MB
+            repo1: backup set size: 13.5MB, backup size: 13.5MB
+
+        incr backup: 20250625-222557F_20250625-223138I
+            timestamp start/stop: 2025-06-25 22:31:38+03 / 2025-06-25 22:31:39+03
+            wal start/stop: 00000001000000000000000A / 00000001000000000000000A
+            database size: 36.4MB, database backup size: 8.3KB
+            repo1: backup set size: 13.5MB, backup size: 406B
+            backup reference total: 1 full
+
+        full backup: 20261214-181656F
+            timestamp start/stop: 2026-12-14 18:16:56+02 / 2026-12-14 18:17:08+02
+            wal start/stop: 000000010000000500000062 / 000000010000000500000062
+            database size: 976MB, database backup size: 976MB
+            repo1: backup set size: 193.9MB, backup size: 193.9MB
+
+        incr backup: 20261214-181656F_20261214-195513I
+            timestamp start/stop: 2026-12-14 19:55:13+02 / 2026-12-14 19:55:20+02
+            wal start/stop: 0000000100000005000000CA / 0000000100000005000000CB
+            database size: 1.1GB, database backup size: 200.3MB
+            repo1: backup set size: 255MB, backup size: 61.4MB
+            backup reference total: 1 full
+
+        incr backup: 20261214-181656F_20261214-195522I
+            timestamp start/stop: 2026-12-14 19:55:22+02 / 2026-12-14 19:55:28+02
+            wal start/stop: 0000000100000005000000CF / 0000000100000005000000D0
+            database size: 1.2GB, database backup size: 198.4MB
+            repo1: backup set size: 258MB, backup size: 62.5MB
+            backup reference total: 1 full, 1 incr
+1,2G	/Users/volodymyr/software/postgresql/pgbackrest/archive
+358M	/Users/volodymyr/software/postgresql/pgbackrest/backup
+    1496
+=== FULL BACKUP + EXPIRE
+2026-12-14 19:58:59.066 P00   INFO: backup command begin 2.60.1: --config=/Users/volodymyr/software/postgresql/pgbackrest/pgbackrest.conf --exec-id=62837-311c14bb --log-level-console=info --log-level-file=info --log-path=/Users/volodymyr/software/postgresql/pgbackrest/log --pg1-path=/opt/homebrew/var/postgresql@17 --repo1-path=/Users/volodymyr/software/postgresql/pgbackrest --repo1-retention-full=2 --stanza=demo --start-fast --type=full
+2026-12-14 19:58:59.082 P00   INFO: execute backup start: backup begins after the requested immediate checkpoint completes
+2026-12-14 19:58:59.868 P00   INFO: backup start archive = 0000000100000005000000D3, lsn = 5/D3000028
+2026-12-14 19:58:59.868 P00   INFO: check archive for segment 0000000100000005000000D3
+2026-12-14 19:59:17.587 P00   INFO: execute backup stop and wait for all WAL segments to archive
+2026-12-14 19:59:17.865 P00   INFO: backup stop archive = 0000000100000005000000D4, lsn = 5/D40010B8
+2026-12-14 19:59:17.868 P00   INFO: check archive for segment(s) 0000000100000005000000D3:0000000100000005000000D4
+2026-12-14 19:59:17.988 P00   INFO: new backup label = 20261214-195859F
+2026-12-14 19:59:18.036 P00   INFO: full backup size = 1.2GB, file total = 2571
+2026-12-14 19:59:18.036 P00   INFO: backup command end: completed successfully (18971ms)
+2026-12-14 19:59:18.036 P00   INFO: expire command begin 2.60.1: --config=/Users/volodymyr/software/postgresql/pgbackrest/pgbackrest.conf --exec-id=62837-311c14bb --log-level-console=info --log-level-file=info --log-path=/Users/volodymyr/software/postgresql/pgbackrest/log --repo1-path=/Users/volodymyr/software/postgresql/pgbackrest --repo1-retention-full=2 --stanza=demo
+2026-12-14 19:59:18.038 P00   INFO: repo1: expire full backup set 20250625-222557F, 20250625-222557F_20250625-223138I
+2026-12-14 19:59:18.039 P00   INFO: repo1: remove expired backup 20250625-222557F_20250625-223138I
+2026-12-14 19:59:18.040 P00   INFO: repo1: remove expired backup 20250625-222557F
+2026-12-14 19:59:18.518 P00   INFO: repo1: 17-1 remove archive, start = 0000000100000000, stop = 000000010000000500000061
+2026-12-14 19:59:18.518 P00   INFO: expire command end: completed successfully (482ms)
+pgbackrest --stanza=demo --type=full backup  15,52s user 0,86s system 84% cpu 19,466 total
+=== AFTER
+stanza: demo
+    status: ok
+    cipher: none
+
+    db (current)
+        wal archive min/max (17): 000000010000000500000062/0000000100000005000000D4
+
+        full backup: 20261214-181656F
+            timestamp start/stop: 2026-12-14 18:16:56+02 / 2026-12-14 18:17:08+02
+            wal start/stop: 000000010000000500000062 / 000000010000000500000062
+            database size: 976MB, database backup size: 976MB
+            repo1: backup set size: 193.9MB, backup size: 193.9MB
+
+        incr backup: 20261214-181656F_20261214-195513I
+            timestamp start/stop: 2026-12-14 19:55:13+02 / 2026-12-14 19:55:20+02
+            wal start/stop: 0000000100000005000000CA / 0000000100000005000000CB
+            database size: 1.1GB, database backup size: 200.3MB
+            repo1: backup set size: 255MB, backup size: 61.4MB
+            backup reference total: 1 full
+
+        incr backup: 20261214-181656F_20261214-195522I
+            timestamp start/stop: 2026-12-14 19:55:22+02 / 2026-12-14 19:55:28+02
+            wal start/stop: 0000000100000005000000CF / 0000000100000005000000D0
+            database size: 1.2GB, database backup size: 198.4MB
+            repo1: backup set size: 258MB, backup size: 62.5MB
+            backup reference total: 1 full, 1 incr
+
+        full backup: 20261214-195859F
+            timestamp start/stop: 2026-12-14 19:58:59+02 / 2026-12-14 19:59:17+02
+            wal start/stop: 0000000100000005000000D3 / 0000000100000005000000D4
+            database size: 1.2GB, database backup size: 1.2GB
+            repo1: backup set size: 257.8MB, backup size: 257.8MB
+124M	/Users/volodymyr/software/postgresql/pgbackrest/archive
+616M	/Users/volodymyr/software/postgresql/pgbackrest/backup
+     123

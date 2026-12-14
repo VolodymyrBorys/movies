@@ -144,3 +144,20 @@ Findings:
 1. **Block-level wins on a small change in a big file:** 0.8 s vs 6.8 s to take; 58 MB raw vs 198 MB read and compressed. Stored size ends up similar (58 MB uncompressed vs 62.5 MB gzip) only because pgBackRest compresses — on a 1 GB relation segment with a few changed pages the gap would be ×100s.
 2. **What the native one leaves to you:** chain bookkeeping (`--incremental` needs the previous backup's `backup_manifest`, combining needs every backup in the chain, in order), no compression, no retention, no repo; WAL summaries must cover the whole range since the parent backup (`summarize_wal` on before the parent was taken; summaries kept `wal_summary_keep_time` = 10 days — an incremental against an older parent fails).
 3. Not measured: how the 58 MB split between changed blocks and streamed WAL (`du -sh incr1/base incr1/pg_wal` — owner); pgBackRest **block incremental** (`repo1-block=y` + `repo1-bundle=y`, pgBackRest ≥ 2.46) would make pgBackRest block-level too — candidate, not run.
+
+## Retention check (owner run 2026-12-14, `docs/perf/runs/c-retention-20261214T195858.txt`)
+
+A third full (`pgb --type=full backup`) with `repo1-retention-full=2`; `expire` runs after every backup.
+
+| | before | after |
+| --- | --- | --- |
+| backups | full 2025-06-25 (+ incr), full `20261214-181656F` (+ 2 incr from C4) | full `20261214-181656F` (+ 2 incr), full **`20261214-195859F`** |
+| WAL archive range | `…00/08` → `…05/D2` | **`…05/62`** → `…05/D4` (start of the oldest kept full) |
+| archive on disk | 1.2 GB, 1496 files | **124 MB, 123 files** |
+| backups on disk | 358 MB | 616 MB (new full 257.8 MB: 1.2 GB with `c4_data`, 19.5 s) |
+| expire | — | 0.48 s: "expire full backup set 20250625-222557F, …223138I", "remove archive … stop = …05/61" |
+
+Findings:
+1. Retention works as configured once there are more fulls than `retention-full`: the June 2025 set and 18 months of WAL went in < 0.5 s. **The PITR window now starts at 2026-12-14 18:16** — nothing earlier is restorable (accepted by the owner before the run).
+2. The window is "2 fulls back", so its length depends on how often a full is taken — still no schedule (open item). Incr/diff backups of the oldest full are expired with it.
+3. `--type=full` took 19.5 s for 1.2 GB (12.1 s for 976 MB in C2): roughly linear in the cluster size, one gzip process.
