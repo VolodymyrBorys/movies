@@ -2,7 +2,7 @@
 
 _Read at session start. Previous work: phase C Backup + PITR closed with open items 2026-12-14 (`phases.md` → Phase C, `docs/progress/backup.md`); the "selected open items" round incl. board rank, live board B1–B7 and the 2026-12-13 side tasks moved to `phases.md` → "Selected open items round" (open there: kind deploy of `board-live`, B7 disruption drills). Owner order (2026-12-12): all live drills at the very end._
 
-**Next task:** V2.1 owner checks (migration, `.env` writer, `setup-minio.sh`, worker restart, tests) → V2.2 drill; V1.5 kind deferred with the live drills. In parallel (owner): PR `board-live` → `master`; kind on a new image (`docs/practices.md` §2.1: API + canary, before relying on the live board). Owner backlog: `docs/session-log.md` → Known issues.
+**Next task:** V2.2 drill (owner) → V3 plan; V1.5 kind deferred with the live drills. In parallel (owner): PR `board-live` → `master`; kind on a new image (`docs/practices.md` §2.1: API + canary, before relying on the live board). Owner backlog: `docs/session-log.md` → Known issues.
 
 ## V: Video playback (owner request 2026-12-14: "like Spotify loads songs, we load videos"; plan approved)
 
@@ -36,7 +36,7 @@ Decisions (owner, 2026-12-14, the recommended option each): **V1-a** same origin
 
 **V2-a** uploads by admin only. **V2-b** complete takes the parts from object storage (`ListParts`), never ETags from the client. **V2-c** `video.uploaded` via `message_outbox` already in V2; queue `media.transcode` (+ DLQ, retries 30 s/2 m/10 m) declared by the worker without a consumer (V3). **V2-d** playback keeps the sample until V3 transcodes. **V2-e** ≤ 2 GiB per file, fixed 16 MiB parts (128 max).
 
-- [~] V2.1 implemented by the assistant 2026-12-14 (owner checks open):
+- [x] V2.1 implemented by the assistant 2026-12-14, checked by the owner:
   - migration `1797277908352_media_assets.sql` (status `uploading|uploaded|aborted|failed`, `upload_id` iff uploading, partial unique index = one open upload per movie, FKs: movie cascade, `created_by` → `app_users` no cascade, CHECKs size ≤ 2 GiB / part 5–64 MiB, index for the stale cleanup);
   - config: optional `MEDIA_S3_ENDPOINT` + `MEDIA_WRITER_ACCESS_KEY_ID`/`MEDIA_WRITER_SECRET_ACCESS_KEY` (all or none; writer ≠ reader) → 503 `MEDIA_UPLOAD_NOT_CONFIGURED`;
   - `upload-storage.ts`: writer S3 client to `MEDIA_S3_ENDPOINT` (2 s connect / 5 s request, 3 attempts; only no-answer/5xx → 503 `MEDIA_STORAGE_UNAVAILABLE` + `Retry-After: 2`, an S3 answer like AccessDenied stays 500) + presign client for the browser's origin (part URL signs `uploadId` + `partNumber`, only `host`);
@@ -45,6 +45,6 @@ Decisions (owner, 2026-12-14, the recommended option each): **V1-a** same origin
   - worker: `media.transcode` topology only; stale cleanup (`uploading` > 24 h → `aborted`, DB only — MinIO's own stale-upload expiry removes the parts; LAB note) in the retention loop, `media_upload_cleanup_*`;
   - MinIO: `setup-minio.sh` creates writer `MEDIA_WRITER_*` with `media-writer-policy.json` (Put/AbortMultipart/ListParts/Get on `movies-media/uploads/*` only) + PASS/FAIL checks, prints MinIO's `stale_uploads_*` settings;
   - UI: `VideoUploader` (admin) on movie details — `UploadRunner` (4 parts in flight, URLs in batches of 8, part retry ×4 with backoff + jitter, 403 → fresh URL, pause = stop/run again, resume after reload = select the same file, complete → re-upload what the server names once), `MediaUploadsApi`, `ApiError.data` (error body details).
-  Verified by the assistant: `tsc` (API, web app + spec), `eslint`/`prettier` (web), unit tests: upload service 19, storage 9, topology 20, media config 28. Owner 2026-12-14: route tests, `media-assets.int.test.ts`, `ng test` green; `setup-minio.sh` all PASS incl. the writer (put/read under `uploads/` allow; outside `uploads/`, the sample, list, delete deny); MinIO `stale_uploads_expiry=24h`, `cleanup_interval=6h` (= the worker's 24 h). **Not yet:** migration on the app DB confirmed, browser upload (V2.2).
+  Verified by the assistant: `tsc` (API, web app + spec), `eslint`/`prettier` (web), unit tests: upload service 19, storage 9, topology 20, media config 28. Owner 2026-12-14: route tests, `media-assets.int.test.ts`, `ng test` green; `setup-minio.sh` all PASS incl. the writer (put/read under `uploads/` allow; outside `uploads/`, the sample, list, delete deny); MinIO `stale_uploads_expiry=24h`, `cleanup_interval=6h` (= the worker's 24 h). Owner (same day): migration on the app DB, worker declared `media.transcode` (+ DLQ, 3 retry queues), browser upload of the 63 MB sample (start 201 → status → part URLs → 4 PUTs to MinIO → complete 200), `video.uploaded` published and waiting in `media.transcode`, same file again → "Uploaded" without PUTs.
 - [ ] V2.2 drill (owner): ~1 GB upload — API metrics show only JSON (no bytes), pause/resume, reload + same file → resume from stored parts, network drop mid-part, abort; `video.uploaded` waits in `media.transcode`; writer cannot touch `samples/`.
 
