@@ -117,7 +117,7 @@ function rankFromNeighbours(
     return {
       sql: `COALESCE(
         trim_scale(($4::numeric + (SELECT min(n.rank) FROM movies AS n
-          WHERE n.status = $2 AND n.rank > $4::numeric AND n.id <> $1)) * 0.5),
+          WHERE n.status = $2::text AND n.rank > $4::numeric AND n.id <> $1)) * 0.5),
         trim_scale($4::numeric + 1))`,
       params: [above],
     };
@@ -126,7 +126,7 @@ function rankFromNeighbours(
     return {
       sql: `COALESCE(
         trim_scale(((SELECT max(p.rank) FROM movies AS p
-          WHERE p.status = $2 AND p.rank < $4::numeric AND p.id <> $1) + $4::numeric) * 0.5),
+          WHERE p.status = $2::text AND p.rank < $4::numeric AND p.id <> $1) + $4::numeric) * 0.5),
         trim_scale($4::numeric - 1))`,
       params: [below],
     };
@@ -358,7 +358,7 @@ class MoviesRepository {
     position?: BoardPositionInput,
   ): Promise<UpdateMovieResult> {
     return inTransaction(client, async (client) => {
-      let rankSql = `CASE WHEN status IS DISTINCT FROM $2 THEN ${TOP_OF_COLUMN_RANK_SQL} ELSE rank END`;
+      let rankSql = `CASE WHEN status IS DISTINCT FROM $2::text THEN ${TOP_OF_COLUMN_RANK_SQL} ELSE rank END`;
       let rankParams: string[] = [];
 
       if (position !== undefined) {
@@ -385,10 +385,14 @@ class MoviesRepository {
       // Rank without a position: a card moving to another column lands on top of it; the same
       // status (the API allows a no-op PATCH) keeps its place. `status` on the right of SET is
       // the old value.
+      // $2 is cast to text at EVERY use: movies.status is varchar(50), so a bare `SET status = $2`
+      // deduces varchar while `status IS DISTINCT FROM $2` / `n.status = $2` (varchar has no
+      // operators of its own, it uses text's) deduce text → 42P08 "inconsistent types deduced
+      // for parameter $2" → every PATCH a 500.
       const result = await client.query<UpdatedMovieRow>(
         `
           UPDATE movies
-          SET status = $2,
+          SET status = $2::text,
               rank = ${rankSql},
               version = version + 1
           WHERE id = $1
