@@ -202,11 +202,12 @@ kubectl -n movies get externalsecret eso-demo                                   
 
 ## 7. CI on GitHub Actions (P11.5)
 
-**Workflow.** `.github/workflows/ci.yml`, triggers `pull_request`, `push` to `master`, `workflow_dispatch`. Six independent jobs on `ubuntu-24.04`, nothing pushed or applied:
+**Workflow.** `.github/workflows/ci.yml`, triggers `pull_request`, `push` to `master`, `workflow_dispatch`. Independent jobs on `ubuntu-24.04`, nothing pushed or applied:
 
 | Job | Checks |
 | --- | --- |
 | `node` | Node 26.13.1 (= Dockerfile base) → `npm ci`, `npx tsc -p .`, `npm test`, `npm run k6:typecheck` |
+| `integration` (2026-12-14) | service containers `postgres:17.12-alpine`, `redis:8.10.3-alpine`, `rabbitmq:4.4.1-alpine` (digests; health-checked) → `npm ci`, `npm run test:integration` (globalSetup migrates the empty `movies_test`). Added after PR #24 merged a 500 on every movie PATCH (`42P08`) with CI green: unit tests mock PG. Throwaway credentials in the job `env:`; RabbitMQ user is not `guest` (loopback-only) and `RABBITMQ_DEFAULT_VHOST=movies_test` creates the vhost. **Not verified yet:** first GitHub run, duration, flakiness |
 | `promtool` | `check rules` + `test rules` in `prom/prometheus:v3.4.0` (digest) |
 | `k8s` | kubeconform v0.8.0 (sha256-verified download) + runner's kubectl → `npm run k8s:validate` |
 | `image` | `docker build` of `movies:ci` + `movies-web:ci` (no push, D2 = a) + trivy 0.77.0 from its image (digest), one DB cache per job: per image a HIGH/CRITICAL **report** (`--exit-code 0`), then a **gate** (2026-12-13, owner): `--severity CRITICAL --ignore-unfixed --ignorefile .trivyignore --exit-code 1` on every PR/push (option A); the UI gate runs even if the API gate failed |
