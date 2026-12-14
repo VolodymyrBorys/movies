@@ -403,6 +403,30 @@ export const reviewStreamReadErrorsTotal = new Counter({
   registers: [metricsRegistry],
 });
 
+// --- Live board (B1, 2026-12-14): outbox handler → Redis Stream movies:board:events ---------
+// Published by the cache-invalidation worker (runs in every API process). Failures are not
+// counted here: they retry through the outbox (outbox_events_total{result="retry_scheduled"}).
+export const BOARD_EVENT_TYPES = ["upsert", "removed"] as const;
+
+export const boardEventsPublishedTotal = new Counter({
+  name: "board_events_published_total",
+  help: "Board change events appended to the Redis Stream, by type",
+  labelNames: ["type"] as const,
+  registers: [metricsRegistry],
+});
+
+// now() of the claim transaction − outbox row created_at (= start of the write transaction, a
+// little before its commit): write → handler pickup (poll interval 1 s + backlog); the append
+// follows within milliseconds. Both timestamps come from PostgreSQL: no pod clock skew.
+export const boardEventLagSeconds = new Histogram({
+  name: "board_event_lag_seconds",
+  help: "Delay from the movie write (outbox row created_at) to the claim that publishes its board event",
+  buckets: [0.05, 0.1, 0.25, 0.5, 1, 1.5, 2, 5, 10, 30, 60],
+  registers: [metricsRegistry],
+});
+
+for (const type of BOARD_EVENT_TYPES) boardEventsPublishedTotal.inc({ type }, 0);
+
 for (const outcome of REVIEW_STREAM_PUBLISH_OUTCOMES) reviewStreamPublishTotal.inc({ outcome }, 0);
 for (const outcome of REVIEW_STREAM_SESSION_OUTCOMES) reviewStreamSessionsTotal.inc({ outcome }, 0);
 reviewStreamReadErrorsTotal.inc(0);

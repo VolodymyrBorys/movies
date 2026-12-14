@@ -4,6 +4,15 @@ import { PG } from "../infrastructure/postgres.ts";
 import { REDIS } from "../infrastructure/redis.ts";
 import { logger as rootLogger } from "../infrastructure/logger.ts";
 import {
+  appendBoardEvent,
+  isMovieId,
+  loadBoardSnapshots,
+  type BoardEvent,
+  type BoardSnapshot,
+} from "../modules/movies/board-events.ts";
+import {
+  boardEventLagSeconds,
+  boardEventsPublishedTotal,
   outboxBacklogRefreshedAt,
   outboxBatchDuration,
   outboxEventsTotal,
@@ -20,8 +29,12 @@ const maxAttempts = 20;
 
 interface OutboxEvent extends QueryResultRow {
   id: string;
+  aggregate_type: string;
+  aggregate_id: string;
   event_type: string;
   attempts: number;
+  /** now() of the claim − created_at (PostgreSQL clock): feeds board_event_lag_seconds. */
+  lag_seconds: number;
 }
 
 // 1 s doubling + up to 1 s jitter, capped by the exponent (8) at 256 s. (A never-binding
@@ -59,7 +72,8 @@ async function claimBatch(): Promise<OutboxEvent[]> {
             attempts = o.attempts + 1
         FROM candidates
         WHERE o.id = candidates.id
-        RETURNING o.id, o.event_type, o.attempts
+        RETURNING o.id, o.aggregate_type, o.aggregate_id, o.event_type, o.attempts,
+                  EXTRACT(EPOCH FROM now() - o.created_at)::float8 AS lag_seconds
       `,
       [batchSize, workerId, leaseSeconds],
     );
@@ -135,11 +149,29 @@ async function scheduleRetry(
   outboxEventsTotal.inc({ result: "retry_scheduled" });
 }
 
-async function processEvent(event: OutboxEvent): Promise<void> {
+async function processEvent(
+  event: OutboxEvent,
+  snapshots: Map<string, BoardSnapshot>,
+): Promise<void> {
   switch (event.event_type) {
-    case "movies.list.invalidate":
+    case "movies.list.invalidate": {
+      // Cache first, board event second: a client that reloads because of the event must not
+      // be served the cached pre-write page. A failed append retries the whole event; the
+      // repeated version bump costs one extra cache miss (idempotent otherwise).
       await REDIS.invalidateMoviesList();
+      if (event.aggregate_type !== "movie" || !isMovieId(event.aggregate_id)) return;
+
+      const movieId = event.aggregate_id.toLowerCase();
+      const snapshot = snapshots.get(movieId);
+      const boardEvent: BoardEvent =
+        snapshot === undefined
+          ? { type: "removed", id: movieId }
+          : { type: "upsert", ...snapshot };
+      await appendBoardEvent(REDIS.client, boardEvent);
+      boardEventsPublishedTotal.inc({ type: boardEvent.type });
+      boardEventLagSeconds.observe(event.lag_seconds);
       return;
+    }
 
     default:
       throw new Error(`Unsupported event type: ${event.event_type}`);
@@ -150,9 +182,26 @@ export async function runCacheInvalidationBatch(): Promise<number> {
   const startedAt = process.hrtime.bigint();
   const events = await claimBatch();
 
+  // One snapshot query per batch (not one per event). If it fails, every event of the batch
+  // goes through the normal retry path below.
+  let snapshots: Map<string, BoardSnapshot> | { error: unknown } = new Map();
+  try {
+    const movieIds = [
+      ...new Set(
+        events
+          .filter((e) => e.aggregate_type === "movie" && isMovieId(e.aggregate_id))
+          .map((e) => e.aggregate_id.toLowerCase()),
+      ),
+    ];
+    if (movieIds.length > 0) snapshots = await loadBoardSnapshots(movieIds);
+  } catch (error) {
+    snapshots = { error };
+  }
+
   for (const event of events) {
     try {
-      await processEvent(event);
+      if (!(snapshots instanceof Map)) throw snapshots.error;
+      await processEvent(event, snapshots);
       await markProcessed(event.id);
       outboxEventsTotal.inc({ result: "processed" });
     } catch (error) {
