@@ -23,6 +23,9 @@
 # Safety: on any exit after the weights were changed, the trap sets all canary weights back to 0
 # and removes the canary env. Changes nothing in the database.
 set -uo pipefail
+# 2026-12-14: the smoke step uses `x-canary`, which needs `x-canary-key` (export CANARY_KEY).
+source "$(dirname "$0")/../../../../scripts/lib/canary-key.sh"
+canary_key_init || exit 1 # fail before any change if CANARY_KEY is unset
 
 CTX="${CTX:-kind-movies}"
 BASE_URL="${BASE_URL:-https://127.0.0.1:8443}"
@@ -60,6 +63,7 @@ restore() {
     CHANGED=0
   fi
   for p in ${PIDS[@]+"${PIDS[@]}"}; do kill "$p" 2>/dev/null; done
+  canary_key_cleanup
 }
 trap restore EXIT
 
@@ -115,11 +119,11 @@ echo
 echo "==> 2/6 smoke via x-canary (expect 5xx on by-id; list may be served from Redis)"
 ID="$(curl -sk "$BASE_URL/v1/movies?limit=1" | grep -o '"id":"[^"]*"' | head -n 1 | cut -d'"' -f4)"
 printf 'by id ×5: '
-for _ in 1 2 3 4 5; do curl -sk -o /dev/null -w '%{http_code} ' -H 'x-canary: always' "$BASE_URL/v1/movies/$ID"; done
+for _ in 1 2 3 4 5; do curl -sk -o /dev/null -w '%{http_code} ' -H 'x-canary: always' "${CANARY_HEADERS[@]}" "$BASE_URL/v1/movies/$ID"; done
 printf '\nlist ×5:  '
-for _ in 1 2 3 4 5; do curl -sk -o /dev/null -w '%{http_code} ' -H 'x-canary: always' "$BASE_URL/v1/movies?limit=20"; done
+for _ in 1 2 3 4 5; do curl -sk -o /dev/null -w '%{http_code} ' -H 'x-canary: always' "${CANARY_HEADERS[@]}" "$BASE_URL/v1/movies?limit=20"; done
 echo
-curl -sk -H 'x-canary: always' "$BASE_URL/v1/movies/$ID" >"$OUT/smoke-body.json"; echo "body: $(head -c 200 "$OUT/smoke-body.json")"
+curl -sk -H 'x-canary: always' "${CANARY_HEADERS[@]}" "$BASE_URL/v1/movies/$ID" >"$OUT/smoke-body.json"; echo "body: $(head -c 200 "$OUT/smoke-body.json")"
 
 # --- 3. load + phases -----------------------------------------------------------------------
 echo

@@ -84,3 +84,31 @@ spec:
         - limit:
             requests: 1000
             unit: Second
+---
+# 2026-12-14 (P10 open item 2, option A) — edge local rate limit for `canary-header`
+# (`x-canary: always` → canary). Before: no policy on this rule → header requests bypassed the
+# edge limit. Auth: canary-security-policy.yaml (x-canary-key).
+#
+# 10 req/s (owner decision 2026-12-14): one bucket per Envoy route = per match (P10.6 e), and
+# the rule has 7 matches → effective cap 7 × 10 = 70 req/s through the header. Drills send 5–10
+# requests; the canary is one pod with no HPA. Never retries (writes/billable calls go here too).
+# Unchecked: whether a request rejected by the api-key filter (401) consumes a token — filter
+# order in config_dump decides (drill p10-x-canary-key.sh).
+apiVersion: gateway.envoyproxy.io/v1alpha1
+kind: BackendTrafficPolicy
+metadata:
+  name: movies-api-canary
+  namespace: movies
+spec:
+  targetRefs:
+    - group: gateway.networking.k8s.io
+      kind: HTTPRoute
+      name: movies-api
+      sectionName: canary-header
+  rateLimit:
+    type: Local
+    local:
+      rules:
+        - limit:
+            requests: 10
+            unit: Second

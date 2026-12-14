@@ -333,7 +333,7 @@ Rules (Gateway API precedence: exact path > longest prefix > method > most heade
 | rule | matches | timeout | retries | edge rate limit |
 | --- | --- | --- | --- | --- |
 | `default` (rule/0) | everything else, incl. all writes | 10 s | **never** | 1000 req/s |
-| `canary-header` (rule/1) | `x-canary: always`, mirroring the matches below | 160 s | no | none (bypass, `LAB:`) |
+| `canary-header` (rule/1) | `x-canary: always`, mirroring the matches below; since 2026-12-14 + `x-canary-key` (401 without) | 160 s | no | none until 2026-12-14 (bypass); now 10 req/s **per match** (7 → 70) — see "x-canary restriction" |
 | `reads` (rule/2) | GET `/v1/movies*`, `/v1/review-jobs*` | 10 s | 2 × on connect-failure / reset / 500 / 502 / 503, 3 s per try, backoff 25–250 ms, other host | 1000 req/s **per match** |
 | `slow` (rule/3) | POST `/v1/rag/answer`, `/v1/agent/ask`, `/v1/agent/ask/stream` (SSE, added 2026-12-13, not applied yet) | 160 s | no (billable / GPU) | none (app limiter) |
 | `events` (rule/4, 2026-12-13, applied under `k6:rollout`: 0 failed of 18001) | GET `/v1/review-events/*` (live review text, SSE; app closes at 150 s) | 160 s | no (a retry only restarts the stream) | none (app: 50 streams/process) |
@@ -358,6 +358,18 @@ Rules (Gateway API precedence: exact path > longest prefix > method > most heade
 Findings (P10.6, beyond the table): a policy can be `Accepted` and do nothing (verify with `config_dump` + counters); a route change that adds clusters is not hitless (1 × 5xx); Envoy 429 and app 429 are two different client contracts; `x-canary` bypasses the edge rate limit.
 
 Open (P10.6): app-level idempotency for writes (`Idempotency-Key`) — implemented in P10.7 (below; drill open); edge access log not captured in b (5xx code at apply); per-match bucket semantics vs one bucket per rule (EG has no shared-bucket option checked); `x-canary` should be stripped/restricted for external clients; retry budget / circuit breaker not tuned; agent 503 under k6 not investigated; k6 `rollout.ts` counts 429 as "other" failures (no separate counter).
+
+## `x-canary` restriction (P10 open item 2, option A; written 2026-12-14, not applied)
+
+Before: `x-canary: always` was client-settable — anyone could pin itself to the canary and bypass the edge rate limit (no policy on `canary-header`). Decisions (owner): option A (2026-12-13), rate limit 10 req/s per match and strip the key before the upstream (2026-12-14).
+
+- **Auth:** `deploy/k8s/gateway/canary-security-policy.yaml` — EG `SecurityPolicy` `movies-api-canary-key`, `apiKeyAuth` on HTTPRoute `movies-api` `sectionName: canary-header` only; key header `x-canary-key`; `sanitize: true` (Envoy removes the header before the upstream); keys in Secret `movies/canary-access-keys` (key = client id `drills`, value = the key; created by the owner, never in git, must exist before `apply -k deploy/k8s/gateway`). Fields checked against the pinned EG v1.9.4 `install.yaml` (sha256 matched): `apiKeyAuth.{credentialRefs, extractFrom[].headers, sanitize, forwardClientIDHeader}`, `targetRefs[].sectionName` = rule name. Why not strip `x-canary` (option C): rule matching happens before filters. Why not drop the rule (B): smoke via `port-forward` bypasses the edge being tested.
+- **Rate limit:** `BackendTrafficPolicy` `movies-api-canary` (local, 10 req/s, no retries) in `backend-traffic-policy.yaml`; 7 matches → effective 70 req/s (per-match buckets, P10.6 e).
+- **App:** `x-canary-key` added to the logger redact list (`LOG_REDACT`, `src/infrastructure/logger.ts`) as a second line; unit test covers all redacted headers. Finding: the suspected inert `req.headers.x-api-key` dot path **works** (fast-redact parses the hyphen; pino 10.4.0, probe + test) — no change.
+- **Drills:** `scripts/lib/canary-key.sh` (key from `$CANARY_KEY` → 0600 file → `curl -H @file`, not in argv); `p10-6-b`, `p10-6-c` send it and fail fast without it; new `drills/p10-x-canary-key.sh` (401 without/wrong key, 200 + `rule/1` +5 with it, plain requests unaffected, burst → 429, do 401s consume tokens, `config_dump` per-route filters, key absent from canary logs; `FAIL_CLOSED=1` deletes + recreates the Secret).
+- `LAB:` one static shared key, manual rotation, no audit, still on the public listener. Production: internal listener / VPN, or JWT/mTLS with short-lived credentials.
+- **Verified (assistant, 2026-12-14):** `kubectl kustomize deploy/k8s/gateway` renders; the 4 EG policies validate with `kubeconform -strict` against JSON schemas generated from the pinned CRDs (a misspelled field is rejected — negative check); `bash -n` on the scripts; `npx tsc -p .`; `logger.test.ts` 10/10. `npm run k8s:validate` cannot fetch schemas in the sandbox (TLS). CEL rules and the controller's behaviour are not checked by this — `apply --dry-run=server` and the drill are.
+- **Open (owner):** create the Secret; `apply --dry-run=server -k deploy/k8s/gateway`; apply under load (`drills/p10-6-b-timeouts.sh` does it under `k6:rollout`, goal 0 failed); `drills/p10-x-canary-key.sh` then `FAIL_CLOSED=1` (unknown: does EG fail closed when the Secret is missing; do rejected 401s consume rate-limit tokens). `drills/p10-6-c-retry-get.sh` precondition still expects 4 rule names (stale since `events`/`metrics-deny`; pre-existing, not fixed).
 
 ## P10.7 App-level write idempotency (closed with open items 2026-12-13; f UI key + g drill open)
 

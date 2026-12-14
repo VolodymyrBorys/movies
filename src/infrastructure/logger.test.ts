@@ -13,7 +13,7 @@ import {
 vi.stubEnv("PG_DATABASE", "movies");
 vi.stubEnv("PG_PRIMARY_HOST", "localhost");
 
-const { logger, traceLogFields } = await import("./logger.ts");
+const { logger, traceLogFields, LOG_REDACT } = await import("./logger.ts");
 
 const tracing = installTestTracing();
 afterAll(() => tracing.teardown());
@@ -120,6 +120,43 @@ describe("log lines", () => {
     expect(inside).toMatchObject({ requestId: "r1", trace_flags: "01" });
     expect(inside?.trace_id).toMatch(/^[0-9a-f]{32}$/);
     expect(inside?.span_id).toMatch(/^[0-9a-f]{16}$/);
+  });
+
+  it("censor secret headers, incl. hyphenated names in dot notation", () => {
+    const chunks: string[] = [];
+    const destination = new Writable({
+      write(chunk: Buffer, _encoding, callback) {
+        chunks.push(chunk.toString());
+        callback();
+      },
+    });
+    const log = pino({ redact: LOG_REDACT }, destination);
+    const secrets = {
+      authorization: "Bearer s-auth",
+      cookie: "__Host-sid=s-cookie",
+      "x-api-key": "s-api-key",
+      "x-canary-key": "s-canary-key",
+    };
+    log.info({
+      req: { headers: { ...secrets, "x-canary": "always" } },
+      res: { headers: { "set-cookie": "__Host-sid=s-set-cookie" } },
+    });
+    const raw = chunks.join("");
+    for (const value of [...Object.values(secrets), "__Host-sid=s-set-cookie"]) {
+      expect(raw).not.toContain(value);
+    }
+    const line = JSON.parse(raw) as {
+      req: { headers: Record<string, string> };
+      res: { headers: Record<string, string> };
+    };
+    expect(line.req.headers).toEqual({
+      authorization: "[REDACTED]",
+      cookie: "[REDACTED]",
+      "x-api-key": "[REDACTED]",
+      "x-canary-key": "[REDACTED]",
+      "x-canary": "always",
+    });
+    expect(line.res.headers["set-cookie"]).toBe("[REDACTED]");
   });
 
   it("let an explicit field win over the mixin (one key in the line)", () => {
