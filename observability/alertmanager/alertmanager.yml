@@ -63,5 +63,11 @@ inhibit_rules:
       - alertname=~"MessageOutboxBacklogTooOld|MessageOutboxBacklogStale|ReviewConsumersMissing|ReviewQueueBacklog"
 
   # Redis down → every cache call errors by definition.
+  # Live board (B6): board appends to Redis fail → outbox retries → late events; a flapping
+  # Redis reconnects the hub's reader → every open stream resets.
   - source_matchers: [alertname="RedisDown"]
-    target_matchers: [alertname="CacheErrors"]
+    target_matchers: [alertname=~"CacheErrors|BoardEventLagHigh|BoardStreamResets"]
+
+  # Stuck cache-invalidation outbox or PostgreSQL down → board events late by definition.
+  - source_matchers: [alertname=~"OutboxBacklogTooOld|PostgresDown"]
+    target_matchers: [alertname="BoardEventLagHigh"]

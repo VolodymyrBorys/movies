@@ -1,0 +1,51 @@
+# Live board (B6, 2026-12-14). Mechanism: docs/progress/ui.md → "Live board".
+# Tests: observability/prometheus/tests/board.rules.test.yml (promtool test rules)
+#
+# The producer (cache-invalidation outbox handler) and the SSE endpoint both run in the API
+# process; the worker shares the registry and exposes these series at 0 → job="movies-api".
+#
+# Thresholds are hypotheses until the B7 fan-out drill (expected delivery p95 ≤ 1.5 s, dominated
+# by the 1 s outbox poll).
+groups:
+  - name: live-board
+    rules:
+      - alert: BoardEventLagHigh
+        # Write → handler claim (both PostgreSQL timestamps). Normal: ≤ ~1 s (poll interval).
+        # 5m window + for 10m: a one-off backlog flush (e.g. after Redis was down and appends
+        # were retried) leaves the window in 5 min and never fires; sustained slowness does.
+        # A stuck outbox is OutboxBacklogTooOld (inhibits this one in Alertmanager).
+        # Second clause: ≥ 5 events in 5 min, so one slow write at idle doesn't page.
+        expr: |
+          histogram_quantile(
+            0.95,
+            sum by (le) (rate(board_event_lag_seconds_bucket{job="movies-api"}[5m]))
+          ) > 5
+          and
+          sum(increase(board_event_lag_seconds_count{job="movies-api"}[5m])) >= 5
+        for: 10m
+        labels:
+          severity: warning
+        annotations:
+          summary: Live board events arrive late (p95 write → publish {{ $value | humanizeDuration }}, normal ≤ ~1 s)
+          runbook_url: docs/progress/observability.md#boardeventlaghigh
+
+      - alert: BoardStreamResets
+        # A reset makes the client reload the board (a board read per viewer). Expected as a
+        # one-off burst: every open stream resets once when the hub's Redis reader reconnects
+        # (Redis restart) — that burst leaves the 5m window before for: 10m. Sustained resets =
+        # a flapping reader, streams trimmed faster than clients resume, or a lost stream.
+        # Denominator: sessions that were streams (busy/unavailable are 503s before a stream).
+        expr: |
+          (
+            sum(rate(board_sse_resets_total{job="movies-api"}[5m]))
+              /
+            sum(rate(board_sse_sessions_total{job="movies-api", outcome!~"busy|unavailable"}[5m]))
+          ) > 0.1
+          and
+          sum(increase(board_sse_resets_total{job="movies-api"}[5m])) > 3
+        for: 10m
+        labels:
+          severity: warning
+        annotations:
+          summary: "{{ $value | humanizePercentage }} of live board streams end in a reset (clients reload the board)"
+          runbook_url: docs/progress/observability.md#boardstreamresets
