@@ -23,6 +23,8 @@ export interface MeResponse {
 export const MOVIE_STATUSES = ['draft', 'published', 'archived'] as const;
 export type MovieStatus = (typeof MOVIE_STATUSES)[number];
 export type MovieSort = 'asc' | 'desc';
+/** Board column order (`GET /v1/movies?status=&sort=rank`): the manual card order. */
+export type MovieListSort = MovieSort | 'rank';
 
 /** One row of GET /v1/movies (`title` added to the API in P13.4). */
 export interface MovieListItem {
@@ -55,8 +57,19 @@ export interface MovieResponse {
   data: MovieDetails;
 }
 
+/**
+ * Board move: the card's neighbours in the target column as the client sees it (top → bottom);
+ * null = no card on that side. The server computes the rank from their current ranks and answers
+ * 409 POSITION_CONFLICT when they no longer fit (reload the column).
+ */
+export interface BoardPosition {
+  aboveId: string | null;
+  belowId: string | null;
+}
+
 export interface UpdateMovieBody {
   status: MovieStatus;
+  position?: BoardPosition;
 }
 
 /** PATCH /v1/movies/:id returns only the changed columns (UPDATE ... RETURNING id, status, version). */

@@ -32,6 +32,22 @@ export const cacheRequestsTotal = new Counter({
   registers: [metricsRegistry],
 });
 
+/** Cache label values of cache_requests_total (pre-created below). */
+export const CACHE_NAMES = ["movies_list", "movies_board"] as const;
+export type CacheName = (typeof CACHE_NAMES)[number];
+
+/**
+ * Board moves: digits after the decimal point of the rank a positioned move wrote. Repeated
+ * drops into one gap add ~1 digit per 3.3 moves; a long tail means a column needs a rebalance
+ * (not implemented) before ranks outgrow the board cursor (~340 characters, board-cursor.ts).
+ */
+export const moviesRankScale = new Histogram({
+  name: "movies_rank_scale",
+  help: "Fractional digits of the rank written by a board move",
+  buckets: [0, 1, 2, 4, 8, 16, 32, 64, 128, 256],
+  registers: [metricsRegistry],
+});
+
 export type OutboxEventResult =
   | "processed"
   | "retry_scheduled"
@@ -72,8 +88,10 @@ export const outboxOldestPendingAge = new Gauge({
 // Pre-create every known series at 0. A labelled counter series otherwise appears only on
 // its first inc(), and increase()/rate() cannot see the jump from "absent" to 1 — the
 // first dead-lettered event would never fire OutboxDeadLetters.
-for (const result of ["hit", "miss", "error"] as const) {
-  cacheRequestsTotal.inc({ cache: "movies_list", result }, 0);
+for (const cache of CACHE_NAMES) {
+  for (const result of ["hit", "miss", "error"] as const) {
+    cacheRequestsTotal.inc({ cache, result }, 0);
+  }
 }
 for (const result of [
   "processed",

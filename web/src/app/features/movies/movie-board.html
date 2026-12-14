@@ -1,0 +1,121 @@
+@if (moveError(); as message) {
+  <div
+    role="alert"
+    class="text-danger mb-4 flex flex-wrap items-center gap-3 rounded-md bg-red-50 px-4 py-2 text-sm"
+  >
+    <span>{{ message }}</span>
+    @if (pending() !== null) {
+      <button
+        type="button"
+        (click)="retryMove()"
+        [disabled]="saving()"
+        class="border-danger rounded border px-2 py-0.5 font-medium hover:bg-red-100"
+      >
+        Retry
+      </button>
+      <button
+        type="button"
+        (click)="reloadBoard()"
+        class="border-danger rounded border px-2 py-0.5 font-medium hover:bg-red-100"
+      >
+        Reload board
+      </button>
+    }
+  </div>
+}
+
+@if (saving()) {
+  <p class="text-muted mb-2 text-sm" aria-live="polite">Saving…</p>
+}
+
+<div cdkDropListGroup class="grid gap-4 md:grid-cols-3">
+  @for (status of statuses; track status) {
+    @let column = columns()[status];
+    <section
+      class="border-border bg-surface-muted flex flex-col rounded-lg border"
+      [attr.aria-label]="status + ' column'"
+    >
+      <header class="border-border flex items-center justify-between border-b px-3 py-2">
+        <app-status-badge [status]="status" />
+        <span class="text-muted text-xs"
+          >{{ column.cards.length }}{{ column.nextCursor !== null ? '+' : '' }} loaded</span
+        >
+      </header>
+
+      <ul
+        cdkDropList
+        [cdkDropListData]="status"
+        [cdkDropListDisabled]="dragDisabled()"
+        (cdkDropListDropped)="drop($event)"
+        class="flex min-h-24 flex-1 flex-col gap-2 p-2"
+        [attr.aria-label]="status + ' movies'"
+      >
+        @for (card of column.cards; track card.id; let i = $index, last = $last) {
+          <li
+            cdkDrag
+            [cdkDragData]="card"
+            class="border-border bg-surface rounded-md border px-3 py-2 shadow-sm"
+            [class.cursor-grab]="!dragDisabled()"
+          >
+            <a
+              [routerLink]="['/movies', card.id]"
+              class="focus-visible:ring-primary block truncate font-medium hover:underline focus-visible:ring-2 focus-visible:outline-none"
+              >{{ card.title }}</a
+            >
+            @if (canEdit()) {
+              <select
+                class="border-border text-muted mt-1 rounded border bg-transparent px-1 text-xs"
+                [attr.aria-label]="'Move ' + card.title"
+                [disabled]="dragDisabled()"
+                (change)="onMoveSelect($event, card, status)"
+              >
+                <option value="">Move…</option>
+                @if (i > 0) {
+                  <option value="up">Up</option>
+                }
+                @if (!last) {
+                  <option value="down">Down</option>
+                }
+                @for (other of statuses; track other) {
+                  @if (other !== status) {
+                    <option [value]="'to:' + other">To {{ other }}</option>
+                  }
+                }
+              </select>
+            }
+          </li>
+        } @empty {
+          @if (!column.loading && column.error === null) {
+            <li class="text-muted px-1 py-4 text-center text-sm">No movies</li>
+          }
+        }
+      </ul>
+
+      <footer class="flex flex-col items-center gap-2 px-2 pb-3" aria-live="polite">
+        @if (column.error; as error) {
+          <div role="alert" class="text-danger flex items-center gap-2 text-sm">
+            <span>{{ error }}</span>
+            <button
+              type="button"
+              (click)="retryColumn(status)"
+              class="border-danger rounded border px-2 py-0.5 font-medium hover:bg-red-100"
+            >
+              Retry
+            </button>
+          </div>
+        }
+        @if (column.loading) {
+          <p class="text-muted text-sm">Loading…</p>
+        } @else if (column.nextCursor !== null && column.error === null) {
+          <button
+            type="button"
+            (click)="loadMore(status)"
+            class="border-border bg-surface hover:bg-surface-muted focus-visible:ring-primary rounded-md border px-3 py-1 text-sm font-medium focus-visible:ring-2 focus-visible:outline-none"
+          >
+            Load more
+          </button>
+        }
+      </footer>
+    </section>
+  }
+</div>

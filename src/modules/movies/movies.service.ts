@@ -1,19 +1,25 @@
 import { REDIS } from "../../infrastructure/redis.ts";
 import { logger as rootLogger } from "../../infrastructure/logger.ts";
-import { cacheRequestsTotal } from "../../infrastructure/metrics.ts";
+import {
+  cacheRequestsTotal,
+  moviesRankScale,
+  type CacheName,
+} from "../../infrastructure/metrics.ts";
 import { AppError } from "../../utils/errors.ts";
 import {
   decodeMovieCursor,
   encodeMovieCursor,
   type MovieCursor,
 } from "./cursor.ts";
+import { decodeBoardCursor, encodeBoardCursor, type BoardCursor } from "./board-cursor.ts";
 import {
   moviesRepository,
+  type BoardPositionInput,
   type MoviePage,
   type UpdateMovieResult,
 } from "./movies.repository.ts";
 import type { IfMatch } from "./etag.ts";
-import type { MovieDetailsRow } from "../../models/movies.ts";
+import type { MovieDetailsRow, MovieStatus } from "../../models/movies.ts";
 import type { CreateMovieBody } from "./validation/create-movie.ts";
 import {
   runIdempotent,
@@ -38,11 +44,20 @@ export class InvalidMoviesQueryError extends AppError {
   }
 }
 
+/** A board position that names the moved card itself as its neighbour. */
+export class InvalidMoviePositionError extends AppError {
+  constructor(message: string) {
+    super(message, { code: "VALIDATION_ERROR", statusCode: 400 });
+    this.name = "InvalidMoviePositionError";
+  }
+}
+
 export class MovieService {
   async getMovies(query: {
     limit: number;
     cursor?: string | undefined;
-    sort: "asc" | "desc";
+    sort: "asc" | "desc" | "rank";
+    status?: MovieStatus | undefined;
   }): Promise<MoviePage> {
     const { limit, sort } = query;
 
@@ -50,6 +65,14 @@ export class MovieService {
       throw new InvalidMoviesQueryError(
         "limit must be an integer between 1 and 100",
       );
+    }
+
+    if (sort === "rank") {
+      // The schema already requires status with sort=rank; re-checked for direct callers.
+      if (query.status === undefined) {
+        throw new InvalidMoviesQueryError("status is required with sort=rank");
+      }
+      return this.getBoardColumn(query.status, limit, query.cursor);
     }
 
     let cursor: MovieCursor | null;
@@ -60,30 +83,72 @@ export class MovieService {
       throw new InvalidMoviesQueryError("cursor is invalid");
     }
 
+    // Key schema `v2` (P13.4): the cached page shape gained `title`. A new prefix keeps old and
+    // new pods apart during a rolling deploy — an old pod would otherwise fill the current list
+    // version with title-less pages that new pods serve for a whole TTL. Old keys expire (≤ 75 s).
+    return this.cachedPage(
+      "movies_list",
+      (listVersion) =>
+        `movies:v2:list:v${listVersion}:limit:${limit}:sort:${sort}:cursor:${cursor === null ? "first" : encodeMovieCursor(cursor)}`,
+      (consistency) => moviesRepository.getMovies(limit, cursor, sort, consistency),
+    );
+  }
+
+  /**
+   * One board column (GET /v1/movies?status=&sort=rank). Cached like the list and under the
+   * SAME list version key: every movie write (incl. a board move) bumps it, so one invalidation
+   * covers list and board pages. Own prefix `board`: a column page never collides with a list page.
+   */
+  private async getBoardColumn(
+    status: MovieStatus,
+    limit: number,
+    rawCursor: string | undefined,
+  ): Promise<MoviePage> {
+    let cursor: BoardCursor | null;
+    try {
+      cursor = decodeBoardCursor(rawCursor);
+    } catch {
+      throw new InvalidMoviesQueryError("cursor is invalid");
+    }
+
+    return this.cachedPage(
+      "movies_board",
+      (listVersion) =>
+        `movies:v2:board:v${listVersion}:status:${status}:limit:${limit}:cursor:${cursor === null ? "first" : encodeBoardCursor(cursor)}`,
+      (consistency) => moviesRepository.getBoardColumn(status, limit, cursor, consistency),
+    );
+  }
+
+  /**
+   * Read-through cache of one page under the current list version. Redis failure → the page is
+   * served from PostgreSQL (replica) and not cached; a cache SET failure never fails the GET.
+   */
+  private async cachedPage(
+    cache: CacheName,
+    keyFor: (listVersion: string) => string,
+    load: (consistency: "eventual" | "strong") => Promise<MoviePage>,
+  ): Promise<MoviePage> {
     let cacheAvailable = true;
     let cacheKey: string | null = null;
 
     try {
       const listVersion = await REDIS.getMoviesListVersion();
-      // Key schema `v2` (P13.4): the cached page shape gained `title`. A new prefix keeps old and
-      // new pods apart during a rolling deploy — an old pod would otherwise fill the current list
-      // version with title-less pages that new pods serve for a whole TTL. Old keys expire (≤ 75 s).
-      cacheKey = `movies:v2:list:v${listVersion}:limit:${limit}:sort:${sort}:cursor:${cursor === null ? "first" : encodeMovieCursor(cursor)}`;
+      cacheKey = keyFor(listVersion);
       const cached = await REDIS.get(cacheKey);
       if (cached !== null) {
-        cacheRequestsTotal.inc({ cache: "movies_list", result: "hit" });
-        // Unchecked cast: only this method writes under this key prefix, and the prefix
+        cacheRequestsTotal.inc({ cache, result: "hit" });
+        // Unchecked cast: only this method writes under these key prefixes, and the prefix
         // version (`v2`) changes whenever the page shape does. LAB: simplified — no runtime
         // validation of cache hits (cost on every hit); a foreign writer to Redis is out of scope.
         return cached as MoviePage;
       }
-      cacheRequestsTotal.inc({ cache: "movies_list", result: "miss" });
+      cacheRequestsTotal.inc({ cache, result: "miss" });
     } catch (error) {
       cacheAvailable = false;
       cacheKey = null;
-      cacheRequestsTotal.inc({ cache: "movies_list", result: "error" });
+      cacheRequestsTotal.inc({ cache, result: "error" });
 
-      logger.error({ err: error }, "Movies cache read failed; using PostgreSQL");
+      logger.error({ err: error, cache }, "Movies cache read failed; using PostgreSQL");
     }
 
     // P3.6 (drill: docs/progress/postgres.md → P3.6b/c): a page that will be CACHED is read
@@ -94,7 +159,7 @@ export class MovieService {
     // Cost: cache misses (~0.02% of list reads in P2.1) load the primary, incl. the miss
     // burst after each version bump (P2.5, not measured).
     const consistency = cacheAvailable && cacheKey !== null ? "strong" : "eventual";
-    const page = await moviesRepository.getMovies(limit, cursor, sort, consistency);
+    const page = await load(consistency);
 
     if (cacheAvailable && cacheKey !== null) {
       try {
@@ -102,7 +167,7 @@ export class MovieService {
         await REDIS.set(page, cacheKey, 60 + jitter);
       } catch (error) {
         // Не робимо успішний GET невдалим через запис у кеш.
-        logger.error({ err: error }, "Movies cache write failed");
+        logger.error({ err: error, cache }, "Movies cache write failed");
       }
     }
 
@@ -185,22 +250,35 @@ export class MovieService {
 
   async updateMovie(
     id: string,
-    body: { status: string },
+    body: { status: string; position?: BoardPositionInput | undefined },
     ifMatch: IfMatch | null,
     idempotency: IdempotencyContext | null = null,
   ): Promise<IdempotentResult<UpdateMovieResult>> {
     // "*" only requires the movie to exist — same as no precondition for an UPDATE by id.
     const expectedVersions = ifMatch?.kind === "versions" ? ifMatch.versions : null;
 
+    const { position } = body;
+    if (position !== undefined) {
+      const self = id.toLowerCase();
+      if (position.aboveId === self || position.belowId === self) {
+        throw new InvalidMoviePositionError("a card can't be its own neighbour");
+      }
+    }
+
     const result = await runIdempotent(
       idempotency,
-      (client) => moviesRepository.updateMovie(id, body.status, expectedVersions, client),
-      // 404/412 wrote nothing: not stored, a retry re-evaluates the precondition.
+      (client) =>
+        moviesRepository.updateMovie(id, body.status, expectedVersions, client, position),
+      // 404/409/412 wrote nothing: not stored, a retry re-evaluates the precondition.
       (outcome) => (outcome.kind === "updated" ? updatedMovieResponse(outcome.movie) : null),
     );
 
     if (result.kind === "replayed" || result.value.kind !== "updated") {
       return result;
+    }
+
+    if (result.value.rankScale !== null) {
+      moviesRankScale.observe(result.value.rankScale);
     }
 
     // Best effort: зменшує звичайне вікно застарілого кешу.
