@@ -29,6 +29,7 @@ const MEDIA: MediaConfig = Object.freeze({
   sampleKey: "samples/sample-720p.mp4",
   urlTtlSeconds: 900,
   region: "us-east-1",
+  uploads: null,
 });
 
 const ID = "11111111-1111-4111-8111-111111111111";

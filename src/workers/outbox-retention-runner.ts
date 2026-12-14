@@ -1,5 +1,6 @@
 import { setTimeout as sleep } from "node:timers/promises";
 import { runIdempotencyCleanup } from "./idempotency-cleanup.ts";
+import { runMediaUploadCleanup } from "./media-upload-cleanup.ts";
 import { runOutboxRetention } from "./outbox-retention.ts";
 import { runReviewReconciliation } from "./review-reconciliation.ts";
 import { runSessionCleanup } from "./session-cleanup.ts";
@@ -12,6 +13,7 @@ import { runSessionCleanup } from "./session-cleanup.ts";
 // P10.7 d: and expired idempotency keys (idempotency-cleanup.ts), for the same reason.
 // P5.4b: and stuck review jobs (review-reconciliation.ts). Detection latency ≤ staleness
 // threshold (15 min) + this interval.
+// V2: and stale video uploads (media-upload-cleanup.ts, uploading > 24 h → aborted).
 
 const intervalMs = 10 * 60_000;
 
@@ -25,6 +27,7 @@ async function runLoop(): Promise<void> {
     if (!stopping) await runSessionCleanup({}, () => stopping);
     if (!stopping) await runIdempotencyCleanup({}, () => stopping);
     if (!stopping) await runReviewReconciliation({}, () => stopping);
+    if (!stopping) await runMediaUploadCleanup({}, () => stopping);
     if (stopping) break;
 
     wakeUp = new AbortController();

@@ -21,6 +21,11 @@ export class ApiError extends Error {
     message: string,
     /** Parsed `Retry-After` in whole seconds (429/503), null when absent or malformed. */
     readonly retryAfterSeconds: number | null = null,
+    /**
+     * The error body's `data`, when the API sends details next to `error` (e.g. V2 uploads: 409
+     * UPLOAD_INCOMPLETE lists missing parts). Untrusted shape: narrow before use.
+     */
+    readonly data: unknown = null,
   ) {
     super(message);
   }
@@ -73,7 +78,8 @@ export function toApiError(error: unknown): ApiError {
     const raw: unknown = error.error;
     const body = typeof raw === 'string' ? parseJsonOrNull(raw) : raw;
     if (isApiErrorBody(body)) {
-      return new ApiError(error.status, body.error.code, body.error.message, retryAfter);
+      const data = 'data' in body ? (body as { data: unknown }).data : null;
+      return new ApiError(error.status, body.error.code, body.error.message, retryAfter, data);
     }
     return new ApiError(
       error.status,

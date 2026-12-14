@@ -1,0 +1,128 @@
+@if (canUpload()) {
+  <section
+    class="border-border bg-surface mt-6 rounded-lg border p-6"
+    aria-labelledby="upload-heading"
+  >
+    <h2 id="upload-heading" class="mb-3 text-lg font-semibold">Upload video</h2>
+
+    @switch (state().kind) {
+      @case ('idle') {
+        <label class="text-sm">
+          <span class="text-muted mb-1 block">MP4, MOV or WebM, up to 2 GiB.</span>
+          <input
+            #file
+            type="file"
+            [accept]="accept"
+            (change)="onFileSelected(file)"
+            class="text-sm"
+          />
+        </label>
+      }
+      @case ('done') {
+        <p class="text-sm text-emerald-800">
+          Uploaded. Transcoding for streaming is not available yet.
+        </p>
+      }
+    }
+
+    @if (state(); as s) {
+      @if (s.kind === 'uploading' || s.kind === 'paused') {
+        <div aria-live="polite" class="text-sm">
+          <progress class="w-full" max="100" [value]="percent()">{{ percent() }}%</progress>
+          <p class="text-muted mt-1">
+            @if (s.progress; as p) {
+              {{ mib(p.uploadedBytes) }} / {{ mib(p.totalBytes) }} MiB — part {{ p.partsDone }} of
+              {{ p.partCount }}
+            } @else {
+              Preparing…
+            }
+            @if (s.kind === 'paused') {
+              (paused)
+            }
+          </p>
+          <div class="mt-2 flex gap-3">
+            @if (s.kind === 'uploading') {
+              <button type="button" (click)="pause()" class="rounded border px-3 py-1">
+                Pause
+              </button>
+            } @else {
+              <button type="button" (click)="resume()" class="rounded border px-3 py-1">
+                Resume
+              </button>
+            }
+            <button
+              type="button"
+              (click)="cancel()"
+              class="text-danger rounded border border-red-300 px-3 py-1"
+            >
+              Cancel
+            </button>
+          </div>
+        </div>
+      }
+      @if (s.kind === 'conflict') {
+        <div role="alert" class="rounded-md bg-amber-50 px-4 py-2 text-sm text-amber-900">
+          <p>
+            Another file is being uploaded for this movie. Select that same file to resume it, or
+            discard it.
+          </p>
+          <div class="mt-2 flex gap-3">
+            <label class="rounded border px-3 py-1">
+              Select file
+              <input
+                #again
+                type="file"
+                class="sr-only"
+                [accept]="accept"
+                (change)="onFileSelected(again)"
+              />
+            </label>
+            @if (s.assetId; as other) {
+              <button
+                type="button"
+                (click)="discardOther(other)"
+                class="text-danger rounded border border-red-300 px-3 py-1"
+              >
+                Discard the other upload
+              </button>
+            }
+          </div>
+        </div>
+      }
+      @if (s.kind === 'error') {
+        <div role="alert" class="text-danger rounded-md bg-red-50 px-4 py-2 text-sm">
+          <p>{{ s.message }}</p>
+          <div class="mt-2 flex gap-3">
+            @if (s.canResume) {
+              <button
+                type="button"
+                (click)="resume()"
+                class="rounded border border-red-300 px-2 py-0.5"
+              >
+                Resume
+              </button>
+              <button
+                type="button"
+                (click)="cancel()"
+                class="rounded border border-red-300 px-2 py-0.5"
+              >
+                Cancel upload
+              </button>
+            } @else {
+              <label class="rounded border border-red-300 px-2 py-0.5">
+                Choose another file
+                <input
+                  #retryFile
+                  type="file"
+                  class="sr-only"
+                  [accept]="accept"
+                  (change)="onFileSelected(retryFile)"
+                />
+              </label>
+            }
+          </div>
+        </div>
+      }
+    }
+  </section>
+}

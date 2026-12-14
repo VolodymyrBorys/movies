@@ -14,6 +14,7 @@ const CONFIG: MediaConfig = Object.freeze({
   sampleKey: "samples/sample-720p.mp4",
   urlTtlSeconds: 900,
   region: "us-east-1",
+  uploads: null,
 });
 
 const NOW = new Date("2026-12-14T10:20:30.456Z");

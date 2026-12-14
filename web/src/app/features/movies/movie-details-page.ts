@@ -25,6 +25,7 @@ import {
 } from './save-retry';
 import { StatusEditor, type StatusConflict } from './status-editor';
 import { VideoPlayer } from './video-player';
+import { VideoUploader } from './video-uploader';
 
 /** One intended change: retries resend exactly this (same body, If-Match and key). */
 interface PendingSave {
@@ -42,7 +43,7 @@ type State =
 
 @Component({
   selector: 'app-movie-details-page',
-  imports: [RouterLink, StatusBadge, StatusEditor, ReviewPanel, VideoPlayer],
+  imports: [RouterLink, StatusBadge, StatusEditor, ReviewPanel, VideoPlayer, VideoUploader],
   templateUrl: './movie-details-page.html',
 })
 export class MovieDetailsPage {

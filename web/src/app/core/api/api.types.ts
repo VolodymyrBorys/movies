@@ -140,6 +140,34 @@ export interface ProgressUpdate {
   seq: number;
 }
 
+/** V2 uploads (admin): mirrors src/modules/media/upload.service.ts (UploadView). */
+export const UPLOAD_CONTENT_TYPES = ['video/mp4', 'video/quicktime', 'video/webm'] as const;
+export type UploadContentType = (typeof UPLOAD_CONTENT_TYPES)[number];
+/** Mirrors MAX_UPLOAD_BYTES (2 GiB, decision V2-e). */
+export const MAX_UPLOAD_BYTES = 2 * 1024 * 1024 * 1024;
+
+export type UploadStatus = 'uploading' | 'uploaded' | 'aborted' | 'failed';
+
+export interface UploadInfo {
+  assetId: string;
+  movieId: string;
+  status: UploadStatus;
+  sizeBytes: number;
+  contentType: string;
+  partSizeBytes: number;
+  partCount: number;
+}
+
+export interface UploadStatusInfo extends UploadInfo {
+  uploadedParts: { partNumber: number; sizeBytes: number }[];
+}
+
+export interface PartUrl {
+  partNumber: number;
+  /** Presigned PUT on this origin (`/movies-media/uploads/…`); a bearer credential for 15 min. */
+  url: string;
+}
+
 /** Error body of every /v1 error response (src/utils/errors.ts). */
 export interface ApiErrorBody {
   error: { code: string; message: string };
