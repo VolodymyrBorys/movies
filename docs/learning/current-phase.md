@@ -17,9 +17,9 @@ Board view with Jira-like columns per status and manual card order. Design and d
 - [x] 2 Dual write (INSERT / status change → top of the column)
 - [x] 3 Backfill script `scripts/backfill-movie-rank.ts` (no version bump — owner)
 - [x] 4 Index migration `1797233377065` (CONCURRENTLY `(status, rank, id)`)
-- [ ] Owner: integration tests (`movies-board`, `movies`, `rank-backfill`) + route tests `movies.test.ts`
-- [ ] Owner: app DB — dual-write code running → `migrate:up -- 1` (P5.4b first if pending) → backfill (`--dry-run`, then real; `pg_stat_user_tables` before/after, `VACUUM (ANALYZE)`) → `migrate:up -- 1` (index) → `indisvalid`; `EXPLAIN (ANALYZE, BUFFERS)` of a column page
-- [ ] 5 Contract (assistant, only after the backfill): 5a DEFAULT + `CHECK (rank IS NOT NULL) NOT VALID`, 5b VALIDATE + `SET NOT NULL` (SQL approved 2026-12-14: `docs/progress/postgres.md` → "Board rank" → Contract SQL); same commit deletes the backfill script/module and the transitional tests (owner decision)
+- [x] Owner: integration tests (`movies-board`, `movies`, `rank-backfill`) + route tests `movies.test.ts` — passed 2026-12-14 after fixing a 500 on every PATCH (`42P08`, `$2` varchar vs text; PR #26)
+- [x] Owner: app DB — P5.4b, rank column, backfill (1 000 009 rows ranked, 0 NULL), index (`indisvalid = true`) — 2026-12-14. Open: HOT/dead tuples after the backfill (`n_tup_upd`, `n_tup_hot_upd`, `n_dead_tup`), `EXPLAIN` of a column page (query in `docs/practices.md` §3 — the first attempt sorted the unaliased `rank::text` column)
+- [x] 5 Contract: migrations `1797237973392` (5a) / `1797237973393` (5b), backfill script/module + transitional tests deleted (2026-12-14). Owner: int tests passed (after `TRUNCATE` of `movies_test`: leftover NULL-rank rows failed 5b's VALIDATE with 23514 — rolled back cleanly); app DB `\d movies` → `rank numeric NOT NULL DEFAULT (- EXTRACT(epoch FROM clock_timestamp()))`, `movies_rank_finite` validated
 - [x] 6 API: board read + `position` move
 - [x] 7 UI board (`?view=board`)
 - [ ] Owner: browser check (drag, "Move…", 409 reload, CSP console in kind), kind image bump (`movies` + `movies-web`)
