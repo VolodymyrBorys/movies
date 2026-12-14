@@ -38,4 +38,4 @@ Branch `video-v1` (created by the owner from `board-live` at `79373bb`). Commits
 1. Owner: push `video-v1` (and `board-live`), PR `board-live` → `master`.
 2. Owner: V2.2 drill (`docs/video.md` §10, 1 GB file command there); report p.5/p.11 from V1.4 if known.
 3. Assistant: V3 plan (transcoding consumer, HLS ladder, new `media_assets` states, `ffmpeg` in the worker image) for owner approval.
-4. Owner: approve or edit the proposed CLAUDE.md "Current state" update for V2 (session 45 summary).
+4. ~~CLAUDE.md "Current state" for V2~~ — applied (owner-approved, session 45).
