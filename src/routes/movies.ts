@@ -9,6 +9,7 @@ import {
   createMovie,
   deleteMovie,
   getMovieById,
+  getMoviePlayback,
   getMovies,
   updateMovie,
 } from "../modules/movies/movies.controller.ts";
@@ -40,6 +41,15 @@ router.get(
   "/movies/:id",
   validate("params", movieIdParamsSchema),
   asyncHandler(getMovieById),
+);
+
+// V1 video playback: presigned URL to object storage, viewer+ (V1-b). A safe method, so
+// protect() skips the Origin check; same-origin requests carry the session cookie.
+router.get(
+  "/movies/:id/playback",
+  ...protect("viewer"),
+  validate("params", movieIdParamsSchema),
+  asyncHandler(getMoviePlayback),
 );
 
 router.patch(

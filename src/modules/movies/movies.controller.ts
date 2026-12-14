@@ -14,8 +14,12 @@ import {
   idempotencyFromRequest,
   sendStoredResponse,
 } from "../idempotency/idempotency-http.ts";
+import { mediaConfig } from "../../config/media.ts";
+import { createPlaybackUrlSigner } from "../media/playback-url.ts";
+import { AppError } from "../../utils/errors.ts";
 
 const moviesService = new MovieService();
+const playbackSigner = mediaConfig === null ? null : createPlaybackUrlSigner(mediaConfig);
 
 const movieNotFound = {
   error: {
@@ -61,6 +65,43 @@ export const getMovieById = async (_req: Request, res: Response) => {
 
   // Express answers a matching If-None-Match with 304 (req.fresh) once ETag is set.
   res.set("ETag", movieEtag(movie.version)).status(200).json({ data: movie });
+};
+
+/**
+ * V1 playback: a short-lived presigned URL; the video bytes never pass through the API.
+ * The URL is a bearer credential: `no-store` (no shared or browser cache), never logged.
+ */
+export const getMoviePlayback = async (_req: Request, res: Response) => {
+  if (mediaConfig === null || playbackSigner === null) {
+    // Checked before the DB: an unconfigured API answers the same for every id.
+    throw new AppError("Video playback is not configured", {
+      code: "MEDIA_NOT_CONFIGURED",
+      statusCode: 503,
+      expose: true,
+    });
+  }
+
+  const { id } = res.locals.validatedParams as MovieIdParams;
+  // Primary (read-after-write: a movie just created must not 404). Existence only.
+  const movie = await moviesService.getMovieById(id);
+
+  res.set("Cache-Control", "no-store");
+  if (!movie) {
+    res.status(404).json(movieNotFound);
+    return;
+  }
+
+  // LAB: simplified — V1 plays one shared sample for every movie; V3 looks up the movie's own
+  // asset (media_assets) and answers 404/409 while it is not ready.
+  const playback = await playbackSigner.sign(mediaConfig.sampleKey);
+  res.status(200).json({
+    data: {
+      url: playback.url,
+      expiresAt: playback.expiresAt,
+      expiresInSeconds: playback.expiresInSeconds,
+      contentType: "video/mp4",
+    },
+  });
 };
 
 export const updateMovie = async (req: Request, res: Response) => {
