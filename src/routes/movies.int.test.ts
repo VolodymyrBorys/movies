@@ -609,7 +609,7 @@ describe("movies status/version constraints (migrated schema)", () => {
   });
 });
 
-describe("board rank dual write (expand step, migration 1797232821405)", () => {
+describe("board rank on writes (migrations 1797232821405, 1797237973392/3)", () => {
   async function rankOf(id: string): Promise<string | null> {
     // numeric comes back as a string from node-pg: compare as numbers only via SQL below.
     const { rows } = await PG.writeQuery<{ rank: string | null }>(
@@ -661,15 +661,26 @@ describe("board rank dual write (expand step, migration 1797232821405)", () => {
     expect(await rankOf(id)).toBe(before);
   });
 
-  it("a pre-backfill row (rank NULL) gets a rank only when its status changes", async () => {
-    const same = await insertMovie({ createdAt: "2026-01-01T00:00:00.000000Z", status: "draft" });
-    const moved = await insertMovie({ createdAt: "2026-01-01T00:00:01.000000Z", status: "draft" });
+  it("an INSERT without rank takes the column DEFAULT: top of the column (contract 5a)", async () => {
+    const first = await insertMovie({ createdAt: "2026-01-01T00:00:00.000000Z", status: "draft" });
+    const second = await insertMovie({ createdAt: "2026-01-01T00:00:01.000000Z", status: "draft" });
 
-    await api.patch(`/v1/movies/${same}`).send({ status: "draft" }).expect(200);
-    await api.patch(`/v1/movies/${moved}`).send({ status: "archived" }).expect(200);
+    expect(Number(await rankOf(first))).toBeLessThan(0);
+    expect(await isAbove(second, first)).toBe(true);
+  });
 
-    expect(await rankOf(same)).toBeNull();
-    expect(Number(await rankOf(moved))).toBeLessThan(0);
+  it("rejects a NULL rank (23502, NOT NULL since contract 5b)", async () => {
+    const id = await insertMovie({ createdAt: "2026-01-01T00:00:00.000000Z" });
+
+    let error: { code?: string; column?: string } | undefined;
+    try {
+      await PG.writeQuery("UPDATE movies SET rank = NULL WHERE id = $1", [id]);
+    } catch (caught) {
+      error = caught as { code?: string; column?: string };
+    }
+
+    expect(error?.code).toBe("23502");
+    expect(error?.column).toBe("rank");
   });
 
   it.each(["NaN", "Infinity", "-Infinity"])(

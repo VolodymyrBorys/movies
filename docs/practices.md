@@ -103,11 +103,11 @@ status column; "top" without a position = `-extract(epoch FROM clock_timestamp()
 | --- | --- | --- | --- |
 | 1 | Migration `1797232821405_movies_rank.sql` (nullable column, `movies_rank_finite` NOT VALID) | assistant | merged (PR #24) |
 | 2 | Dual write in `movies.repository.ts` (INSERT → top; status change → top of the new column) | assistant | merged (PR #24) |
-| 3 | Backfill `scripts/backfill-movie-rank.ts` (+ `src/modules/movies/rank-backfill.ts`) | assistant | merged (PR #24) |
+| 3 | Backfill `scripts/backfill-movie-rank.ts` (+ `src/modules/movies/rank-backfill.ts`) | assistant | merged (PR #24); deleted with step 5 (in git history) |
 | 4 | Migration `1797233377065_movies_status_rank_id_idx.ts` (CONCURRENTLY) | assistant | merged (PR #24) |
-| — | Integration tests of steps 1–3 | owner | open |
-| — | App DB: deploy dual write → `migrate:up -- 1` (step 1) → backfill → `migrate:up -- 1` (step 4) | owner | open |
-| 5 | Contract: 5a default + `movies_rank_not_null` NOT VALID; 5b VALIDATE + SET NOT NULL; delete the backfill script and transitional tests | assistant, after the backfill | not written |
+| — | Integration tests of steps 1–3 | owner | passed 2026-12-14 (after the PATCH 42P08 fix, PR #26) |
+| — | App DB: deploy dual write → `migrate:up -- 1` (step 1) → backfill → `migrate:up -- 1` (step 4) | owner | done 2026-12-14: 1 000 009 rows ranked (draft 210 234, published 699 894, archived 89 881), 0 NULL; index `indisvalid = true` |
+| 5 | Contract: `1797237973392` (5a default + `movies_rank_not_null` NOT VALID), `1797237973393` (5b VALIDATE + SET NOT NULL + drop the CHECK); backfill script and transitional tests deleted | assistant | done 2026-12-14 (int tests + app DB: owner) |
 | 6 | API: board read (`GET /v1/movies?status=&sort=rank`, cache prefix `movies:v2:board:`, label `movies_board`) + move (`position: {aboveId, belowId}` in PATCH; one neighbour = directly next to it, the other side read from the DB; 409 `POSITION_CONFLICT`, metric `movies_rank_scale`); int tests `src/routes/movies-board.int.test.ts` | assistant | merged (PR #24); int/route tests open (owner) |
 | 7 | UI board: `/movies?view=board` (`web/src/app/features/movies/movie-board.*`, CDK drag-drop, "Move…" select for keyboard, one move at a time, reload on 409/412) | assistant | merged (PR #24); `ng test` green in CI; e2e / browser open (owner) |
 
@@ -124,6 +124,23 @@ SERVICE_NAME=movies-cli node --env-file-if-exists=.env scripts/backfill-movie-ra
 SERVICE_NAME=movies-cli node --env-file-if-exists=.env scripts/backfill-movie-rank.ts
 npm run migrate:up -- 1                     # step 4: index (after the backfill on purpose)
 # psql: SELECT indisvalid FROM pg_index WHERE indexrelid = 'movies_status_rank_id_idx'::regclass;
+# (the backfill script was deleted with step 5; it is in git history before the contract commit)
+
+# step 5, after the backfill (0 rows without a rank):
+npm run test:integration -- src/routes/movies-board.int.test.ts src/routes/movies.int.test.ts
+npm run migrate:up -- 1                     # 5a: DEFAULT + CHECK NOT VALID (catalog only)
+npm run migrate:up -- 1                     # 5b: VALIDATE (scan, SHARE UPDATE EXCLUSIVE) + SET NOT NULL
+# psql: \d movies  → rank numeric NOT NULL DEFAULT (- EXTRACT(epoch FROM clock_timestamp()))
+```
+
+EXPLAIN of a column page — alias the text rank: a bare `rank::text` column is named `rank`, and
+`ORDER BY rank` then sorts the TEXT output column (`10` < `100` < `1000` < `10000` < `2`), not
+the numeric column, and the index can't be used (the app aliases it `cursor_rank`):
+
+```sql
+EXPLAIN (ANALYZE, BUFFERS)
+SELECT id, title, status, version, rank::text AS cursor_rank FROM movies
+WHERE status = 'draft' AND rank IS NOT NULL ORDER BY rank, id LIMIT 21;
 ```
 
 Why the index comes after the backfill: an unindexed column lets the backfill's UPDATEs skip

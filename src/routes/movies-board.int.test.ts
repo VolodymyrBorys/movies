@@ -27,8 +27,8 @@ beforeEach(async () => {
 });
 
 let seconds = 0;
-/** A movie in `status` with an exact rank (null = not backfilled yet). */
-async function card(status: string, rank: string | null): Promise<string> {
+/** A movie in `status` with an exact rank (rank is NOT NULL since contract 5b). */
+async function card(status: string, rank: string): Promise<string> {
   seconds++;
   const id = await insertMovie({
     createdAt: `2026-01-01T00:${String(Math.floor(seconds / 60)).padStart(2, "0")}:${String(seconds % 60).padStart(2, "0")}.000000Z`,
@@ -73,7 +73,6 @@ describe("GET /v1/movies?status=&sort=rank (board column)", () => {
     const tieB = await card("draft", "2");
     const bottom = await card("draft", "3.5");
     await card("published", "1");
-    await card("draft", null); // not backfilled: not on the board
 
     const [first, second] = [tieA, tieB].sort();
     expect(await column("draft", 1)).toEqual([top, first, second, bottom]);
@@ -214,7 +213,6 @@ describe("PATCH /v1/movies/:id with position (board move)", () => {
   it.each([
     ["a missing neighbour", async () => ["0a1b2c3d-4e5f-6071-8293-a4b5c6d7e8f9", null] as const],
     ["a neighbour in another column", async () => [await card("published", "1"), null] as const],
-    ["a neighbour without a rank", async () => [await card("draft", null), null] as const],
     [
       "inverted neighbours",
       async () => [await card("draft", "2"), await card("draft", "1")] as const,
