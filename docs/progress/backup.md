@@ -128,3 +128,19 @@ Findings:
 1. **Detection takes ~6.6 min** from the break: 5 min for the last success to leave the window + `for: 2m`, minus scrape/eval alignment. The price of not paging on one transient failure; a shorter window would trade it for noise.
 2. **The backlog drained in ~23 s** in order — no gap in the archive (a restore can cross the outage once it is pushed). While broken, `pg_wal` grew only 256 → 336 MB: little WAL was written and old segments are recycled.
 3. **Defect found and fixed:** `PgWalArchiveStale` went pending next to `PgWalArchivingFailing` (its condition did not exclude failures) — it would have fired as a duplicate after 5 more minutes. Now `unless` failures in 10 min; regression case in the tests.
+
+## C4 — PG 17 incremental vs pgBackRest incr (owner run 2026-12-14, `scripts/c4-incremental-drill.sh`, `docs/perf/runs/c4-incremental-20261214T195500.txt`) — **PASS**
+
+`summarize_wal` turned on (ALTER SYSTEM + reload, stays on). Table `pitr_drill.c4_data` 2 M rows (189 MB); full backups; then UPDATE of ids 1–50 000 (contiguous pages) + INSERT of 50 000 rows (≈ 5 % of the table, nothing else in the 1.2 GB cluster); incremental backups; combine; start the combined copy.
+
+| | native PG 17 (`pg_basebackup --incremental`, block-level via WAL summaries) | pgBackRest `--type=incr` (default: file-level) |
+| --- | --- | --- |
+| full | plain 3.2 s, 1.2 GB | (existing full `20261214-181656F`; baseline incr with the new table: 7.1 s, 200 MB → 61 MB) |
+| **incremental after the change** | **0.8 s, 58 MB** (uncompressed, incl. the WAL streamed with `-X stream`) | **6.8 s, 198 MB copied → 62.5 MB stored** (gzip) |
+| what it copies | only the changed 8 kB blocks of changed relations | every relation **file** that changed — whole (the 189 MB heap of `c4_data` for 5 % changed rows) |
+| restore prep | `pg_combinebackup full incr1` 2.3 s → 1.2 GB, `pg_verifybackup` OK; started in 0.5 s, 100 000 changed rows + 2 050 000 total present | `pgbackrest restore` resolves the chain itself |
+
+Findings:
+1. **Block-level wins on a small change in a big file:** 0.8 s vs 6.8 s to take; 58 MB raw vs 198 MB read and compressed. Stored size ends up similar (58 MB uncompressed vs 62.5 MB gzip) only because pgBackRest compresses — on a 1 GB relation segment with a few changed pages the gap would be ×100s.
+2. **What the native one leaves to you:** chain bookkeeping (`--incremental` needs the previous backup's `backup_manifest`, combining needs every backup in the chain, in order), no compression, no retention, no repo; WAL summaries must cover the whole range since the parent backup (`summarize_wal` on before the parent was taken; summaries kept `wal_summary_keep_time` = 10 days — an incremental against an older parent fails).
+3. Not measured: how the 58 MB split between changed blocks and streamed WAL (`du -sh incr1/base incr1/pg_wal` — owner); pgBackRest **block incremental** (`repo1-block=y` + `repo1-bundle=y`, pgBackRest ≥ 2.46) would make pgBackRest block-level too — candidate, not run.

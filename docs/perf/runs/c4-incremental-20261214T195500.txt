@@ -1,0 +1,15 @@
+C4 incremental drill · 2026-12-14 19:55:00 +0200 · primary :5432 · 2000000 rows, change 50000 · → /Users/volodymyr/pg-backup/c4-20261214T195500
+0. summarize_wal turned ON (ALTER SYSTEM + reload): on
+NOTICE:  table "c4_data" does not exist, skipping
+1. c4_data: 2000000 rows, 189 MB in 7978 ms
+2. native FULL in 3166 ms, 1.2G
+   pgBackRest incr (baseline before the change) in 7123 ms: 20261214-181656F_20261214-195513I · database size: 1.1GB, database backup size: 200.3MB · repo1: backup set size: 255MB, backup size: 61.4MB
+3. changed: 100000 rows (UPDATE of ids 1..50000 + INSERT of 50000) — about 5% of c4_data
+4. native INCREMENTAL in 772 ms,  58M
+   pgBackRest incr (after the change) in 6760 ms: 20261214-181656F_20261214-195522I · database size: 1.2GB, database backup size: 198.4MB · repo1: backup set size: 258MB, backup size: 62.5MB
+5. pg_combinebackup in 2273 ms, 1.2G
+   pg_verifybackup combined: OK
+6. combined copy started on :5440 in 516 ms
+   PASS: 100000 changed rows, 2050000 total (the change made after the full is in the combined backup)
+Backups kept for inspection: /Users/volodymyr/pg-backup/c4-20261214T195500 (full, incr1, combined) — remove when done: rm -rf /Users/volodymyr/pg-backup/c4-20261214T195500
+summary → docs/perf/runs/c4-incremental-20261214T195500.txt
