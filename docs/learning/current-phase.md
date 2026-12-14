@@ -22,7 +22,7 @@ Board view with Jira-like columns per status and manual card order. Design and d
 - [x] 5 Contract: migrations `1797237973392` (5a) / `1797237973393` (5b), backfill script/module + transitional tests deleted (2026-12-14). Owner: int tests passed (after `TRUNCATE` of `movies_test`: leftover NULL-rank rows failed 5b's VALIDATE with 23514 — rolled back cleanly); app DB `\d movies` → `rank numeric NOT NULL DEFAULT (- EXTRACT(epoch FROM clock_timestamp()))`, `movies_rank_finite` validated
 - [x] 6 API: board read + `position` move
 - [x] 7 UI board (`?view=board`)
-- [ ] Owner: browser check (drag, "Move…", 409 reload, CSP console in kind), kind image bump (`movies` + `movies-web`)
+- [x] Owner: kind image bump (`movies:board-rank.1` + `movies-web` rebuilt, 2026-12-14; migrate Job completed, API/web pods ready) and board working in the browser via `https://127.0.0.1:8443` (owner, 2026-12-14). Not reported: "Move…" keyboard path, 409 reload with two tabs, CSP console with the CDK drag preview
 
 ## Open side tasks from 2026-12-13 (details in the linked homes)
 
