@@ -68,9 +68,13 @@ restore() {
 trap restore EXIT
 
 # --- preconditions -------------------------------------------------------------------------
+# The script relies on rule indices 0–4 (set_weight patches 0/2/3/4, ROUTE_CLUSTER = rule/2):
+# check those as a prefix, so rules appended later (rule/5 metrics-deny, 2026-12-13) don't
+# break the check. Was an exact 4-name match, stale since `events` was appended.
 NAMES="$(k -n movies get httproute movies-api -o jsonpath='{.spec.rules[*].name}')"
-if [[ "$NAMES" != "default canary-header reads slow" ]]; then
-  echo "unexpected rule order: '$NAMES' (expected: default canary-header reads slow)" >&2
+EXPECTED_PREFIX="default canary-header reads slow events"
+if [[ "$NAMES" != "$EXPECTED_PREFIX" && "$NAMES" != "$EXPECTED_PREFIX "* ]]; then
+  echo "unexpected rule order: '$NAMES' (expected to start with: $EXPECTED_PREFIX)" >&2
   exit 1
 fi
 k -n movies rollout status deploy/movies-api-canary --timeout=10s >/dev/null \
