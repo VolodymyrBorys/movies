@@ -1,45 +1,33 @@
 // Runs once in the main Vitest process: brings the test database schema up to date
 // with the same migrations the app uses. The test DB itself must already exist
 // (createdb movies_test) — tests never create or drop databases.
+//
+// Migrations run in a CHILD process via scripts/migrate.ts (the same runner as the app DB and
+// the kind migration Job), not in-process. In-process, node-pg-migrate loads the .ts migrations
+// through jiti inside Vitest's module runner, which failed on an empty database (CI, and locally
+// while 1797233377065.ts was pending), and Vitest 5 then crashed while source-mapping the error
+// ("code.charCodeAt is not a function"), hiding the cause. The child's output goes straight to
+// the terminal, so a failing migration is readable.
 
-import { runner } from "node-pg-migrate";
+import { spawnSync } from "node:child_process";
 import { applyIntegrationEnv } from "./integration-env.ts";
 
-export default async function setup(): Promise<void> {
+export default function setup(): void {
+  // Sets PG_DATABASE (must end with _test) etc. in process.env; the child inherits it.
   applyIntegrationEnv();
 
-  const { config } = await import("../config/env.ts");
-  const pg = config.postgres;
-
-  // Printed here, then rethrown: Vitest 5 crashes while source-mapping a globalSetup error
-  // ("code.charCodeAt is not a function") and the real cause (e.g. a failing migration) is lost.
-  await runMigrations(pg).catch((error: unknown) => {
-    console.error("integration globalSetup: migrations failed:", error);
-    throw error;
+  const result = spawnSync(process.execPath, ["scripts/migrate.ts", "up"], {
+    env: process.env,
+    stdio: "inherit",
+    timeout: 120_000,
   });
-}
 
-async function runMigrations(
-  pg: Awaited<typeof import("../config/env.ts")>["config"]["postgres"],
-): Promise<void> {
-  await runner({
-    databaseUrl: {
-      host: pg.primary.host,
-      port: pg.primary.port,
-      user: pg.primary.user,
-      password: pg.primary.password,
-      database: pg.database,
-      connectionTimeoutMillis: pg.connectTimeoutMs,
-      application_name: "movies-integration-tests",
-      ...(pg.ssl === "verify-full" ? { ssl: { rejectUnauthorized: true } } : {}),
-    },
-    dir: "migrations",
-    migrationsTable: "pgmigrations",
-    direction: "up",
-    count: Infinity,
-    checkOrder: true,
-    // Same transaction mode as scripts/migrate.ts (one transaction per migration).
-    singleTransaction: false,
-    log: () => {},
-  });
+  if (result.error !== undefined) {
+    throw new Error(`integration globalSetup: could not run migrations: ${result.error.message}`);
+  }
+  if (result.status !== 0) {
+    throw new Error(
+      `integration globalSetup: migrations failed (exit ${String(result.status)}, signal ${String(result.signal)}); see the output above`,
+    );
+  }
 }

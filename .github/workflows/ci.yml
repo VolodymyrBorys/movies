@@ -1,4 +1,5 @@
-# CI (P11.5): checks that need no running stack. Nothing is pushed, nothing is applied.
+# CI (P11.5): checks without a deployed stack (the integration job starts throwaway service
+# containers). Nothing is pushed, nothing is applied.
 #
 # - Actions are pinned by commit SHA (a tag is mutable); the comment is the tag the SHA was
 #   resolved from (git ls-remote, 2026-12-08). Container images are pinned by digest.
@@ -38,6 +39,67 @@ jobs:
       - run: npx tsc -p .
       - run: npm test
       - run: npm run k6:typecheck
+
+  # Integration tests against real PostgreSQL / Redis / RabbitMQ (2026-12-14). Unit tests mock PG,
+  # so SQL errors only show up here: PR #24 merged with every movie PATCH failing (42P08) while
+  # this workflow was green. Throwaway service containers, pinned by digest; versions follow the
+  # owner's local stack (PG 17.12, Redis 8.10.3; RabbitMQ 4.x — local minor not recorded).
+  # Credentials below are for these containers only (not secrets). The suite's own guards still
+  # apply: database *_test, Redis db 15, vhost *_test (src/test/integration-env.ts).
+  integration:
+    name: integration tests (PG + Redis + RabbitMQ)
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    services:
+      postgres:
+        image: postgres:17.12-alpine@sha256:69bacad2d537e24ac7f3e54cf875c3f0c2e8a985a40db3f63d27ab777748cd67
+        env:
+          POSTGRES_USER: movies
+          POSTGRES_PASSWORD: movies-ci
+          POSTGRES_DB: movies_test
+        ports: ["5432:5432"]
+        options: >-
+          --health-cmd "pg_isready -U movies -d movies_test"
+          --health-interval 2s --health-timeout 5s --health-retries 30
+      redis:
+        # Default maxmemory-policy is noeviction, as required by the limiter (CLAUDE.md → Redis).
+        image: redis:8.10.3-alpine@sha256:7958cfbb9d152f87dadfbc89f1b0b15938f0b81ff8982feb327476f4911935c3
+        ports: ["6379:6379"]
+        options: >-
+          --health-cmd "redis-cli ping"
+          --health-interval 2s --health-timeout 5s --health-retries 30
+      rabbitmq:
+        # Not guest: guest may only connect from loopback inside the container, and the runner
+        # connects through the Docker bridge. DEFAULT_VHOST creates movies_test with full
+        # permissions for this user.
+        image: rabbitmq:4.4.1-alpine@sha256:b88d9adc356e6b754d0e22610752aec36b9f79f472ed3bdc6b99fc7e898dca1b
+        env:
+          RABBITMQ_DEFAULT_USER: movies
+          RABBITMQ_DEFAULT_PASS: movies-ci
+          RABBITMQ_DEFAULT_VHOST: movies_test
+        ports: ["5672:5672"]
+        options: >-
+          --health-cmd "rabbitmq-diagnostics -q check_port_connectivity"
+          --health-interval 5s --health-timeout 10s --health-retries 30
+    env:
+      PG_PRIMARY_HOST: localhost
+      PG_PRIMARY_PORT: "5432"
+      PG_PRIMARY_USER: movies
+      PG_PRIMARY_PASSWORD: movies-ci
+      TEST_PG_DATABASE: movies_test
+      REDIS_URL: redis://localhost:6379
+      TEST_RABBITMQ_URL: amqp://movies:movies-ci@localhost:5672/movies_test
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: 26.13.1
+          cache: npm
+      - run: npm ci
+      # globalSetup applies every migration to the empty movies_test first.
+      - run: npm run test:integration
 
   # P13.8a: the Angular UI has its own package.json / lockfile / toolchain (web/).
   web:
