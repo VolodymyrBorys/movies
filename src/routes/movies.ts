@@ -19,6 +19,12 @@ import { protect } from "../modules/auth/auth.middleware.ts";
 import { createMovieBodySchema } from "../modules/movies/validation/create-movie.ts";
 import { movieIdParamsSchema } from "../modules/movies/validation/movie-id-params.ts";
 import { updateMovieBodySchema } from "../modules/movies/validation/update-movie.ts";
+import {
+  deleteProgress,
+  getProgress,
+  putProgress,
+} from "../modules/media/progress.controller.ts";
+import { progressBodySchema } from "../modules/media/progress-validation.ts";
 
 export const router = Router();
 
@@ -50,6 +56,34 @@ router.get(
   ...protect("viewer"),
   validate("params", movieIdParamsSchema),
   asyncHandler(getMoviePlayback),
+);
+
+// V1.6 watch progress, viewer+. PUT/DELETE are state-changing: protect() checks Origin (the
+// player sends them with fetch keepalive, which carries Origin like any same-origin fetch).
+// No app rate limit on purpose: the limiter is fail-closed (Redis down → 503) and a heartbeat is
+// cheap and free — losing progress while Redis is down would be the wrong trade. Bounded by the
+// client's throttle (≥ 15 s while playing) and Envoy's local rate limit.
+// LAB: simplified — production would add a fail-open per-user limit here.
+router.get(
+  "/movies/:id/progress",
+  ...protect("viewer"),
+  validate("params", movieIdParamsSchema),
+  asyncHandler(getProgress),
+);
+
+router.put(
+  "/movies/:id/progress",
+  ...protect("viewer"),
+  validate("params", movieIdParamsSchema),
+  validate("body", progressBodySchema),
+  asyncHandler(putProgress),
+);
+
+router.delete(
+  "/movies/:id/progress",
+  ...protect("viewer"),
+  validate("params", movieIdParamsSchema),
+  asyncHandler(deleteProgress),
 );
 
 router.patch(

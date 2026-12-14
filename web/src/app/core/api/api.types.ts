@@ -121,6 +121,25 @@ export interface PlaybackResponse {
   data: Playback;
 }
 
+/** GET /v1/movies/:id/progress (V1.6): the signed-in user's saved position, or null. */
+export interface WatchProgress {
+  positionSeconds: number;
+  durationSeconds: number;
+  updatedAt: string;
+}
+
+export interface WatchProgressResponse {
+  data: WatchProgress | null;
+}
+
+/** PUT /v1/movies/:id/progress body: a heartbeat; `seq` grows within one `sessionId`. */
+export interface ProgressUpdate {
+  positionSeconds: number;
+  durationSeconds: number;
+  sessionId: string;
+  seq: number;
+}
+
 /** Error body of every /v1 error response (src/utils/errors.ts). */
 export interface ApiErrorBody {
   error: { code: string; message: string };

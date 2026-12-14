@@ -27,17 +27,39 @@
         (loadedmetadata)="onLoadedMetadata(video)"
         (loadeddata)="onLoadedData()"
         (play)="onPlay()"
-        (pause)="onPause()"
+        (pause)="onPause(video)"
+        (seeked)="onPositionSettled(video)"
+        (timeupdate)="onTimeUpdate(video)"
+        (ended)="onEnded()"
         (error)="onVideoError(video)"
       ></video>
     } @else if (state().kind === 'idle') {
-      <button
-        type="button"
-        (click)="watch()"
-        class="bg-primary hover:bg-primary-hover focus-visible:ring-primary rounded-md px-4 py-2 text-sm font-medium text-white focus-visible:ring-2 focus-visible:ring-offset-2 focus-visible:outline-none"
-      >
-        Watch
-      </button>
+      <div class="flex flex-wrap items-center gap-3">
+        @if (resumeAt(); as at) {
+          <button
+            type="button"
+            (click)="watch()"
+            class="bg-primary hover:bg-primary-hover focus-visible:ring-primary rounded-md px-4 py-2 text-sm font-medium text-white focus-visible:ring-2 focus-visible:ring-offset-2 focus-visible:outline-none"
+          >
+            Continue from {{ formatTime(at) }}
+          </button>
+          <button
+            type="button"
+            (click)="watch(true)"
+            class="border-border rounded-md border px-4 py-2 text-sm font-medium"
+          >
+            Start over
+          </button>
+        } @else {
+          <button
+            type="button"
+            (click)="watch()"
+            class="bg-primary hover:bg-primary-hover focus-visible:ring-primary rounded-md px-4 py-2 text-sm font-medium text-white focus-visible:ring-2 focus-visible:ring-offset-2 focus-visible:outline-none"
+          >
+            Watch
+          </button>
+        }
+      </div>
     }
 
     <div aria-live="polite" class="mt-2 text-sm">

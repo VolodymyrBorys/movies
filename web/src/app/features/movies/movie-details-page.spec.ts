@@ -1,3 +1,4 @@
+import { Component, input } from '@angular/core';
 import { HttpTestingController } from '@angular/common/http/testing';
 import { TestBed } from '@angular/core/testing';
 import { provideRouter, withComponentInputBinding } from '@angular/router';
@@ -5,6 +6,16 @@ import { RouterTestingHarness } from '@angular/router/testing';
 import type { MovieDetails } from '../../core/api/api.types';
 import { httpTestingProviders } from '../../core/auth/test-helpers';
 import { MovieDetailsPage } from './movie-details-page';
+import { VideoPlayer } from './video-player';
+
+/**
+ * The page's own behaviour only: the player (and its GET …/progress for a signed-in user) has its
+ * own spec (video-player.spec.ts).
+ */
+@Component({ selector: 'app-video-player', template: '' })
+class VideoPlayerStub {
+  readonly movieId = input.required<string>();
+}
 
 const movie: MovieDetails = {
   id: '00000000-0000-4000-8000-000000000001',
@@ -41,6 +52,10 @@ describe('MovieDetailsPage', () => {
         ),
         ...httpTestingProviders(),
       ],
+    });
+    TestBed.overrideComponent(MovieDetailsPage, {
+      remove: { imports: [VideoPlayer] },
+      add: { imports: [VideoPlayerStub] },
     });
     backend = TestBed.inject(HttpTestingController);
   });

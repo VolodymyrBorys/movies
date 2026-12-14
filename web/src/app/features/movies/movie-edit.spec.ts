@@ -1,3 +1,4 @@
+import { Component, input } from '@angular/core';
 import { HttpTestingController, type TestRequest } from '@angular/common/http/testing';
 import { TestBed } from '@angular/core/testing';
 import { provideRouter, withComponentInputBinding } from '@angular/router';
@@ -6,7 +7,17 @@ import type { MovieDetails, SessionUser } from '../../core/api/api.types';
 import { AuthStore } from '../../core/auth/auth-store';
 import { admin, flushMe, httpTestingProviders, viewer } from '../../core/auth/test-helpers';
 import { MovieDetailsPage } from './movie-details-page';
+import { VideoPlayer } from './video-player';
 import { SAVE_RETRY_CONFIG, type SaveRetryConfig } from './save-retry';
+
+/**
+ * The page's own behaviour only: the player (and its GET …/progress for a signed-in user) has its
+ * own spec (video-player.spec.ts).
+ */
+@Component({ selector: 'app-video-player', template: '' })
+class VideoPlayerStub {
+  readonly movieId = input.required<string>();
+}
 
 // Real timers with tiny delays (fake timers stall zoneless `whenStable`). Most tests run without
 // automatic retries; the P10.7 f describe turns them on.
@@ -79,6 +90,10 @@ describe('MovieDetailsPage — admin status edit (If-Match / 412)', () => {
         ...httpTestingProviders(),
         { provide: SAVE_RETRY_CONFIG, useFactory: () => retryConfig },
       ],
+    });
+    TestBed.overrideComponent(MovieDetailsPage, {
+      remove: { imports: [VideoPlayer] },
+      add: { imports: [VideoPlayerStub] },
     });
     backend = TestBed.inject(HttpTestingController);
   });
