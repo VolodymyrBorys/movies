@@ -92,7 +92,27 @@ GET /v1/board-events (viewer+, Envoy rule `events`, 160 s)  → UI applies by ve
 
 **LAB: simplified.** Per-process connection cap (replicas × 200 overall); `http_requests_total` counts a stream as one long request; no per-user stream limit; no presence/cursors.
 
-**Verification.** Assistant: `tsc`, unit tests (B1 handler 9 cases, event fields, hub 21 incl. catch-up/gap/reset, route protection), web `ngc` app + spec, eslint, prettier. **Not run yet (owner):** int tests `src/workers/cache-invalidation.int.test.ts` (board block), `src/routes/board-events.int.test.ts`, `src/routes/movies-board.int.test.ts` (rank in items); `ng test` (CI); two browsers in kind (move in one, see it in the other); Envoy apply; B6 (dashboard/alerts) and B7 (fan-out latency, Redis restart, rollout drills) not done.
+**Verification.** Assistant: `tsc`, unit tests (hub incl. catch-up/gap/reset and the XINFO parser, B1 handler, event fields, route protection), web `ngc` app + spec, eslint, prettier; B6 promtool tests. Owner (2026-12-14): int tests `cache-invalidation`, `board-events`, `movies-board` + route tests green (after the two gap-detection fixes below), CI green (`integration`, promtool, `ng test`). **Not done yet:** two browsers in kind, Envoy apply of B4, Redis-restart and rollout drills, a fan-out run without competing consumers.
+
+**Bugs found by the first int-test run (fixed in `7c80d2c`).** (1) node-redis 6 returns `XINFO STREAM` as an object; the array-only parser threw, and since a failed catch-up was reported as `trimmed`, every resume reset and the trimmed test passed by accident. (2) `max-deleted-entry-id` is set only by XDEL, never by the MAXLEN trim → a client whose missed events were trimmed would have got `ready` and a silent gap. Gap rule now: `Last-Event-ID` < `recorded-first-entry-id` and `entries-added` > `length`. A failed catch-up is its own reason `catchup_failed`.
+
+**B7 fan-out drill, run 1 (owner, 2026-12-14, host API, `scripts/board-fanout-drill.ts`; summaries `docs/perf/runs/2026-12-14T11-36-24-537Z-board-fanout.json`, `…11-41-57-598Z-board-fanout-cap.json`).**
+
+| | 199 streams × 60 writes (3 s apart, ~5.5 min) | 300 requested × 5 writes |
+| --- | --- | --- |
+| streams | 199 ready, 1 `BOARD_STREAM_BUSY` (one stream already open elsewhere, likely a browser tab) | 199 ready, 101 `BOARD_STREAM_BUSY` — per-process cap 200 holds |
+| delivered | 39 writes to **all** 199 streams; **21 writes (1–18, 58–60) to none** | 5/5 to all |
+| delivery p50 / p95 / max (from PATCH start) | 573 / 924 / 960 ms (delivered writes) | 99 / 145 / 146 ms |
+| spread across 199 streams within one write | ≤ ~10 ms | ≤ ~5 ms |
+| resets / reconnects / duplicates | `{}` / 400 (= 2 lifetime reconnects per stream) / 0 | `{}` / 0 / 0 |
+| client event-loop lag max | 32.5 ms | 44.3 ms |
+
+Findings:
+- **Latency = the outbox poll phase, not fan-out.** Per write the delay rose ~25 ms per write (53 → 959 ms): writes every 3.0 s against a poll cycle of 1 s + batch time, so the phase drifts — a sawtooth over 0–1 s. Fan-out to 199 streams adds ≤ ~10 ms. Hypothesis "p95 ≤ 1.5 s" holds for delivered events.
+- **Resume after the 120 s lifetime works live:** 400 reconnects with `Last-Event-ID` inside the delivered block, 0 resets, 0 duplicates — first live confirmation of the gap fix.
+- **21 writes reached no stream (all-or-nothing per write, in contiguous blocks) — cause confirmed by run 2:** competing consumers of `cache_invalidation_outbox`. The kind API pods (`movies-api` ×2 on `board-rank.1`, built before B1, and the canary on `p9.5`) share the host PG/Redis and claim rows with `SKIP LOCKED`; the old handler marks the row done without `XADD`. Blocks = drifting poll phases deciding which process claims first. (The owner's Prometheus queries were inconclusive — evaluated at query time, not at the drill window; the host API does expose `board_events_published_total`.) Rule that follows: `docs/practices.md` §2.1 (owner decision, option A).
+
+**B7 fan-out drill, run 2 (owner, 2026-12-14, host API only — kind API and canary scaled to 0; `docs/perf/runs/2026-12-14T11-54-24-505Z-board-fanout.json`).** 199 streams × 60 writes: **11 940/11 940 delivered**, 0 late/missing, 0 duplicates, resets `{}`, 199 lifetime reconnects. Delivery p50 617 / p95 923 / p99 994 / max 998 ms; the sawtooth wraps between writes 23 and 24 (998 → 39 ms) — the delay is the position inside the 1 s outbox poll, bounded by it. Spread across 199 streams within one write ≤ ~10 ms; client event-loop lag max 21.8 ms. Hypothesis "p95 ≤ 1.5 s, 0 missing" **holds**. Faster delivery would need a shorter poll (more idle queries on every API process) or a push from the write path (NOTIFY as a wake-up for the poll) — not needed at this target.
 
 ## Open items
 

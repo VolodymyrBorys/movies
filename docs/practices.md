@@ -92,6 +92,32 @@ save a false 412 and invalidate caches for nothing.
   `kind load`, `deploy/k8s/deploy.sh` (runs the migration Job first). Same tag twice → nothing
   changes (found when `newTag` stayed `p13.8`). UI changes: rebuild `movies-web` too.
 - Run host app or kind, not both: they share PostgreSQL and the broker (`docs/running.md`).
+  This includes the API: every API process (incl. the kind canary) claims from
+  `cache_invalidation_outbox`, so an older build next to a newer one steals its events
+  (B7 drill, 2026-12-14: 21 of 60 board writes never reached any stream).
+
+### 2.1 A new consumer side effect on a shared outbox (expand/contract for events)
+
+Every process that runs an outbox handler claims rows with `SKIP LOCKED`; a row is processed
+once, by whichever process polls first. When a release **adds** a side effect to a handler
+(B1: `cache_invalidation_outbox` → also `XADD movies:board:events`), every row claimed by a pod
+still on the old build is marked done **without** that side effect — silently, nothing retries
+it. For the live board that means a change no open board shows until a full reload (resume by
+`Last-Event-ID` cannot see an event that was never written).
+
+Rule (owner decision 2026-12-14, option A):
+1. **Expand:** ship the producer first and let it finish rolling out on every process that runs
+   the handler (all API pods, canary included). Nothing reads the new side effect yet, so the
+   skew window loses nothing that anyone relies on.
+2. **Use:** only then ship / enable the consumer (UI, endpoint) that depends on it.
+3. Contract (removing a side effect) is the mirror: stop relying on it first, then remove it.
+
+The window exists only for the release that introduces the side effect; later releases all
+have it. Alternatives rejected: a separate outbox (or event type) per side effect, so old code
+cannot claim new rows (a table/migration for a one-time window); new pods sending `reset` to
+every stream on start (a reload storm on every deploy).
+LAB: the live board was introduced in one release (B1–B5 together); in kind the canary
+(`deploy/k8s/canary/`, still `p9.5`) must be bumped too, or scaled to 0, before relying on it.
 
 ## 3. Rollout in progress: board rank (manual card order)
 
